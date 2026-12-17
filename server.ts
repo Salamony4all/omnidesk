@@ -1,0 +1,375 @@
+import 'dotenv/config';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import path from 'node:path';
+import fs from 'node:fs';
+import express, { type Request, type Response } from 'express';
+import { WebSocketServer } from 'ws';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { OmniDeskRuntime, OMNIDESK_VERSION } from './server/core/runtime.ts';
+import { createOmniDeskMcpServer } from './server/mcp/register-tools.ts';
+import { generateMcpConfigs, type InstallTargetMode } from './server/core/config-generator.ts';
+import { attachLiveVoiceSession } from './server/voice/live-voice-bridge.ts';
+import { createProvidersRouter } from './server/api/providers.ts';
+
+function verifyBearerToken(req: Request): boolean {
+  const expected = process.env.OMNIDESK_MCP_TOKEN;
+  if (!expected) return true;
+
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return false;
+  const provided = header.slice('Bearer '.length).trim();
+
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function inferMcpHostName(req: Request): string {
+  const explicit = req.headers['x-omnidesk-host'];
+  if (typeof explicit === 'string' && explicit.trim()) {
+    return explicit.trim().slice(0, 64);
+  }
+  const ua = String(req.headers['user-agent'] || '').toLowerCase();
+  if (ua.includes('claude')) return 'Claude Desktop';
+  if (ua.includes('codex') || ua.includes('chatgpt') || ua.includes('openai')) {
+    return 'ChatGPT / Codex';
+  }
+  if (ua.includes('antigravity') || ua.includes('gemini')) return 'Google Antigravity';
+  return 'External MCP Host';
+}
+
+export interface RunningOmniDeskServer {
+  httpServer: http.Server;
+  runtime: OmniDeskRuntime;
+  port: number;
+  close: () => Promise<void>;
+}
+
+export async function startOmniDeskServer(options?: {
+  port?: number;
+  host?: string;
+  distDir?: string;
+}): Promise<RunningOmniDeskServer> {
+  const isDesktop = process.env.OMNIDESK_DESKTOP === '1' || process.env.OMNIDESK_PACKAGED === '1';
+  const port = options?.port ?? Number(process.env.PORT || (isDesktop ? 3840 : 3000));
+  const host = options?.host ?? (isDesktop ? '127.0.0.1' : '0.0.0.0');
+
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '4mb' }));
+
+  const runtime = new OmniDeskRuntime(port);
+
+  // Health & Bootstrap
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      name: 'OmniDesk MCP',
+      version: OMNIDESK_VERSION,
+      environment: runtime.windowsDriver.getRuntimeMode(),
+      arbiter: runtime.arbiter.getState(),
+    });
+  });
+
+  app.get('/api/bootstrap', (_req: Request, res: Response) => {
+    res.json(runtime.getBootstrapState());
+  });
+
+  // Real-time SSE stream for Console UI
+  app.get('/api/events', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendEvent = (payload: { type: string; data: unknown }) => {
+      res.write(`event: ${payload.type}\ndata: ${JSON.stringify(payload.data)}\n\n`);
+    };
+
+    const keepAlive = setInterval(() => {
+      res.write(': ping\n\n');
+    }, 20_000);
+
+    runtime.on('sse', sendEvent);
+    sendEvent({ type: 'connected', data: { timestamp: new Date().toISOString() } });
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      runtime.off('sse', sendEvent);
+    });
+  });
+
+  // Text-First Console Chat & Slash Commands
+  app.post('/api/chat', async (req: Request, res: Response) => {
+    try {
+      const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt : '';
+      if (!prompt.trim()) {
+        res.status(400).json({ error: 'Prompt is required.' });
+        return;
+      }
+      const message = await runtime.handleConsoleChat(prompt);
+      res.json({ ok: true, message });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      if (
+        reason.includes('User declined') ||
+        reason.includes('Blocked by Read-Only') ||
+        reason.includes('VISION_DISABLED') ||
+        reason.includes('HARD_STOPPED') ||
+        reason.includes('PAUSED_FOR_USER') ||
+        reason.includes('Hard-coded') ||
+        reason.includes('AI Assistant Window Guard')
+      ) {
+        res.json({ ok: false, blocked: true, reason });
+        return;
+      }
+      res.status(409).json({
+        ok: false,
+        error: reason,
+      });
+    }
+  });
+
+  // Priority Arbiter & Safety Controls
+  app.post('/api/arbiter/abort', async (_req: Request, res: Response) => {
+    const result = await runtime.executeTool('abort_active_task', {}, { source: 'text_chat' });
+    res.json(result);
+  });
+
+  app.post('/api/arbiter/pause-host', (req: Request, res: Response) => {
+    const paused = Boolean(req.body?.paused);
+    const state = runtime.arbiter.forcePauseHost(paused);
+    res.json({ ok: true, arbiter: state });
+  });
+
+  app.post('/api/arbiter/hard-stop', (req: Request, res: Response) => {
+    const reason =
+      typeof req.body?.reason === 'string' && req.body.reason.trim()
+        ? req.body.reason.trim()
+        : 'Hard Stop activated via Floating Pill (persists across restarts)';
+    runtime.triggerHardStop(reason);
+    res.json({ ok: true, arbiter: runtime.arbiter.getState() });
+  });
+
+  app.post('/api/arbiter/resume', (_req: Request, res: Response) => {
+    runtime.resumeFromHardStop();
+    res.json({ ok: true, arbiter: runtime.arbiter.getState() });
+  });
+
+  app.post('/api/arbiter/pause-user/respond', (req: Request, res: Response) => {
+    const id = typeof req.body?.id === 'string' ? req.body.id : '';
+    const choice = typeof req.body?.choice === 'string' ? req.body.choice : undefined;
+    const reply = typeof req.body?.reply === 'string' ? req.body.reply : undefined;
+    const resolved = runtime.arbiter.resolvePauseForUser(id, { choice, reply });
+    if (!resolved) {
+      res.status(404).json({ ok: false, error: 'No matching pause_for_user roadblock found.' });
+      return;
+    }
+    res.json({ ok: true, id, choice, reply });
+  });
+
+  app.post('/api/arbiter/confirm', (req: Request, res: Response) => {
+    const id = typeof req.body?.id === 'string' ? req.body.id : '';
+    const approved = Boolean(req.body?.approved);
+    const resolved = runtime.arbiter.resolveConfirmation(id, approved);
+    if (!resolved) {
+      res.status(404).json({ ok: false, error: 'No matching pending confirmation found.' });
+      return;
+    }
+    res.json({ ok: true, id, approved });
+  });
+
+  // Background Server Management
+  app.post('/api/servers/stop', async (req: Request, res: Response) => {
+    try {
+      const pid = Number(req.body?.pid);
+      if (!Number.isInteger(pid) || pid <= 0) {
+        res.status(400).json({ error: 'Valid numeric PID is required.' });
+        return;
+      }
+      const result = await runtime.executeTool(
+        'stop_background_server',
+        { pid },
+        { source: 'text_chat' },
+      );
+      res.json({ ok: true, result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Dynamic Multi-Provider API Key Manager & Live Model Discovery (/api/providers/*)
+  app.use(
+    '/api/providers',
+    createProvidersRouter({
+      providerStore: runtime.providerStore,
+      onStateChanged: () => runtime.notifyProvidersChanged(),
+    }),
+  );
+
+  // Settings (non-secret)
+  app.patch('/api/settings', (req: Request, res: Response) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      // Explicitly strip any secret-like fields so keys are never persisted to settings.json
+      delete body.apiKey;
+      delete body.geminiApiKey;
+      delete body.openaiApiKey;
+      delete body.mcpToken;
+      delete body.keyStatus;
+
+      const updated = runtime.updateSettings(body);
+      res.json({ ok: true, settings: updated });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Dynamic MCP Client Config Generator
+  app.get('/api/mcp-configs', (req: Request, res: Response) => {
+    const modeParam = req.query.mode === 'local-dev' ? 'local-dev' : 'installed-exe';
+    const targetPort = req.query.port ? Number(req.query.port) : 3840;
+    const configs = generateMcpConfigs({
+      mode: modeParam as InstallTargetMode,
+      httpPort: Number.isInteger(targetPort) && targetPort > 0 ? targetPort : 3840,
+      includeBearerHeader: runtime.getSettings().keyStatus.mcpTokenConfigured,
+    });
+    res.json(configs);
+  });
+
+  // App Updates (GitHub Releases / electron-updater bridge)
+  app.post('/api/updates/check', async (_req: Request, res: Response) => {
+    const state = await runtime.checkForUpdates();
+    res.json({ ok: true, updateState: state });
+  });
+
+  app.post('/api/updates/download', async (_req: Request, res: Response) => {
+    const state = await runtime.triggerUpdateDownload();
+    res.json({ ok: state.status !== 'error', updateState: state });
+  });
+
+  app.post('/api/updates/install', (_req: Request, res: Response) => {
+    const state = runtime.requestInstallUpdate();
+    res.json({ ok: state.status !== 'deferred_busy', updateState: state });
+  });
+
+  // Universal Streamable HTTP MCP Endpoint (/mcp)
+  app.post('/mcp', async (req: Request, res: Response) => {
+    if (!verifyBearerToken(req)) {
+      res.status(401).json({
+        jsonrpc: '2.0',
+        error: { code: -32001, message: 'Unauthorized: invalid or missing Bearer token.' },
+        id: null,
+      });
+      return;
+    }
+
+    const hostName = inferMcpHostName(req);
+    const mcpServer = createOmniDeskMcpServer(runtime, hostName);
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+
+    res.on('close', () => {
+      transport.close().catch(() => {});
+      mcpServer.close().catch(() => {});
+    });
+
+    try {
+      await mcpServer.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({
+          jsonrpc: '2.0',
+          error: {
+            code: -32603,
+            message: err instanceof Error ? err.message : 'Internal MCP transport error',
+          },
+          id: null,
+        });
+      }
+    }
+  });
+
+  app.get('/mcp', (_req: Request, res: Response) => {
+    res.status(405).json({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Use POST /mcp for Streamable HTTP MCP requests.' },
+      id: null,
+    });
+  });
+
+  // Serve Vite in dev or built static React bundle in production / Electron
+  const distDir = options?.distDir ?? path.resolve(process.cwd(), 'dist');
+  const isProd = process.env.NODE_ENV === 'production' || isDesktop;
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const httpServer = http.createServer(app);
+
+  // Opt-in Live Voice WebSocket Bridge (/ws/live)
+  const wss = new WebSocketServer({ noServer: true });
+  httpServer.on('upgrade', (request, socket, head) => {
+    const pathname = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`).pathname;
+    if (pathname === '/ws/live') {
+      wss.handleUpgrade(request, socket, head, (ws) => {
+        wss.emit('connection', ws, request);
+      });
+    } else {
+      socket.destroy();
+    }
+  });
+
+  wss.on('connection', (ws) => {
+    attachLiveVoiceSession(ws, runtime).catch((err) => {
+      if (ws.readyState === ws.OPEN) {
+        ws.send(JSON.stringify({ type: 'error', message: String(err) }));
+        ws.close(1011, 'Voice bridge error');
+      }
+    });
+  });
+
+  await new Promise<void>((resolve) => {
+    httpServer.listen(port, host, () => resolve());
+  });
+
+  console.log(
+    `[OmniDesk MCP] Console & Streamable HTTP MCP listening on http://${host}:${port} (${runtime.windowsDriver.getRuntimeMode()})`,
+  );
+
+  const close = async () => {
+    wss.clients.forEach((client) => client.close(1001, 'Server shutting down'));
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+  };
+
+  return { httpServer, runtime, port, close };
+}
+
+// Auto-boot when executed directly via `tsx server.ts` or `node dist-server/server.cjs`
+const isDirectEntry =
+  process.argv[1]?.endsWith('server.ts') ||
+  process.argv[1]?.endsWith('server.cjs') ||
+  process.env.OMNIDESK_AUTOSTART === '1';
+
+if (isDirectEntry) {
+  startOmniDeskServer().catch((err) => {
+    console.error('[OmniDesk MCP] Failed to start server:', err);
+    process.exit(1);
+  });
+}

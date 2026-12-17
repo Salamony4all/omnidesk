@@ -1,0 +1,123 @@
+import fs from 'node:fs';
+import type { WorkerSettings } from '../../shared/types.ts';
+import { ensureDataDir, safeResolveInside } from './env-sanitizer.ts';
+
+type PersistedSettings = Omit<WorkerSettings, 'keyStatus'>;
+
+const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
+  provider: 'gemini',
+  geminiModel: 'gemini-4-hydrogen',
+  openaiBaseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
+  openaiModel: 'gpt-4.1-mini',
+  ollamaBaseUrl: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434',
+  ollamaModel: 'qwen3-vl',
+  hostMode: 'direct',
+  safetyPolicy: 'confirm_risky',
+  noVision: false,
+  hardStopped: false,
+  maxSteps: 15,
+  allowedLocalhostPorts: [3000, 3840, 4173, 5173, 8000, 8080, 9222],
+  voice: {
+    defaultMode: 'ptt',
+    liveModel: 'gemini-4-live',
+    idleTimeoutSec: 60,
+    voiceName: 'Zephyr',
+  },
+  updates: {
+    channel: 'stable',
+    launchAtStartup: false,
+  },
+};
+
+export class SettingsStore {
+  private readonly filePath: string;
+  private persisted: PersistedSettings;
+
+  constructor(dataDir?: string) {
+    const dir = ensureDataDir(dataDir);
+    this.filePath = safeResolveInside(dir, 'settings.json');
+    this.persisted = this.load();
+  }
+
+  get(): WorkerSettings {
+    const visionForcedDisabledByEnv = process.env.OMNIDESK_DISABLE_VISION === '1';
+    return {
+      ...this.persisted,
+      noVision: visionForcedDisabledByEnv || Boolean(this.persisted.noVision),
+      hardStopped: Boolean(this.persisted.hardStopped),
+      allowedLocalhostPorts: [...this.persisted.allowedLocalhostPorts],
+      voice: { ...this.persisted.voice },
+      updates: { ...this.persisted.updates },
+      keyStatus: {
+        geminiConfigured: Boolean(
+          process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY',
+        ),
+        openaiConfigured: Boolean(process.env.OPENAI_API_KEY),
+        mcpTokenConfigured: Boolean(process.env.OMNIDESK_MCP_TOKEN),
+        visionForcedDisabledByEnv,
+      },
+    };
+  }
+
+  update(patch: Partial<PersistedSettings>): WorkerSettings {
+    const next: PersistedSettings = {
+      ...this.persisted,
+      ...patch,
+      voice: {
+        ...this.persisted.voice,
+        ...(patch.voice ?? {}),
+      },
+      updates: {
+        ...this.persisted.updates,
+        ...(patch.updates ?? {}),
+      },
+    };
+
+    // Validate bounds
+    next.maxSteps = Math.min(Math.max(Number(next.maxSteps) || 15, 1), 50);
+    next.voice.idleTimeoutSec = Math.min(
+      Math.max(Number(next.voice.idleTimeoutSec) || 60, 15),
+      600,
+    );
+    if (Array.isArray(next.allowedLocalhostPorts)) {
+      next.allowedLocalhostPorts = next.allowedLocalhostPorts
+        .map((p) => Number(p))
+        .filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535);
+    }
+
+    this.persisted = next;
+    this.save();
+    return this.get();
+  }
+
+  private load(): PersistedSettings {
+    try {
+      if (!fs.existsSync(this.filePath)) {
+        return structuredClone(DEFAULT_PERSISTED_SETTINGS);
+      }
+      const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+      return {
+        ...DEFAULT_PERSISTED_SETTINGS,
+        ...raw,
+        voice: {
+          ...DEFAULT_PERSISTED_SETTINGS.voice,
+          ...(raw.voice ?? {}),
+        },
+        updates: {
+          ...DEFAULT_PERSISTED_SETTINGS.updates,
+          ...(raw.updates ?? {}),
+        },
+      };
+    } catch {
+      return structuredClone(DEFAULT_PERSISTED_SETTINGS);
+    }
+  }
+
+  private save(): void {
+    try {
+      fs.writeFileSync(this.filePath, JSON.stringify(this.persisted, null, 2), 'utf8');
+    } catch {
+      // Ignore write failures in read-only environments
+    }
+  }
+}

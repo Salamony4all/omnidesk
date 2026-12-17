@@ -1,0 +1,55 @@
+appId: com.salamony4all.omnidesk-mcp
+productName: OmniDesk MCP
+copyright: Copyright © 2026 Salamony4all
+
+directories:
+  output: ../release
+  buildResources: build
+
+files:
+  - dist-electron/**/*
+  - package.json
+
+extraResources:
+  - from: bin/omnidesk-mcp.cmd
+    to: bin/omnidesk-mcp.cmd
+  - from: ../dist
+    to: web
+  - from: ../dist-server
+    to: server
+  - from: ../server/drivers/powershell
+    to: server/drivers/powershell
+
+asar: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  # Unsigned personal GitHub Releases default; flip to true after providing CSC_LINK / Authenticode certificate.
+  verifyUpdateCodeSignature: false
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: false
+  allowElevation: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: OmniDesk MCP
+  deleteAppDataOnUninstall: false
+  artifactName: OmniDesk-MCP-Setup-${version}.${ext}
+
+portable:
+  artifactName: OmniDesk-MCP-Portable-${version}.${ext}
+
+publish:
+  - provider: github
+    owner: ${env.GH_OWNER:-Salamony4all}
+    repo: ${env.GH_REPO:-omnidesk-mcp}
+    releaseType: release
+    vPrefixedTagName: true

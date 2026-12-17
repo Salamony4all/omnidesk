@@ -1,0 +1,513 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowUp,
+  Check,
+  ChevronDown,
+  Maximize2,
+  Mic,
+  MicOff,
+  Moon,
+  OctagonX,
+  Pause,
+  Play,
+  RefreshCw,
+  Search,
+  Settings,
+  Sun,
+} from 'lucide-react';
+import type {
+  ArbiterState,
+  ChatStreamItem,
+  GoogleTierPreference,
+  HostOperatingMode,
+  ProviderId,
+  SafetyPolicy,
+} from '../../shared/types.ts';
+import { useProviders } from '../context/ProviderContext.tsx';
+import type { ThemeMode } from './TopBar.tsx';
+import { PauseForUserCard } from './PauseForUserCard.tsx';
+
+const PROVIDER_ORDER: ProviderId[] = [
+  'google',
+  'anthropic',
+  'ollama',
+  'openrouter',
+  'nvidia',
+  'openai',
+];
+
+const BADGE_TEXT_TONES: Record<ProviderId, string> = {
+  google: 'text-sky-600 dark:text-sky-400',
+  anthropic: 'text-amber-600 dark:text-amber-400',
+  ollama: 'text-emerald-600 dark:text-emerald-400',
+  openrouter: 'text-violet-600 dark:text-violet-400',
+  nvidia: 'text-lime-700 dark:text-lime-400',
+  openai: 'text-cyan-700 dark:text-cyan-400',
+};
+
+interface MinimizedCapsuleProps {
+  arbiter: ArbiterState;
+  latestMessage: ChatStreamItem | null;
+  sending: boolean;
+  theme: ThemeMode;
+  composerValue: string;
+  pttActive: boolean;
+  onComposerChange: (val: string) => void;
+  onSendMessage: (text: string) => Promise<void>;
+  onTogglePtt: () => void;
+  onToggleTheme: () => void;
+  onExpandConsole: () => void;
+  onOpenSettings: () => void;
+  onTogglePauseHost: () => void;
+  onAbortAll: () => void;
+  onHardStop: () => void;
+  onResumeHardStop: () => void;
+  onToggleHostMode: (nextMode: HostOperatingMode) => void;
+  onChangeSafetyPolicy: (policy: SafetyPolicy) => void;
+  onResolveConfirmation: (id: string, approved: boolean) => Promise<void>;
+  onRespondPauseUser: (id: string, payload: { choice?: string; reply?: string }) => Promise<void>;
+}
+
+export function MinimizedCapsule({
+  arbiter,
+  latestMessage,
+  sending,
+  theme,
+  composerValue,
+  pttActive,
+  onComposerChange,
+  onSendMessage,
+  onTogglePtt,
+  onToggleTheme,
+  onExpandConsole,
+  onOpenSettings,
+  onTogglePauseHost,
+  onAbortAll,
+  onHardStop,
+  onResumeHardStop,
+  onToggleHostMode,
+  onChangeSafetyPolicy,
+  onResolveConfirmation,
+  onRespondPauseUser,
+}: MinimizedCapsuleProps) {
+  const {
+    state: providerState,
+    busyKey,
+    selectProvider,
+    selectModel,
+    setGoogleTier,
+    refreshActiveModels,
+  } = useProviders();
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const capsuleRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (capsuleRef.current && !capsuleRef.current.contains(ev.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [menuOpen]);
+
+  const activeProvider = providerState.providers[providerState.activeProvider];
+  const filteredModels = activeProvider.models.filter((m) => {
+    if (!search.trim()) return true;
+    const q = search.toLowerCase();
+    return (
+      m.id.toLowerCase().includes(q) ||
+      m.label.toLowerCase().includes(q) ||
+      m.tags.some((t) => t.toLowerCase().includes(q))
+    );
+  });
+
+  const isHardStopped = arbiter.hardStopped;
+  const isWaiting = Boolean(arbiter.pauseForUser) || arbiter.overlayState === 'waiting_for_user';
+  const isPaused = isHardStopped || arbiter.hostPausedByUser;
+
+  const statusDot = isHardStopped
+    ? 'bg-red-500'
+    : isWaiting
+      ? 'bg-sky-500'
+      : arbiter.activeController !== 'idle' || arbiter.hostPausedByUser
+        ? 'bg-amber-500'
+        : 'bg-emerald-500';
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = composerValue.trim();
+    if (!trimmed || sending) return;
+    onComposerChange('');
+    await onSendMessage(trimmed);
+  };
+
+  const handleQuickRefresh = async () => {
+    await refreshActiveModels();
+  };
+
+  const showLatestToast =
+    latestMessage &&
+    latestMessage.role !== 'system' &&
+    latestMessage.role !== 'user';
+
+  return (
+    <div
+      data-testid="minimized-capsule-shell"
+      className="h-screen w-screen bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 flex flex-col items-center justify-center p-4 select-none"
+    >
+      <div ref={capsuleRef} className="w-full max-w-[600px] flex flex-col items-center gap-3">
+        {/* Main Floating Capsule Bar */}
+        <div
+          onDoubleClick={(e) => {
+            if ((e.target as HTMLElement).closest('button, input')) return;
+            onHardStop();
+          }}
+          title="OmniDesk Capsule — double-click edge for persisted Hard Stop"
+          className="w-full flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] shadow-[0_8px_30px_rgba(0,0,0,0.08)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.55)]"
+        >
+          {/* Status Dot + Quick Switcher Trigger */}
+          <button
+            type="button"
+            data-testid="capsule-model-trigger"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+            className="inline-flex items-center gap-1.5 pl-1.5 pr-2 py-1 rounded-full hover:bg-zinc-100 dark:hover:bg-white/[0.06] text-xs transition-colors shrink-0 max-w-[165px]"
+          >
+            <span className={`w-2 h-2 rounded-full shrink-0 ${statusDot}`} aria-hidden="true" />
+            <span className={`font-mono text-[11px] font-semibold shrink-0 ${BADGE_TEXT_TONES[activeProvider.id]}`}>
+              {activeProvider.badge}
+            </span>
+            <span className="font-mono text-[11px] text-zinc-700 dark:text-zinc-200 truncate">
+              {activeProvider.selectedModel || 'Model'}
+            </span>
+            <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+          </button>
+
+          <span className="h-4 w-px bg-zinc-200 dark:bg-white/[0.08] shrink-0" aria-hidden="true" />
+
+          {/* Inline Prompt Input */}
+          <form onSubmit={handleSubmit} className="flex-1 flex items-center gap-1 min-w-0">
+            <label htmlFor="capsule-prompt-input" className="sr-only">
+              Ask OmniDesk or run a command
+            </label>
+            <input
+              id="capsule-prompt-input"
+              type="text"
+              value={composerValue}
+              onChange={(e) => onComposerChange(e.target.value)}
+              placeholder="Ask OmniDesk or /cmd..."
+              className="flex-1 min-w-0 bg-transparent px-2 py-1.5 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
+            />
+            {composerValue.trim() && (
+              <button
+                type="submit"
+                disabled={sending}
+                aria-label="Send command"
+                className="w-7 h-7 rounded-full bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white inline-flex items-center justify-center shrink-0 transition-colors"
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </form>
+
+          {/* Compact Capsule Controls */}
+          <button
+            type="button"
+            onClick={onTogglePtt}
+            aria-label={pttActive ? 'Stop dictation' : 'Voice dictation'}
+            className={`p-1.5 rounded-full transition-colors shrink-0 ${
+              pttActive
+                ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                : 'text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+            }`}
+          >
+            {pttActive ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={isHardStopped ? onResumeHardStop : onTogglePauseHost}
+            aria-label={isPaused ? 'Resume automation' : 'Pause automation'}
+            title={isPaused ? 'Resume' : 'Pause Host'}
+            className={`p-1.5 rounded-full transition-colors shrink-0 ${
+              isPaused
+                ? 'text-emerald-600 bg-emerald-50 dark:text-emerald-400 dark:bg-emerald-500/15'
+                : 'text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+            }`}
+          >
+            {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+          </button>
+
+          <button
+            type="button"
+            onClick={onAbortAll}
+            aria-label="Stop all automation"
+            title="Stop (double-click capsule for Hard Stop)"
+            className="p-1.5 rounded-full text-red-500 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/15 transition-colors shrink-0"
+          >
+            <OctagonX className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onExpandConsole}
+            data-testid="expand-console-btn"
+            aria-label="Expand full console"
+            title="Expand full console (Ctrl+M)"
+            className="p-1.5 rounded-full text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Expanded Quick-Switcher Popover directly beneath capsule */}
+        {menuOpen && (
+          <div
+            data-testid="capsule-switcher-popover"
+            className="w-full max-w-[380px] self-start rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#111114] shadow-xl overflow-hidden text-xs"
+          >
+            <div className="p-2 border-b border-zinc-100 dark:border-white/[0.07] grid grid-cols-6 gap-1">
+              {PROVIDER_ORDER.map((id) => {
+                const p = providerState.providers[id];
+                const selected = id === activeProvider.id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => selectProvider(id)}
+                    className={`relative py-1.5 rounded-lg font-mono text-[11px] font-semibold transition-colors ${
+                      selected
+                        ? 'bg-zinc-900 text-white dark:bg-white/[0.14] dark:text-white'
+                        : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    {p.badge}
+                    {p.verified && (
+                      <span className="w-1 h-1 rounded-full bg-emerald-500 absolute top-1 right-1" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {activeProvider.id === 'google' && (
+              <div className="px-3 py-2 border-b border-zinc-100 dark:border-white/[0.07] flex items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-0.5 bg-zinc-100 dark:bg-white/[0.05] p-0.5 rounded-lg">
+                  {(
+                    [
+                      { id: 'free', label: 'Free' },
+                      { id: 'billed', label: 'Billed' },
+                      { id: 'auto', label: 'Auto' },
+                    ] as Array<{ id: GoogleTierPreference; label: string }>
+                  ).map((t) => {
+                    const active = (activeProvider.googleTierPreference ?? 'auto') === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setGoogleTier(t.id)}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                          active
+                            ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
+                            : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="font-mono text-[10px] text-zinc-400">
+                  {activeProvider.verified
+                    ? `${activeProvider.lastLatencyMs ?? 0}ms`
+                    : 'unverified'}
+                </span>
+              </div>
+            )}
+
+            <div className="px-2.5 py-2 border-b border-zinc-100 dark:border-white/[0.06]">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={`Filter ${activeProvider.name} models...`}
+                  className="w-full bg-zinc-50 dark:bg-white/[0.04] rounded-lg pl-8 pr-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="max-h-40 overflow-y-auto divide-y divide-zinc-100 dark:divide-white/[0.05] border-b border-zinc-100 dark:border-white/[0.07]">
+              {filteredModels.length === 0 ? (
+                <div className="p-3 text-center space-y-1.5">
+                  <p className="text-[11px] text-zinc-500">
+                    {search.trim()
+                      ? 'No matching models.'
+                      : `No live models loaded for ${activeProvider.name}.`}
+                  </p>
+                  {!search.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (activeProvider.id === 'ollama') {
+                          refreshActiveModels();
+                        } else {
+                          setMenuOpen(false);
+                          onOpenSettings();
+                        }
+                      }}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-md bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white/[0.1] dark:text-zinc-100"
+                    >
+                      {activeProvider.id === 'ollama' ? 'Scan Local Models' : 'Configure API Key'}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                filteredModels.map((model) => {
+                  const selected = model.id === activeProvider.selectedModel;
+                  return (
+                    <button
+                      key={model.id}
+                      type="button"
+                      onClick={() => selectModel(model.id, activeProvider.id)}
+                      className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 transition-colors ${
+                        selected
+                          ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.08] dark:text-white'
+                          : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <div className="min-w-0 flex items-center gap-1.5">
+                        <span className="w-3.5 shrink-0">{selected && <Check className="w-3.5 h-3.5" />}</span>
+                        <span className="font-mono text-[11px] truncate">{model.id}</span>
+                      </div>
+                      {model.tags.length > 0 && (
+                        <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                          {model.tags.slice(0, 2).join(' · ')}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+              <button
+                type="button"
+                disabled={Boolean(busyKey)}
+                onClick={handleQuickRefresh}
+                className="inline-flex items-center gap-1 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
+              >
+                <RefreshCw className={`w-3 h-3 ${busyKey ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  onToggleHostMode(arbiter.hostMode === 'direct' ? 'delegate' : 'direct')
+                }
+                className="text-zinc-600 hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white font-medium"
+              >
+                {arbiter.hostMode === 'direct' ? 'Direct MCP' : 'Worker'}
+              </button>
+
+              <select
+                aria-label="Safety Policy"
+                value={arbiter.safetyPolicy}
+                onChange={(e) => onChangeSafetyPolicy(e.target.value as SafetyPolicy)}
+                className="bg-transparent text-zinc-600 dark:text-zinc-300 font-medium focus:outline-none cursor-pointer"
+              >
+                <option value="full" className="bg-white dark:bg-[#111114]">Full</option>
+                <option value="confirm_risky" className="bg-white dark:bg-[#111114]">Confirm</option>
+                <option value="read_only" className="bg-white dark:bg-[#111114]">Read-Only</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenSettings();
+                }}
+                className="inline-flex items-center gap-1 text-zinc-600 hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white"
+              >
+                <Settings className="w-3 h-3" />
+                Keys
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Latest single-line reply preview inside Capsule Mode */}
+        {showLatestToast && !menuOpen && (
+          <div className="w-full rounded-2xl bg-white/80 dark:bg-white/[0.03] border border-zinc-200/80 dark:border-white/[0.07] px-4 py-2.5 text-xs text-zinc-600 dark:text-zinc-300 line-clamp-2">
+            {latestMessage.text}
+          </div>
+        )}
+
+        {/* Live Roadblock / Confirmation Cards in Capsule Mode */}
+        {arbiter.pauseForUser && (
+          <div className="w-full rounded-2xl overflow-hidden border border-sky-300 dark:border-sky-500/40 shadow-lg">
+            <PauseForUserCard pauseState={arbiter.pauseForUser} onRespond={onRespondPauseUser} />
+          </div>
+        )}
+
+        {arbiter.pendingConfirmation && (
+          <div className="w-full rounded-2xl border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 p-3.5 flex items-center justify-between gap-3 text-xs">
+            <div className="min-w-0">
+              <div className="font-medium text-amber-800 dark:text-amber-300 truncate">
+                {arbiter.pendingConfirmation.summary}
+              </div>
+              <div className="text-amber-700/80 dark:text-amber-200/75 truncate">
+                {arbiter.pendingConfirmation.riskReason}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onResolveConfirmation(arbiter.pendingConfirmation!.id, false)}
+                className="px-2.5 py-1 rounded-md text-zinc-600 dark:text-zinc-300 hover:bg-black/5 dark:hover:bg-white/10"
+              >
+                Reject
+              </button>
+              <button
+                type="button"
+                onClick={() => onResolveConfirmation(arbiter.pendingConfirmation!.id, true)}
+                className="px-2.5 py-1 rounded-md bg-amber-500 text-white font-medium hover:bg-amber-600"
+              >
+                Approve
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Whisper-quiet utility footer */}
+        <div className="flex items-center gap-3 text-[11px] text-zinc-400 dark:text-zinc-500 pt-1">
+          <button
+            type="button"
+            onClick={onExpandConsole}
+            className="hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
+          >
+            Open Console
+          </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            onClick={onToggleTheme}
+            className="inline-flex items-center gap-1 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
+          >
+            {theme === 'light' ? <Moon className="w-3 h-3" /> : <Sun className="w-3 h-3" />}
+            {theme === 'light' ? 'Dark' : 'Light'}
+          </button>
+          <span aria-hidden="true">·</span>
+          <span>Ctrl+M expand</span>
+        </div>
+      </div>
+    </div>
+  );
+}

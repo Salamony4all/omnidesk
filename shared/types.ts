@@ -1,0 +1,334 @@
+export type RuntimeMode = 'windows-native' | 'packaged-exe' | 'unix-host';
+
+export type ControllerSource = 'mcp_host' | 'text_chat' | 'live_voice' | 'idle';
+
+export type HostOperatingMode = 'direct' | 'delegate';
+
+export type SafetyPolicy = 'full' | 'confirm_risky' | 'read_only';
+
+export type WorkerProvider = 'gemini' | 'openai-compatible' | 'ollama';
+
+export type ProviderId =
+  | 'google'
+  | 'anthropic'
+  | 'ollama'
+  | 'openrouter'
+  | 'nvidia'
+  | 'openai';
+
+export type KeySlotId = 'free' | 'billed' | 'primary' | 'fallback';
+
+export type GoogleTierPreference = 'free' | 'billed' | 'auto';
+
+export type ModelCapabilityTag = 'Vision' | 'Live' | 'Gemma' | 'Free' | 'Reasoning' | 'Local';
+
+export type ProviderVerificationStatus =
+  | 'untested'
+  | 'verified'
+  | 'rate_limited'
+  | 'invalid'
+  | 'offline';
+
+export interface DiscoveredModel {
+  id: string;
+  label: string;
+  provider: ProviderId;
+  tags: ModelCapabilityTag[];
+  contextWindow?: number;
+}
+
+export interface ProviderVerificationTelemetry {
+  ok: boolean;
+  status: ProviderVerificationStatus;
+  latencyMs: number;
+  modelCount: number;
+  checkedAt: string | null;
+  error?: string;
+}
+
+export interface ProviderKeySlotPublic {
+  configured: boolean;
+  maskedPreview: string | null;
+  source: 'stored' | 'env' | 'none';
+  verification: ProviderVerificationTelemetry;
+}
+
+export interface ProviderPublicConfig {
+  id: ProviderId;
+  name: string;
+  badge: string;
+  subtitle: string;
+  accentColor: string;
+  baseUrl: string;
+  selectedModel: string;
+  googleTierPreference?: GoogleTierPreference;
+  slots: Partial<Record<KeySlotId, ProviderKeySlotPublic>>;
+  models: DiscoveredModel[];
+  verified: boolean;
+  lastLatencyMs: number | null;
+}
+
+export interface ProvidersPublicState {
+  activeProvider: ProviderId;
+  activeModel: string;
+  activeTier: 'free' | 'billed' | 'auto' | 'primary' | 'local';
+  providers: Record<ProviderId, ProviderPublicConfig>;
+  updatedAt: string;
+}
+
+export type OverlayVisualState =
+  | 'idle'
+  | 'background'
+  | 'foreground'
+  | 'waiting_for_user';
+
+export interface ExpectationSpec {
+  title_contains?: string;
+  element_visible?: string;
+  text_present?: string;
+  url_contains?: string;
+}
+
+export interface VerificationOutcome {
+  verified: boolean;
+  status: 'VERIFIED' | 'DEVIATION' | 'SKIPPED';
+  checkedVia: 'tool_return' | 'window_title' | 'ui_tree' | 'dom' | 'ocr' | 'screenshot' | 'none';
+  expected: ExpectationSpec;
+  observed: {
+    activeWindow?: string;
+    url?: string;
+    matchedElement?: string;
+    matchedText?: boolean;
+    summary: string;
+  };
+  timestamp: string;
+}
+
+export interface PauseForUserState {
+  id: string;
+  source: Exclude<ControllerSource, 'idle'>;
+  hostName?: string;
+  message: string;
+  choices?: string[];
+  inputPlaceholder?: string;
+  doneWhen?: ExpectationSpec;
+  createdAt: string;
+}
+
+export interface PendingConfirmation {
+  id: string;
+  source: Exclude<ControllerSource, 'idle'>;
+  hostName?: string;
+  toolName: string;
+  summary: string;
+  args: Record<string, unknown>;
+  riskReason: string;
+  createdAt: string;
+}
+
+export interface ArbiterState {
+  activeController: ControllerSource;
+  activeHostName: string | null;
+  lastConnectedHost: string | null;
+  hostMode: HostOperatingMode;
+  hostPausedByUser: boolean;
+  hardStopped: boolean;
+  humanIdleYielding: boolean;
+  overlayState: OverlayVisualState;
+  safetyPolicy: SafetyPolicy;
+  activeTaskId: string | null;
+  activeTaskGoal: string | null;
+  pendingConfirmation: PendingConfirmation | null;
+  pauseForUser: PauseForUserState | null;
+  voiceSuspendedByMcp: boolean;
+  liveVoiceActive: boolean;
+  updatedAt: string;
+}
+
+export interface BackgroundServerInfo {
+  pid: number;
+  command: string;
+  cwd: string;
+  checkUrl?: string;
+  port?: number;
+  status: 'starting' | 'running' | 'stopped' | 'error';
+  startedAt: string;
+  lastCheckedAt?: string;
+}
+
+export interface UIElementNode {
+  ref: string;
+  name: string;
+  controlType: string;
+  bounds: { x: number; y: number; width: number; height: number };
+  value?: string;
+  isPassword?: boolean;
+  frameworkId?: string;
+  className?: string;
+  enabled: boolean;
+  focused?: boolean;
+}
+
+export interface OcrTextBlock {
+  text: string;
+  bounds: { x: number; y: number; width: number; height: number };
+  confidence?: number;
+}
+
+export interface CompiledElement {
+  element_id: string;
+  snapshot_id: string;
+  source: 'uia' | 'ocr' | 'fused';
+  name: string;
+  rawName: string;
+  controlType: string;
+  bounds: { x: number; y: number; width: number; height: number };
+  value?: string;
+  isPassword?: boolean;
+  enabled: boolean;
+  focused?: boolean;
+}
+
+export type ObservationTier = 'read_tree' | 'detect_webview' | 'winrt_ocr' | 'screenshot';
+
+export interface CompiledUiSnapshot {
+  snapshot_id: string;
+  timestamp: string;
+  environment: RuntimeMode;
+  activeWindow: string;
+  activeWindowWrapped: string;
+  ladderStepsUsed: ObservationTier[];
+  webviewDetected: boolean;
+  cdpRecommended: boolean;
+  visionDisabled: boolean;
+  elements: CompiledElement[];
+  ocrLines: string[];
+  resolution: { width: number; height: number };
+}
+
+export interface WindowInfo {
+  title: string;
+  processName: string;
+  pid: number;
+  handle?: string;
+  className?: string;
+  focused: boolean;
+}
+
+export interface DesktopSnapshot {
+  timestamp: string;
+  environment: RuntimeMode;
+  activeWindow: string;
+  activeWindowWrapped?: string;
+  windows: WindowInfo[];
+  uiTree: UIElementNode[];
+  screenshotDataUrl?: string;
+  resolution: { width: number; height: number };
+  note?: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  source: Exclude<ControllerSource, 'idle'> | 'system';
+  hostName?: string;
+  toolName: string;
+  mode?: HostOperatingMode;
+  status: 'running' | 'completed' | 'blocked' | 'aborted' | 'error' | 'deviation';
+  durationMs?: number;
+  argsSummary: string;
+  resultSummary: string;
+  verification?: VerificationOutcome;
+}
+
+export interface ToolCallEvent {
+  name: string;
+  args: Record<string, unknown>;
+  result?: unknown;
+  status: 'running' | 'completed' | 'blocked' | 'aborted' | 'error' | 'deviation';
+  durationMs?: number;
+  mode?: HostOperatingMode;
+  verification?: VerificationOutcome;
+}
+
+export interface ChatStreamItem {
+  id: string;
+  timestamp: string;
+  role: 'user' | 'assistant' | 'mcp_host' | 'voice_transcript' | 'system';
+  hostName?: string;
+  text: string;
+  toolCall?: ToolCallEvent;
+}
+
+export interface VoiceSettings {
+  defaultMode: 'ptt' | 'live';
+  liveModel: 'gemini-4-live' | 'gemini-3.8-live';
+  idleTimeoutSec: number;
+  voiceName: string;
+}
+
+export interface UpdatePreferences {
+  channel: 'stable' | 'beta';
+  launchAtStartup: boolean;
+}
+
+export interface WorkerSettings {
+  provider: WorkerProvider;
+  geminiModel: string;
+  openaiBaseUrl: string;
+  openaiModel: string;
+  ollamaBaseUrl: string;
+  ollamaModel: string;
+  hostMode: HostOperatingMode;
+  safetyPolicy: SafetyPolicy;
+  noVision: boolean;
+  hardStopped: boolean;
+  maxSteps: number;
+  allowedLocalhostPorts: number[];
+  voice: VoiceSettings;
+  updates: UpdatePreferences;
+  keyStatus: {
+    geminiConfigured: boolean;
+    openaiConfigured: boolean;
+    mcpTokenConfigured: boolean;
+    visionForcedDisabledByEnv: boolean;
+  };
+}
+
+export interface UpdateState {
+  currentVersion: string;
+  latestVersion: string | null;
+  status:
+    | 'idle'
+    | 'checking'
+    | 'available'
+    | 'not-available'
+    | 'downloading'
+    | 'downloaded'
+    | 'deferred_busy'
+    | 'error';
+  progressPercent: number;
+  releaseNotes: string;
+  releaseUrl: string;
+  checkedAt: string | null;
+  error: string | null;
+}
+
+export interface ConsoleBootstrapState {
+  version: string;
+  environment: RuntimeMode;
+  platform: string;
+  httpPort: number;
+  mcpHttpUrl: string;
+  repoUrl: string;
+  arbiter: ArbiterState;
+  settings: WorkerSettings;
+  providers: ProvidersPublicState;
+  servers: BackgroundServerInfo[];
+  lastSnapshot: DesktopSnapshot | null;
+  lastCompiledUi: CompiledUiSnapshot | null;
+  lastVerification: VerificationOutcome | null;
+  auditLogs: AuditLogEntry[];
+  messages: ChatStreamItem[];
+  updateState: UpdateState;
+}

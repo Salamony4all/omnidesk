@@ -1,0 +1,477 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  ArbiterState,
+  AuditLogEntry,
+  BackgroundServerInfo,
+  ChatStreamItem,
+  CompiledUiSnapshot,
+  ConsoleBootstrapState,
+  DesktopSnapshot,
+  HostOperatingMode,
+  ProvidersPublicState,
+  SafetyPolicy,
+  UpdateState,
+  VerificationOutcome,
+  WorkerSettings,
+} from '../shared/types.ts';
+import { TopBar, type ConsoleTab, type ThemeMode } from './components/TopBar.tsx';
+import { ConsoleView } from './components/ConsoleView.tsx';
+import { MinimizedCapsule } from './components/MinimizedCapsule.tsx';
+import { InspectorDrawer } from './components/InspectorDrawer.tsx';
+import { ConnectModelsView } from './components/ConnectModelsView.tsx';
+import { SettingsView } from './components/SettingsView.tsx';
+import { ProviderStoreProvider } from './context/ProviderContext.tsx';
+import { useVoice } from './hooks/useVoice.ts';
+
+const THEME_STORAGE_KEY = 'omnidesk_theme';
+
+export default function App() {
+  const [bootstrap, setBootstrap] = useState<ConsoleBootstrapState | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<ConsoleTab>(() => {
+    if (typeof window !== 'undefined') {
+      const tab = new URLSearchParams(window.location.search).get('tab');
+      if (tab === 'settings' || tab === 'connect' || tab === 'console') return tab;
+    }
+    return 'console';
+  });
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'dark') return 'dark';
+    }
+    return 'light';
+  });
+  const [capsuleMode, setCapsuleMode] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return new URLSearchParams(window.location.search).get('capsule') === '1';
+    }
+    return false;
+  });
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [composerValue, setComposerValue] = useState('');
+  const lastEscPressRef = useRef<number>(0);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
+  }, [theme]);
+
+  const handleToggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  }, []);
+
+  const appendLocalNotice = useCallback((text: string) => {
+    setBootstrap((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        messages: [
+          ...prev.messages,
+          {
+            id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            timestamp: new Date().toISOString(),
+            role: 'system',
+            text,
+          },
+        ],
+      };
+    });
+  }, []);
+
+  const voice = useVoice({
+    idleTimeoutSec: bootstrap?.settings.voice.idleTimeoutSec ?? 60,
+    onDictationText: (text) => setComposerValue(text),
+    onStatusMessage: appendLocalNotice,
+  });
+
+  const handleAbortAll = useCallback(async () => {
+    voice.stopLiveVoice(true);
+    try {
+      await fetch('/api/arbiter/abort', { method: 'POST' });
+    } catch {
+      appendLocalNotice('Failed to contact server for abort.');
+    }
+  }, [voice, appendLocalNotice]);
+
+  // Double-press Esc emergency abort + Ctrl/Cmd+I inspector + Ctrl/Cmd+M capsule toggle
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
+        e.preventDefault();
+        setInspectorOpen((o) => !o);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        setCapsuleMode((c) => !c);
+        return;
+      }
+      if (e.key === 'Escape') {
+        const now = Date.now();
+        if (now - lastEscPressRef.current < 450) {
+          handleAbortAll();
+          lastEscPressRef.current = 0;
+        } else {
+          lastEscPressRef.current = now;
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleAbortAll]);
+
+  // Initial hydration + live SSE subscription
+  useEffect(() => {
+    let active = true;
+
+    fetch('/api/bootstrap')
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data: ConsoleBootstrapState) => {
+        if (active) setBootstrap(data);
+      })
+      .catch((err) => {
+        if (active) setLoadError(err instanceof Error ? err.message : String(err));
+      });
+
+    const sse = new EventSource('/api/events');
+
+    sse.addEventListener('arbiter', (ev) => {
+      const arbiter = JSON.parse((ev as MessageEvent).data) as ArbiterState;
+      setBootstrap((prev) => (prev ? { ...prev, arbiter } : prev));
+    });
+
+    sse.addEventListener('message', (ev) => {
+      const msg = JSON.parse((ev as MessageEvent).data) as ChatStreamItem;
+      setBootstrap((prev) => {
+        if (!prev) return prev;
+        if (prev.messages.some((m) => m.id === msg.id)) return prev;
+        return { ...prev, messages: [...prev.messages, msg] };
+      });
+    });
+
+    sse.addEventListener('snapshot', (ev) => {
+      const lastSnapshot = JSON.parse((ev as MessageEvent).data) as DesktopSnapshot;
+      setBootstrap((prev) => (prev ? { ...prev, lastSnapshot } : prev));
+    });
+
+    sse.addEventListener('compiledUi', (ev) => {
+      const lastCompiledUi = JSON.parse((ev as MessageEvent).data) as CompiledUiSnapshot;
+      setBootstrap((prev) => (prev ? { ...prev, lastCompiledUi } : prev));
+    });
+
+    sse.addEventListener('verification', (ev) => {
+      const lastVerification = JSON.parse((ev as MessageEvent).data) as VerificationOutcome;
+      setBootstrap((prev) => (prev ? { ...prev, lastVerification } : prev));
+    });
+
+    sse.addEventListener('servers', (ev) => {
+      const servers = JSON.parse((ev as MessageEvent).data) as BackgroundServerInfo[];
+      setBootstrap((prev) => (prev ? { ...prev, servers } : prev));
+    });
+
+    sse.addEventListener('audit', (ev) => {
+      const auditLogs = JSON.parse((ev as MessageEvent).data) as AuditLogEntry[];
+      setBootstrap((prev) => (prev ? { ...prev, auditLogs } : prev));
+    });
+
+    sse.addEventListener('settings', (ev) => {
+      const settings = JSON.parse((ev as MessageEvent).data) as WorkerSettings;
+      setBootstrap((prev) => (prev ? { ...prev, settings } : prev));
+    });
+
+    sse.addEventListener('providers', (ev) => {
+      const providers = JSON.parse((ev as MessageEvent).data) as ProvidersPublicState;
+      setBootstrap((prev) => (prev ? { ...prev, providers } : prev));
+    });
+
+    sse.addEventListener('update', (ev) => {
+      const updateState = JSON.parse((ev as MessageEvent).data) as UpdateState;
+      setBootstrap((prev) => (prev ? { ...prev, updateState } : prev));
+    });
+
+    return () => {
+      active = false;
+      sse.close();
+    };
+  }, []);
+
+  const handleSendMessage = async (prompt: string) => {
+    const lower = prompt.trim().toLowerCase();
+    if (lower.startsWith('/compile') || lower.startsWith('/inspect') || lower.startsWith('/server')) {
+      setInspectorOpen(true);
+    }
+    setSending(true);
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        appendLocalNotice(errData.error || `Request failed (${res.status}).`);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        if (data?.blocked && data?.reason) {
+          appendLocalNotice(data.reason);
+        }
+      }
+    } catch (err) {
+      appendLocalNotice(err instanceof Error ? err.message : 'Network error sending prompt.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSaveSettings = async (patch: Partial<WorkerSettings>) => {
+    const res = await fetch('/api/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setBootstrap((prev) => (prev ? { ...prev, settings: data.settings } : prev));
+    }
+  };
+
+  const handleChangeSafetyPolicy = async (safetyPolicy: SafetyPolicy) => {
+    await handleSaveSettings({ safetyPolicy });
+  };
+
+  const handleTogglePauseHost = async () => {
+    if (!bootstrap) return;
+    await fetch('/api/arbiter/pause-host', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paused: !bootstrap.arbiter.hostPausedByUser }),
+    });
+  };
+
+  const handleHardStop = async () => {
+    voice.stopLiveVoice(true);
+    await fetch('/api/arbiter/hard-stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        reason: 'Persisted Hard Stop triggered by double-clicking Floating Status Pill',
+      }),
+    });
+  };
+
+  const handleResumeHardStop = async () => {
+    await fetch('/api/arbiter/resume', { method: 'POST' });
+  };
+
+  const handleRespondPauseUser = async (
+    id: string,
+    payload: { choice?: string; reply?: string },
+  ) => {
+    await fetch('/api/arbiter/pause-user/respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, ...payload }),
+    });
+  };
+
+  const handleResolveConfirmation = async (id: string, approved: boolean) => {
+    await fetch('/api/arbiter/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, approved }),
+    });
+  };
+
+  const handleStopServer = async (pid: number) => {
+    await fetch('/api/servers/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pid }),
+    });
+  };
+
+  const handleCheckUpdates = async () => {
+    const res = await fetch('/api/updates/check', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      setBootstrap((prev) => (prev ? { ...prev, updateState: data.updateState } : prev));
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    const res = await fetch('/api/updates/download', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      setBootstrap((prev) => (prev ? { ...prev, updateState: data.updateState } : prev));
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    const res = await fetch('/api/updates/install', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      setBootstrap((prev) => (prev ? { ...prev, updateState: data.updateState } : prev));
+    }
+  };
+
+  if (loadError) {
+    return (
+      <div className="min-h-screen bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-200 flex items-center justify-center p-6">
+        <div className="max-w-sm w-full space-y-3 border-t border-red-500/40 pt-4">
+          <h1 className="font-display text-base font-semibold text-zinc-950 dark:text-white">
+            Unable to connect to OmniDesk MCP
+          </h1>
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-3.5 py-1.5 text-xs font-medium rounded-md bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white transition-colors"
+          >
+            Retry Connection
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!bootstrap) {
+    return (
+      <div className="min-h-screen bg-white dark:bg-[#09090B] text-zinc-500 dark:text-zinc-400 flex items-center justify-center p-6">
+        <div className="text-xs font-mono">Connecting to OmniDesk MCP...</div>
+      </div>
+    );
+  }
+
+  const handleToggleHostMode = async (hostMode: HostOperatingMode) => {
+    await handleSaveSettings({ hostMode });
+  };
+
+  return (
+    <ProviderStoreProvider
+      initialState={bootstrap.providers}
+      externalState={bootstrap.providers}
+      environment={bootstrap.environment}
+    >
+      {capsuleMode ? (
+        <MinimizedCapsule
+          arbiter={bootstrap.arbiter}
+          latestMessage={bootstrap.messages[bootstrap.messages.length - 1] ?? null}
+          sending={sending}
+          theme={theme}
+          composerValue={composerValue}
+          pttActive={voice.pttActive}
+          onComposerChange={setComposerValue}
+          onSendMessage={handleSendMessage}
+          onTogglePtt={voice.togglePtt}
+          onToggleTheme={handleToggleTheme}
+          onExpandConsole={() => setCapsuleMode(false)}
+          onOpenSettings={() => {
+            setCapsuleMode(false);
+            setActiveTab('settings');
+          }}
+          onTogglePauseHost={handleTogglePauseHost}
+          onAbortAll={handleAbortAll}
+          onHardStop={handleHardStop}
+          onResumeHardStop={handleResumeHardStop}
+          onToggleHostMode={handleToggleHostMode}
+          onChangeSafetyPolicy={handleChangeSafetyPolicy}
+          onResolveConfirmation={handleResolveConfirmation}
+          onRespondPauseUser={handleRespondPauseUser}
+        />
+      ) : (
+        <div className="h-screen flex flex-col bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 overflow-hidden">
+          <TopBar
+            activeTab={activeTab}
+            onSelectTab={setActiveTab}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            onEnterCapsuleMode={() => setCapsuleMode(true)}
+            environment={bootstrap.environment}
+            version={bootstrap.version}
+            arbiter={bootstrap.arbiter}
+            updateState={bootstrap.updateState}
+            liveVoiceActive={voice.liveActive}
+            onAbortAll={handleAbortAll}
+          />
+
+          <main className="flex-1 flex min-h-0 overflow-hidden">
+            {activeTab === 'console' && (
+              <>
+                <ConsoleView
+                  messages={bootstrap.messages}
+                  arbiter={bootstrap.arbiter}
+                  sending={sending}
+                  inspectorOpen={inspectorOpen}
+                  onToggleInspector={() => setInspectorOpen((o) => !o)}
+                  onSendMessage={handleSendMessage}
+                  onResolveConfirmation={handleResolveConfirmation}
+                  onRespondPauseUser={handleRespondPauseUser}
+                  onTogglePauseHost={handleTogglePauseHost}
+                  onAbortAll={handleAbortAll}
+                  onHardStop={handleHardStop}
+                  onResumeHardStop={handleResumeHardStop}
+                  onToggleHostMode={handleToggleHostMode}
+                  onChangeSafetyPolicy={handleChangeSafetyPolicy}
+                  onOpenProviderSettings={() => setActiveTab('settings')}
+                  pttActive={voice.pttActive}
+                  liveActive={voice.liveActive}
+                  liveStatus={voice.liveStatus}
+                  idleRemainingSec={voice.idleRemainingSec}
+                  onTogglePtt={voice.togglePtt}
+                  onToggleLiveVoice={voice.toggleLiveVoice}
+                  composerValue={composerValue}
+                  onComposerChange={setComposerValue}
+                />
+              <InspectorDrawer
+                open={inspectorOpen}
+                onClose={() => setInspectorOpen(false)}
+                servers={bootstrap.servers}
+                snapshot={bootstrap.lastSnapshot}
+                compiledUi={bootstrap.lastCompiledUi}
+                lastVerification={bootstrap.lastVerification}
+                noVision={
+                  bootstrap.settings.noVision ||
+                  bootstrap.settings.keyStatus.visionForcedDisabledByEnv
+                }
+                auditLogs={bootstrap.auditLogs}
+                onRefreshSnapshot={() => handleSendMessage('/inspect')}
+                onCompileUi={() => handleSendMessage('/compile')}
+                onStartServer={() => handleSendMessage('/server')}
+                onStopServer={handleStopServer}
+              />
+            </>
+          )}
+
+          {activeTab === 'connect' && (
+            <ConnectModelsView
+              environment={bootstrap.environment}
+              httpPort={bootstrap.httpPort}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              settings={bootstrap.settings}
+              updateState={bootstrap.updateState}
+              repoUrl={bootstrap.repoUrl}
+              onSaveSettings={handleSaveSettings}
+              onCheckUpdates={handleCheckUpdates}
+              onDownloadUpdate={handleDownloadUpdate}
+              onInstallUpdate={handleInstallUpdate}
+            />
+          )}
+          </main>
+        </div>
+      )}
+    </ProviderStoreProvider>
+  );
+}

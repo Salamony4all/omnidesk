@@ -1,0 +1,325 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import type { OmniDeskRuntime } from '../core/runtime.ts';
+import { OMNIDESK_VERSION } from '../core/runtime.ts';
+
+const expectSchema = z
+  .object({
+    title_contains: z.string().optional().describe('Expected substring in active window or page title'),
+    element_visible: z.string().optional().describe('Expected element ID or label visible after action'),
+    text_present: z.string().optional().describe('Expected text visible in UI tree, DOM, or OCR'),
+    url_contains: z.string().optional().describe('Expected substring in Chrome CDP URL'),
+  })
+  .optional()
+  .describe('Reactive post-action verification condition; returns DEVIATION if unmet');
+
+export function createOmniDeskMcpServer(
+  runtime: OmniDeskRuntime,
+  defaultHostName = 'Connected MCP Host',
+): McpServer {
+  const server = new McpServer({
+    name: 'omnidesk-mcp',
+    version: OMNIDESK_VERSION,
+  });
+
+  const getHostName = (explicit?: string) => explicit || defaultHostName;
+
+  // 1. Cheapest-First UI Compiler (UIA -> WebView2/CDP -> WinRT OCR -> Vision last resort)
+  server.tool(
+    'compile_ui',
+    'Cheapest-first UI compiler: fuses Windows UI Automation tree, WebView2/Chromium detection, and WinRT OCR into a compact snapshot with stable el_01..el_NN element IDs and snapshot_id.',
+    {
+      window_title: z.string().optional().describe('Optional partial title of window to compile'),
+      force_ocr: z.boolean().optional().default(false).describe('Force WinRT OCR fusion even when UIA tree is populated'),
+      allow_screenshot_fallback: z.boolean().optional().default(false),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('compile_ui', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 2. Semantic Element Finder
+  server.tool(
+    'find_element',
+    'Find interactive UI controls by label, role, or element_id in the latest compiled snapshot (compiles automatically if needed).',
+    {
+      query: z.string().describe('Element label, role, or el_NN ID to locate'),
+      window_title: z.string().optional(),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('find_element', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 3. Semantic Smart Click (by label or el_NN with optional reactive verification)
+  server.tool(
+    'smart_click',
+    'Click an element by human-readable label or el_NN ID instead of raw coordinates. Waits for 1s human idle before foreground input and verifies optional expect condition.',
+    {
+      label: z.string().describe('Visible control label or compiled element_id (e.g. "Run Build Task" or "el_03")'),
+      window_title: z.string().optional(),
+      expect: expectSchema,
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('smart_click', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 4. Direct Computer Control — Inspect Desktop
+  server.tool(
+    'get_desktop_state',
+    'Inspect active Windows 11 windows, password-redacted UI Automation tree, and optional last-resort compressed screenshot (returns VISION_DISABLED when NO_VISION is active).',
+    {
+      window_title: z.string().optional().describe('Optional partial title of window to inspect'),
+      include_ui_tree: z.boolean().optional().default(true),
+      include_screenshot: z.boolean().optional().default(false),
+      host_name: z.string().optional().describe('Optional identifier of the calling MCP host'),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('get_desktop_state', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 5. Direct Computer Control — Act on Desktop (with expect -> DEVIATION verification)
+  server.tool(
+    'desktop_action',
+    'Execute mouse, keyboard, or window control on Windows 11. Waits >=1s for human idle on foreground input, enforces hard-coded OS safety guards, and verifies optional expect condition.',
+    {
+      action: z.enum([
+        'click',
+        'double_click',
+        'right_click',
+        'drag',
+        'scroll',
+        'type',
+        'hotkey',
+        'focus_window',
+        'minimize_window',
+        'maximize_window',
+        'launch_app',
+      ]),
+      x: z.number().optional(),
+      y: z.number().optional(),
+      to_x: z.number().optional(),
+      to_y: z.number().optional(),
+      delta: z.number().optional(),
+      element_id: z.string().optional().describe('Stable compiled element_id from compile_ui (e.g. el_03)'),
+      element_ref: z.string().optional().describe('Legacy element ref from get_desktop_state'),
+      snapshot_id: z.string().optional().describe('Optional snapshot_id from compile_ui'),
+      text: z.string().optional(),
+      keys: z.string().optional().describe('Hotkey combo e.g. Ctrl+S (Win+L and Ctrl+Alt+Del are hard-blocked)'),
+      window_title: z.string().optional(),
+      expect: expectSchema,
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('desktop_action', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 6. Roadblock Handoff — pause_for_user
+  server.tool(
+    'pause_for_user',
+    'Pause automation for logins, 2FA, CAPTCHAs, or human decisions. Blocks all other automation calls until the human clicks Resume, picks a choice/reply, or done_when becomes true.',
+    {
+      message: z.string().describe('Clear instructions explaining what the human needs to do'),
+      choices: z.array(z.string()).optional().describe('Optional quick-select buttons for the user'),
+      input_placeholder: z.string().optional().describe('Optional text reply placeholder'),
+      done_when: expectSchema.describe('Optional screen condition that auto-resumes when satisfied'),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('pause_for_user', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 7. Local Dev Server Lifecycle — Start
+  server.tool(
+    'start_background_server',
+    'Launch a detached, non-blocking background process with sanitized Electron env and poll check_url until listening.',
+    {
+      cwd: z.string().describe('Working directory path'),
+      command: z.string().describe('Shell command to run in background'),
+      check_url: z.string().optional().describe('Localhost HTTP URL to poll for readiness'),
+      timeout_sec: z.number().optional().default(20),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('start_background_server', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 8. Local Dev Server Lifecycle — Stop
+  server.tool(
+    'stop_background_server',
+    'Cleanly terminate a tracked background dev server process by PID.',
+    {
+      pid: z.number().int().describe('PID returned by start_background_server'),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('stop_background_server', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 9. Chrome DevTools Protocol Control (background — does not wait for human idle; supports expect)
+  server.tool(
+    'browser_cdp_control',
+    'Attach to or launch Chrome with CDP to navigate, click, fill forms, read DOM, evaluate scripts, and capture console/network errors. Supports reactive expect verification.',
+    {
+      action: z.enum([
+        'navigate',
+        'click',
+        'fill',
+        'read_dom',
+        'evaluate',
+        'get_console',
+        'get_network',
+        'screenshot',
+        'list_tabs',
+      ]),
+      url: z.string().optional(),
+      selector: z.string().optional(),
+      text: z.string().optional(),
+      script: z.string().optional(),
+      capture_console: z.boolean().optional().default(false),
+      capture_network: z.boolean().optional().default(false),
+      expect: expectSchema,
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('browser_cdp_control', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 10. Delegated Quota-Saver — Desktop Task
+  server.tool(
+    'delegate_desktop_task',
+    'Quota-Saver: Delegate a high-level multi-step Windows desktop goal using the Cheapest-First Observation Ladder on the local worker model and return a concise report.',
+    {
+      goal: z.string().describe('High-level desktop automation goal'),
+      target_app: z.string().optional(),
+      max_steps: z.number().int().optional(),
+      policy: z.enum(['full', 'confirm_risky', 'read_only']).optional(),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('delegate_desktop_task', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'delegate',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 11. Delegated Quota-Saver — Browser Task
+  server.tool(
+    'delegate_browser_task',
+    'Quota-Saver: Delegate a browser CDP/vision verification goal to the local OmniDesk worker model and return DOM/console findings.',
+    {
+      url: z.string().describe('Target URL to open and verify'),
+      goal: z.string().describe('Verification or interaction goal'),
+      max_steps: z.number().int().optional(),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('delegate_browser_task', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'delegate',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 12. Safety & Session Control — Abort
+  server.tool(
+    'abort_active_task',
+    'Immediately cancel any running host, local text chat, or voice automation loop and release the execution control lock.',
+    {
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('abort_active_task', {}, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  return server;
+}

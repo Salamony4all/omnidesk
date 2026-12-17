@@ -1,0 +1,502 @@
+import { useState } from 'react';
+import { Download, ExternalLink, RefreshCw, RotateCcw } from 'lucide-react';
+import type { UpdateState, WorkerSettings } from '../../shared/types.ts';
+import { ProviderSettings } from './ProviderSettings.tsx';
+
+interface SettingsViewProps {
+  settings: WorkerSettings;
+  updateState: UpdateState;
+  repoUrl: string;
+  onSaveSettings: (patch: Partial<WorkerSettings>) => Promise<void>;
+  onCheckUpdates: () => Promise<void>;
+  onDownloadUpdate: () => Promise<void>;
+  onInstallUpdate: () => Promise<void>;
+}
+
+type SettingsSection = 'providers' | 'automation' | 'voice' | 'updates';
+
+const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
+  { id: 'providers', label: 'Providers & Models' },
+  { id: 'automation', label: 'Automation & Safety' },
+  { id: 'voice', label: 'Voice' },
+  { id: 'updates', label: 'Updates & Shell' },
+];
+
+export function SettingsView({
+  settings,
+  updateState,
+  repoUrl,
+  onSaveSettings,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
+}: SettingsViewProps) {
+  const [section, setSection] = useState<SettingsSection>('providers');
+  const [hostMode, setHostMode] = useState(settings.hostMode);
+  const [maxSteps, setMaxSteps] = useState(String(settings.maxSteps));
+  const [portsText, setPortsText] = useState(settings.allowedLocalhostPorts.join(', '));
+  const [voiceDefaultMode, setVoiceDefaultMode] = useState(settings.voice.defaultMode);
+  const [liveModel, setLiveModel] = useState(settings.voice.liveModel);
+  const [idleTimeoutSec, setIdleTimeoutSec] = useState(String(settings.voice.idleTimeoutSec));
+  const [voiceName, setVoiceName] = useState(settings.voice.voiceName);
+  const [channel, setChannel] = useState(settings.updates.channel);
+  const [launchAtStartup, setLaunchAtStartup] = useState(settings.updates.launchAtStartup);
+  const [noVision, setNoVision] = useState(settings.noVision);
+  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedPorts = portsText
+      .split(/[,\s]+/)
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0 && n <= 65535);
+
+    await onSaveSettings({
+      hostMode,
+      noVision,
+      maxSteps: Number(maxSteps) || 15,
+      allowedLocalhostPorts: parsedPorts.length > 0 ? parsedPorts : [3000, 3840, 5173],
+      voice: {
+        defaultMode: voiceDefaultMode,
+        liveModel,
+        idleTimeoutSec: Number(idleTimeoutSec) || 60,
+        voiceName: voiceName.trim() || 'Zephyr',
+      },
+      updates: {
+        channel,
+        launchAtStartup,
+      },
+    });
+    setSavedNotice('Settings saved and applied live.');
+    setTimeout(() => setSavedNotice(null), 3000);
+  };
+
+  return (
+    <div className="flex-1 overflow-y-auto bg-white dark:bg-[#09090B]">
+      <div className="max-w-5xl mx-auto px-5 sm:px-8 py-8 flex flex-col md:flex-row gap-8 md:gap-12">
+        {/* Minimal Left Section Rail */}
+        <aside className="md:w-48 shrink-0">
+          <h1 className="font-display text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-4">
+            Settings
+          </h1>
+          <nav
+            aria-label="Settings sections"
+            className="flex md:flex-col gap-1 overflow-x-auto pb-2 md:pb-0"
+          >
+            {SECTIONS.map((item) => {
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSection(item.id)}
+                  className={`text-left px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.08] dark:text-white'
+                      : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-50 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.03]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+        </aside>
+
+        {/* Focused Active Section Content */}
+        <div className="flex-1 min-w-0 max-w-2xl">
+          {section === 'providers' && <ProviderSettings />}
+
+          {section !== 'providers' && (
+            <form onSubmit={handleSave} className="space-y-6">
+              {section === 'automation' && (
+                <div className="space-y-6">
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                      Automation & Safety
+                    </h2>
+                    <p className="text-xs text-zinc-500 mt-0.5">
+                      Control MCP host delegation, localhost scope, and vision privacy.
+                    </p>
+                  </div>
+
+                  <div className="divide-y divide-zinc-200/80 dark:divide-white/[0.07] border-y border-zinc-200/80 dark:border-white/[0.07]">
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <label
+                          htmlFor="host-operating-mode"
+                          className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                        >
+                          Default MCP Host Mode
+                        </label>
+                        <p className="text-xs text-zinc-500 mt-0.5">
+                          Direct passes tools straight to the MCP host; Delegated runs loops locally.
+                        </p>
+                      </div>
+                      <select
+                        id="host-operating-mode"
+                        value={hostMode}
+                        onChange={(e) => setHostMode(e.target.value as 'direct' | 'delegate')}
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-56"
+                      >
+                        <option value="direct" className="bg-white dark:bg-[#111114]">
+                          Direct Host Control
+                        </option>
+                        <option value="delegate" className="bg-white dark:bg-[#111114]">
+                          Delegated Worker (Quota-Saver)
+                        </option>
+                      </select>
+                    </div>
+
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <label
+                          htmlFor="max-steps"
+                          className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                        >
+                          Delegated Max Steps
+                        </label>
+                        <p className="text-xs text-zinc-500 mt-0.5">
+                          Step ceiling per delegated worker loop (1–50).
+                        </p>
+                      </div>
+                      <input
+                        id="max-steps"
+                        type="number"
+                        min={1}
+                        max={50}
+                        value={maxSteps}
+                        onChange={(e) => setMaxSteps(e.target.value)}
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-28"
+                      />
+                    </div>
+
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <label
+                          htmlFor="allowed-ports"
+                          className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                        >
+                          Allowed Localhost Ports
+                        </label>
+                        <p className="text-xs text-zinc-500 mt-0.5">
+                          Comma-separated ports permitted for background dev servers.
+                        </p>
+                      </div>
+                      <input
+                        id="allowed-ports"
+                        type="text"
+                        value={portsText}
+                        onChange={(e) => setPortsText(e.target.value)}
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-56"
+                      />
+                    </div>
+
+                    <label
+                      htmlFor="no-vision-toggle"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          NO_VISION — Disable Screenshots
+                          {settings.keyStatus.visionForcedDisabledByEnv && (
+                            <span className="ml-2 font-mono text-amber-600 dark:text-amber-400">
+                              (Forced by env)
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Refuses screenshots with VISION_DISABLED; uses UIA tree, Chrome CDP, and WinRT OCR only.
+                        </p>
+                      </div>
+                      <input
+                        id="no-vision-toggle"
+                        type="checkbox"
+                        checked={noVision || settings.keyStatus.visionForcedDisabledByEnv}
+                        disabled={settings.keyStatus.visionForcedDisabledByEnv}
+                        onChange={(e) => setNoVision(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 disabled:opacity-60 shrink-0"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Quiet Always-On OS Safeguards Summary */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                      Always-On OS Safeguards
+                    </div>
+                    <ul className="space-y-1.5 text-xs text-zinc-500">
+                      <li>
+                        · Password fields (
+                        <span className="font-mono text-zinc-700 dark:text-zinc-400">
+                          IsPassword=true
+                        </span>
+                        ) are unconditionally redacted.
+                      </li>
+                      <li>
+                        ·{' '}
+                        <span className="font-mono text-zinc-700 dark:text-zinc-400">Win+L</span>{' '}
+                        and{' '}
+                        <span className="font-mono text-zinc-700 dark:text-zinc-400">
+                          Ctrl+Alt+Del
+                        </span>{' '}
+                        are hard-blocked.
+                      </li>
+                      <li>
+                        · AI Assistant Window Guard blocks typing into assistant apps unless explicitly targeted.
+                      </li>
+                      <li>
+                        · Foreground actions yield for 1s on human mouse/keyboard activity and wrap screen text as untrusted data.
+                      </li>
+                    </ul>
+                  </div>
+                </div>
+              )}
+
+              {section === 'voice' && (
+                <div className="space-y-6">
+                  <div>
+                    <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                      Optional Voice
+                    </h2>
+                    <p className="text-xs text-zinc-500 mt-0.5">
+                      Off on launch. Automatically yields whenever a Priority 1 MCP host acquires control.
+                    </p>
+                  </div>
+
+                  <div className="divide-y divide-zinc-200/80 dark:divide-white/[0.07] border-y border-zinc-200/80 dark:border-white/[0.07]">
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <label
+                        htmlFor="voice-default-mode"
+                        className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                      >
+                        Preferred Mode
+                      </label>
+                      <select
+                        id="voice-default-mode"
+                        value={voiceDefaultMode}
+                        onChange={(e) => setVoiceDefaultMode(e.target.value as 'ptt' | 'live')}
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-60"
+                      >
+                        <option value="ptt" className="bg-white dark:bg-[#111114]">
+                          Push-to-Talk Dictation (Zero Streaming)
+                        </option>
+                        <option value="live" className="bg-white dark:bg-[#111114]">
+                          Opt-in Gemini Live WebSocket
+                        </option>
+                      </select>
+                    </div>
+
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <label
+                        htmlFor="voice-live-model"
+                        className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                      >
+                        Live Voice Model
+                      </label>
+                      <select
+                        id="voice-live-model"
+                        value={liveModel}
+                        onChange={(e) =>
+                          setLiveModel(e.target.value as 'gemini-4-live' | 'gemini-3.8-live')
+                        }
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-60"
+                      >
+                        <option value="gemini-4-live" className="bg-white dark:bg-[#111114]">
+                          gemini-4-live
+                        </option>
+                        <option value="gemini-3.8-live" className="bg-white dark:bg-[#111114]">
+                          gemini-3.8-live
+                        </option>
+                      </select>
+                    </div>
+
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <label
+                        htmlFor="voice-idle-timeout"
+                        className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                      >
+                        Auto-Idle Silence Timeout (sec)
+                      </label>
+                      <input
+                        id="voice-idle-timeout"
+                        type="number"
+                        min={15}
+                        max={600}
+                        value={idleTimeoutSec}
+                        onChange={(e) => setIdleTimeoutSec(e.target.value)}
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-28"
+                      />
+                    </div>
+
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <label
+                        htmlFor="voice-preset"
+                        className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                      >
+                        Gemini Live Voice Preset
+                      </label>
+                      <input
+                        id="voice-preset"
+                        type="text"
+                        value={voiceName}
+                        onChange={(e) => setVoiceName(e.target.value)}
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-44"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {section === 'updates' && (
+                <div className="space-y-6">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                        Updates & Windows Shell
+                      </h2>
+                      <div className="text-xs text-zinc-500 mt-0.5 flex items-center gap-2">
+                        <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                          v{updateState.currentVersion}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <a
+                          href={repoUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
+                        >
+                          Salamony4all/omnidesk-mcp
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={onCheckUpdates}
+                        disabled={updateState.status === 'checking'}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-zinc-100 text-zinc-800 hover:bg-zinc-200 dark:bg-white/[0.06] dark:text-zinc-200 dark:hover:bg-white/[0.12] transition-colors"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${updateState.status === 'checking' ? 'animate-spin' : ''}`}
+                        />
+                        Check Updates
+                      </button>
+                      {updateState.status === 'available' && (
+                        <button
+                          type="button"
+                          onClick={onDownloadUpdate}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Download
+                        </button>
+                      )}
+                      {(updateState.status === 'downloaded' ||
+                        updateState.status === 'deferred_busy') && (
+                        <button
+                          type="button"
+                          onClick={onInstallUpdate}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 dark:bg-emerald-400 dark:text-zinc-950 dark:hover:bg-emerald-300 transition-colors"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          {updateState.status === 'deferred_busy'
+                            ? 'Retry Restart & Install'
+                            : 'Restart & Install'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {updateState.status === 'downloading' && (
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between text-xs text-zinc-500 dark:text-zinc-400 font-mono">
+                        <span>Downloading release...</span>
+                        <span>{updateState.progressPercent}%</span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-zinc-200 dark:bg-white/[0.08] overflow-hidden">
+                        <div
+                          className="h-full bg-zinc-900 dark:bg-zinc-100 transition-all"
+                          style={{ width: `${updateState.progressPercent}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="divide-y divide-zinc-200/80 dark:divide-white/[0.07] border-y border-zinc-200/80 dark:border-white/[0.07]">
+                    <div className="py-4 space-y-1 text-xs">
+                      <div className="flex items-center justify-between text-zinc-500 dark:text-zinc-400">
+                        <span>
+                          Status:{' '}
+                          <span className="font-mono text-zinc-800 dark:text-zinc-200">
+                            {updateState.status}
+                          </span>
+                        </span>
+                        {updateState.checkedAt && (
+                          <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500">
+                            {updateState.checkedAt.slice(11, 19)} UTC
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-zinc-500 leading-relaxed">
+                        {updateState.error || updateState.releaseNotes}
+                      </p>
+                    </div>
+
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <label
+                        htmlFor="release-channel"
+                        className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                      >
+                        Release Channel
+                      </label>
+                      <select
+                        id="release-channel"
+                        value={channel}
+                        onChange={(e) => setChannel(e.target.value as 'stable' | 'beta')}
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-48"
+                      >
+                        <option value="stable" className="bg-white dark:bg-[#111114]">
+                          Stable Releases
+                        </option>
+                        <option value="beta" className="bg-white dark:bg-[#111114]">
+                          Beta Pre-Releases
+                        </option>
+                      </select>
+                    </div>
+
+                    <label className="py-4 flex items-center justify-between gap-4 cursor-pointer">
+                      <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                        Launch in System Tray at Windows Startup
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={launchAtStartup}
+                        onChange={(e) => setLaunchAtStartup(e.target.checked)}
+                        className="w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-4 pt-2">
+                <div className="text-xs text-emerald-600 dark:text-emerald-400">
+                  {savedNotice ?? ''}
+                </div>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 text-xs font-medium rounded-lg bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white transition-colors"
+                >
+                  Save Settings
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,11 +1,83 @@
-<div align="center">
+# OmniDesk MCP (v1.2.0)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Local-first, **text-first (with optional opt-in voice)** Windows 11 Computer Use & Browser Control MCP Server + Desktop Console, packaged with an isolated Electron `.exe` installer, system tray shell, click-through screen-edge glow overlay, floating status pill with live model quick-switcher, and GitHub Releases auto-updater wired to `https://github.com/Salamony4all/omnidesk-mcp.git`.
 
-  <h1>Built with AI Studio</h2>
+## Priority Model
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+1. **Priority 1 (Highest) — External MCP Hosts**: Any connected MCP host (ChatGPT / Codex Desktop, Claude Desktop, Google Antigravity IDE/CLI, or any standard MCP client via `stdio` or `Streamable HTTP`) automatically acquires exclusive desktop, dev-server, and Chrome CDP control, pausing lower-priority local chat turns and auto-muting any active Live Voice session unless you click **Force Pause Host**.
+2. **Priority 2 (Default Local Interaction) — Text Control Console**: Always active on launch with zero background microphone or screen streaming. Type prompts or slash commands (`/compile`, `/click`, `/expect`, `/pause`, `/inspect`, `/server`, `/cdp`, `/mode direct|delegate`, `/abort`) and monitor or approve live MCP host actions.
+3. **Priority 3 (Opt-In) — Optional Voice**:
+   - **Push-to-Talk (PTT)**: Dictates directly into the text composer with zero continuous streaming.
+   - **Live Voice**: Explicit opt-in Gemini Live WebSocket session (`gemini-4-live` / `gemini-3.8-live`) with an auto-idle silence disconnect timer (default `60s`), visible `LIVE MIC ON` indicator, and automatic yield to Priority 1 MCP hosts.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## v1.2.0 Dynamic API Key Manager, Live Model Verification & Quick-Switcher
 
-</div>
+- **6-Provider Card Grid (`src/components/ProviderSettings.tsx`)**:
+  - Color-coded monogram provider cards for **Google AI (`AI`)**, **Anthropic Claude (`CL`)**, **Local LLM / Ollama (`LL`)**, **OpenRouter (`OR`)**, **NVIDIA NIM (`NV`)**, and **OpenAI / Custom (`OA`)**.
+  - **Google AI Dual-Tier Keys**: Dedicated **Free Tier API Key** and **Billed Tier API Key** slots with masked previews (`AIza...PSPA`), inline **Change / Test / Clear**, and **Active Tier Preference** (`Free Tier Key`, `Billed Tier Key`, or `Auto-Fallback (Free -> Billed on 429)`).
+  - Encrypted server-side persistence to `%APPDATA%\OmniDesk MCP\providers.json` (AES-256-GCM, `0600` permissions) with `.env` fallback; raw API keys are never returned to the browser or connected MCP hosts.
+- **Live Key Verification & Dynamic Model Discovery (`server/api/providers.ts`)**:
+  - Server-side `POST /api/providers/test` and `GET /api/providers/models` endpoints validate keys, measure latency (`ms`), and fetch live models with capability tags (`Vision`, `Live`, `Free`, `Gemma`, `Reasoning`, `Local`), plus a one-click **Simulate Live Models** mode for Cloud Sandbox Preview.
+- **Instant Mirroring & Floating Pill Quick-Switcher**:
+  - Shared `ProviderContext` synced over SSE keeps Settings, the **Header Quick-Model Dropdown** (`SELECT AI MODEL (<PROVIDER>)`), and the **Floating Status Pill** (both React Sandbox Preview and Electron frameless overlay) synchronized in real time.
+  - Click the Floating Pill's `[BADGE · Tier] model ▾` chip to hot-swap providers, Google AI tiers, live models, and `Direct MCP` vs `Delegated Worker` mode on the fly without restarting the MCP server or interrupting Priority 1 host tasks.
+
+## v1.1.0 High-Precision Automation & Safety
+
+- **Cheapest-First Observation Ladder & Stable Element Compiler (`server/drivers/ui-compiler.ts`)**:
+  1. Windows UI Automation tree (`read_tree`) with roles, names, and bounding boxes.
+  2. WebView2 / Electron / Chromium detection (`detect_webview`) recommending Chrome CDP routing.
+  3. Built-in Windows WinRT OCR (`Windows.Media.Ocr` via PowerShell — zero native C++ packages) when the accessibility tree is sparse.
+  4. Screenshot capture strictly as the last resort, plus a **NO_VISION** toggle in Settings and `OMNIDESK_DISABLE_VISION=1` env flag returning `VISION_DISABLED`.
+  - Exposes `compile_ui(window_title?)`, `find_element(query)`, and `smart_click(label)` using stable `{ element_id: "el_01", snapshot_id }` references.
+- **Reactive Post-Action Verification (`expect` → `DEVIATION`)**:
+  - `desktop_action`, `browser_cdp_control`, and `smart_click` accept an optional `expect` object (`title_contains`, `element_visible`, `text_present`, or `url_contains`), run the cheapest verification signal first, and return `{ verified: false, status: "DEVIATION", observed }` when the UI did not obey.
+- **1-Second Human-Idle Yield & `pause_for_user` Handoff**:
+  - Foreground mouse/keyboard actions check Windows `user32.dll` `GetLastInputInfo` and wait until the human has been idle for `>= 1000ms`, auto-resuming once idle again (background CDP/UIA calls do not wait).
+  - `pause_for_user(message, choices?, input_placeholder?, done_when?)` blocks all other automation until the human responds, clicks Resume, or `done_when` is satisfied, with self-click protection on the pause card and pill.
+- **Floating Always-on-Top Status Pill & Screen-Edge State Indicators (`desktop/overlay.ts` + Sandbox Preview)**:
+  - Click-through frameless edge glow (**Amber outline** = background, **Amber glow** = foreground input, **Blue glow** = `pause_for_user`) plus a compact always-on-top Floating Pill with Pause/Resume, Stop, Quick Model Switcher, and **double-click = persisted Hard Stop** across restarts.
+- **Hard-Coded OS Safety & Prompt-Injection Wrapping (`server/core/safety.ts`)**:
+  - Unconditional `IsPassword=true` → `[REDACTED_PASSWORD]` redaction, hard-blocked `Win+L` and `Ctrl+Alt+Del`, AI Assistant Window Guard (refuses typing into ChatGPT, Claude, Antigravity, or OmniDesk unless explicitly targeted and focused), and `<untrusted_screen_data>...</untrusted_screen_data>` wrapping on screen/OCR/title/clipboard text.
+
+## Architecture
+
+- `server/core/arbiter.ts` — Priority 1/2/3 execution lock, 1s human-idle yield, `pause_for_user` roadblock handoff, persisted Hard Stop, safety policies (`full`, `confirm_risky`, `read_only`), and confirmation queue.
+- `server/core/provider-store.ts` & `server/api/providers.ts` — Encrypted multi-provider API key storage, dual-tier Google AI Auto-Fallback (`Free -> Billed` on 429), SSRF-hardened provider testing, and live model discovery.
+- `server/core/safety.ts` — Unconditional OS safety guards and `<untrusted_screen_data>` prompt-injection wrapper.
+- `server/core/env-sanitizer.ts` — Strips `ELECTRON_RUN_AS_NODE`, `ELECTRON_NO_ATTACH_CONSOLE`, and `ELECTRON_FORCE_IS_PACKAGED` before spawning external Windows apps or shells.
+- `server/mcp/` — Dual-transport `@modelcontextprotocol/sdk` server exposing 12 MCP tools over both `stdio` (`npm run mcp:stdio` / `omnidesk-mcp.cmd`) and `Streamable HTTP` (`POST http://127.0.0.1:3840/mcp`).
+- `server/drivers/` — Zero-native-C++ Windows 11 automation via PowerShell/.NET (`UIAutomationClient`, `Windows.Media.Ocr`, `System.Windows.Forms`, `System.Drawing`, `user32.dll` P/Invoke), stable UI compiler, detached background server manager, and Chrome CDP controller. Auto-detects non-Windows platforms and runs in **Cloud Sandbox Preview Mode**.
+- `server/agent/worker-brain.ts` — Multi-provider worker brain supporting Google AI (dual-tier), Anthropic Claude, Local Ollama, OpenRouter, NVIDIA NIM, and OpenAI / Custom HTTPS endpoints.
+- `desktop/` — Isolated Electron wrapper, Windows System Tray, click-through edge glow & floating pill quick-switcher (`overlay.ts` + `pill-preload.ts`), zero-Node `bin/omnidesk-mcp.cmd` stdio shim, `electron-builder.yml` (NSIS + Portable `.exe`), and `electron-updater` GitHub Releases auto-updater.
+
+## Quick Start (Development)
+
+```bash
+npm install
+npm test
+npm run dev
+```
+
+- Web Console & Streamable HTTP MCP: `http://127.0.0.1:3000` (dev) or `http://127.0.0.1:3840` (Windows desktop `.exe`).
+- Local `stdio` MCP Server: `npm run mcp:stdio`
+
+## Windows 11 `.exe` Build & One-Click Client Setup
+
+Build both the NSIS Setup installer and Portable `.exe` locally on Windows 11:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build-exe.ps1
+```
+
+Auto-configure ChatGPT/Codex Desktop (`%USERPROFILE%\.codex\config.toml`), Claude Desktop (`%APPDATA%\Claude\claude_desktop_config.json`), and Google Antigravity (`%USERPROFILE%\.gemini\config\mcp_config.json`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
+```
+
+## Automated GitHub Releases
+
+Push a semantic version tag (`v1.1.0`, etc.) to `https://github.com/Salamony4all/omnidesk-mcp.git` to trigger `.github/workflows/release-windows.yml` on `windows-latest`, publishing `OmniDesk-MCP-Setup-*.exe`, `OmniDesk-MCP-Portable-*.exe`, `.blockmap`, and `latest.yml` for in-place `electron-updater` upgrades.
+
+> **Code Signing Note**: `desktop/electron-builder.yml` sets `verifyUpdateCodeSignature: false` by default so unsigned personal GitHub Releases install cleanly. Flip it to `true` once an Authenticode certificate (`CSC_LINK` / `CSC_KEY_PASSWORD`) is configured.

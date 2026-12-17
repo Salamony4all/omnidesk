@@ -1,0 +1,6 @@
+{
+  "name": "OmniDesk MCP",
+  "description": "Local-first, text-first Windows Computer Use & Browser Control MCP Server and Desktop Console for ChatGPT/Codex, Claude Desktop, and Google Antigravity.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

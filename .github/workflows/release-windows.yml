@@ -1,0 +1,49 @@
+name: Release Windows Installer (.exe)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install root dependencies
+        shell: pwsh
+        run: |
+          if (Test-Path package-lock.json) { npm ci } else { npm install }
+
+      - name: Run unit tests and typecheck
+        run: |
+          npm run lint
+          npm test
+
+      - name: Build frontend and Node MCP/HTTP backend bundles
+        run: npm run build
+
+      - name: Install isolated Electron desktop dependencies
+        working-directory: desktop
+        run: npm install
+
+      - name: Build and publish Windows NSIS + Portable .exe to GitHub Releases
+        working-directory: desktop
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_OWNER: Salamony4all
+          GH_REPO: omnidesk-mcp
+        run: npm run dist:publish
