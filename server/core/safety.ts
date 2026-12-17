@@ -101,11 +101,14 @@ export function isBlockedSystemHotkey(keys: string | undefined): {
 }
 
 /**
- * Refuses keyboard typing when the foreground window is an AI assistant
- * (ChatGPT, Claude, Antigravity, Codex, or OmniDesk's own window) unless the task
- * explicitly targeted/focused that window or the user's prompt named that app.
- * Browser tabs whose project title happens to contain "OmniDesk" (e.g. Google AI
- * Studio or GitHub in Chrome) are NOT treated as OmniDesk's own window.
+ * Refuses accidental keyboard typing when the foreground window is a native desktop
+ * AI assistant app (ChatGPT Desktop, Claude Desktop, Antigravity, Codex, or OmniDesk's
+ * own desktop console) unless the task explicitly targeted/focused that window or the
+ * user's prompt named that app.
+ *
+ * Web browser tabs (e.g. ChatGPT, Claude, Gemini, or Google AI Studio in Chrome/Edge/
+ * Firefox/Brave/Arc/Opera/Vivaldi) are NEVER blocked so OmniDesk can smoothly prompt
+ * or collaborate with other AI models in the browser.
  */
 export function checkAiAssistantWindowGuard(params: {
   action: string;
@@ -121,16 +124,17 @@ export function checkAiAssistantWindowGuard(params: {
   const fg = (params.activeWindow || '').trim();
   if (!fg) return { blocked: false };
 
-  const isBrowserTab = /[-—|]\s*(google chrome|microsoft edge|mozilla firefox|brave|opera|arc)\s*$/i.test(
-    fg,
-  );
+  const isBrowserTab =
+    /[-—|]\s*(google chrome|microsoft edge|mozilla firefox|brave|opera|arc|vivaldi|chromium)\s*$/i.test(
+      fg,
+    );
 
-  const matchedPatterns = AI_ASSISTANT_WINDOW_PATTERNS.filter((pattern) => {
-    if (pattern.source === '\\bomnidesk\\b' && isBrowserTab) {
-      return false;
-    }
-    return pattern.test(fg);
-  });
+  // Never block prompting or interacting with web AI models inside a browser tab
+  if (isBrowserTab) {
+    return { blocked: false };
+  }
+
+  const matchedPatterns = AI_ASSISTANT_WINDOW_PATTERNS.filter((pattern) => pattern.test(fg));
 
   if (matchedPatterns.length === 0) {
     return { blocked: false };
@@ -142,10 +146,9 @@ export function checkAiAssistantWindowGuard(params: {
   }
 
   const promptText = (params.userPrompt || '').trim();
-  const isOwnOmniDeskWindow =
-    !isBrowserTab && /\bomnidesk\b/i.test(fg);
+  const isOwnOmniDeskWindow = /\bomnidesk\b/i.test(fg);
   if (promptText && !isOwnOmniDeskWindow) {
-    // Allow external AI apps when the user's prompt explicitly names that app
+    // Allow native external AI apps when the user's prompt explicitly names that app
     if (matchedPatterns.every((pattern) => pattern.test(promptText))) {
       return { blocked: false };
     }

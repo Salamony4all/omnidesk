@@ -102,6 +102,21 @@ test('AI Assistant Window Guard blocks typing into assistant windows unless expl
   });
   assert.equal(allowedAiStudioTabWithOmniDeskTitle.blocked, false);
 
+  const allowedChatGptBrowserTab = checkAiAssistantWindowGuard({
+    action: 'type',
+    activeWindow: 'ChatGPT - Google Chrome',
+    explicitlyTargetedWindow: null,
+    userPrompt: 'Ask the model in the open browser tab to review this',
+  });
+  assert.equal(allowedChatGptBrowserTab.blocked, false);
+
+  const allowedClaudeEdgeTab = checkAiAssistantWindowGuard({
+    action: 'hotkey',
+    activeWindow: 'Claude - Work - Microsoft Edge',
+    explicitlyTargetedWindow: null,
+  });
+  assert.equal(allowedClaudeEdgeTab.blocked, false);
+
   const allowedExternalAiMentionedByUser = checkAiAssistantWindowGuard({
     action: 'type',
     activeWindow: 'Claude Desktop — Workspace',
