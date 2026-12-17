@@ -14,11 +14,6 @@ if ($env:OMNIDESK_PAYLOAD_JSON) {
 }
 $payload = $jsonText | ConvertFrom-Json
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-
 Add-Type @"
 using System;
 using System.Collections.Generic;
@@ -30,8 +25,14 @@ public static class OmniDeskWin32Inspect {
     [DllImport("user32.dll")]
     public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
+    [DllImport("shcore.dll")]
+    public static extern int SetProcessDpiAwareness(int awareness);
+
     [DllImport("user32.dll")]
     public static extern bool SetProcessDPIAware();
+
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
@@ -61,12 +62,12 @@ public static class OmniDeskWin32Inspect {
 
     public static void EnablePerMonitorDpi() {
         try {
-            if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) {
-                SetProcessDPIAware();
-            }
-        } catch {
-            try { SetProcessDPIAware(); } catch { }
-        }
+            if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+        } catch { }
+        try {
+            if (SetProcessDpiAwareness(2) == 0) return;
+        } catch { }
+        try { SetProcessDPIAware(); } catch { }
     }
 
     public class TopWindowEntry {
@@ -121,6 +122,11 @@ public static class OmniDeskWin32Inspect {
 "@
 
 [OmniDeskWin32Inspect]::EnablePerMonitorDpi()
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
 
 function Test-IsOwnOmniDeskWindow {
     param([string]$Title, [string]$ProcessName)
@@ -236,13 +242,24 @@ if ($payload.include_ui_tree -ne $false) {
     }
 }
 
-$virtualBounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
-$captureBounds = if ($virtualBounds.Width -gt 0 -and $virtualBounds.Height -gt 0) {
-    $virtualBounds
+# Query full physical virtual desktop bounds (including the Windows taskbar & all monitors)
+$vx = [OmniDeskWin32Inspect]::GetSystemMetrics(76) # SM_XVIRTUALSCREEN
+$vy = [OmniDeskWin32Inspect]::GetSystemMetrics(77) # SM_YVIRTUALSCREEN
+$vw = [OmniDeskWin32Inspect]::GetSystemMetrics(78) # SM_CXVIRTUALSCREEN
+$vh = [OmniDeskWin32Inspect]::GetSystemMetrics(79) # SM_CYVIRTUALSCREEN
+
+if ($vw -gt 0 -and $vh -gt 0) {
+    $captureBounds = New-Object System.Drawing.Rectangle($vx, $vy, $vw, $vh)
 } else {
-    [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $virtualBounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $captureBounds = if ($virtualBounds.Width -gt 0 -and $virtualBounds.Height -gt 0) {
+        $virtualBounds
+    } else {
+        [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    }
 }
 $screenshotDataUrl = $null
+$screenshotSize = $null
 
 if ($payload.include_screenshot -eq $true) {
     $bmp = New-Object System.Drawing.Bitmap $captureBounds.Width, $captureBounds.Height
@@ -250,7 +267,7 @@ if ($payload.include_screenshot -eq $true) {
     $gfx.CopyFromScreen($captureBounds.Location, [System.Drawing.Point]::Empty, $captureBounds.Size)
 
     $targetW = [Math]::Min(1280, $captureBounds.Width)
-    $targetH = [Math]::Max(1, [int]($captureBounds.Height * ($targetW / [Math]::Max(1, $captureBounds.Width))))
+    $targetH = [Math]::Max(1, [int][Math]::Round($captureBounds.Height * ($targetW / [Math]::Max(1, $captureBounds.Width))))
     $scaled = New-Object System.Drawing.Bitmap $targetW, $targetH
     $sg = [System.Drawing.Graphics]::FromImage($scaled)
     $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
@@ -264,6 +281,10 @@ if ($payload.include_screenshot -eq $true) {
 
     $b64 = [System.Convert]::ToBase64String($ms.ToArray())
     $screenshotDataUrl = "data:image/jpeg;base64,$b64"
+    $screenshotSize = [ordered]@{
+        width  = $targetW
+        height = $targetH
+    }
 
     $ms.Dispose()
     $sg.Dispose()
@@ -278,6 +299,7 @@ $result = [ordered]@{
     windows           = $windows
     uiTree            = $uiTree
     screenshotDataUrl = $screenshotDataUrl
+    screenshotSize    = $screenshotSize
     resolution        = [ordered]@{
         width  = $captureBounds.Width
         height = $captureBounds.Height

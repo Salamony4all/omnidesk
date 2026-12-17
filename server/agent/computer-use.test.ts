@@ -13,6 +13,7 @@ import {
   OMNIDESK_AGENT_TOOL_SPECS,
   pickPreferredGoogleModel,
   rankGoogleModels,
+  resolveDesktopCoordinates,
   supportsGoogleLowThinking,
 } from './computer-use.ts';
 import { normalizeCdpAction } from '../drivers/cdp-driver.ts';
@@ -54,6 +55,43 @@ test('denormalizeComputerUseCoords converts 0-999 grid to clamped display pixels
       { x: -1920, y: 0, width: 3840, height: 1080 },
     ),
     { x: 0, y: 540 },
+  );
+});
+
+test('resolveDesktopCoordinates accurately maps norm_1000, image_px, and screen_px across DPI & multi-monitor bounds', () => {
+  // Normalized 0..1000 maps to full 1920x1080 physical display
+  assert.deepEqual(
+    resolveDesktopCoordinates({
+      x: 500,
+      y: 500,
+      coordSpace: 'norm_1000',
+      resolution: { width: 1920, height: 1080 },
+    }),
+    { x: 960, y: 540, coordSpaceUsed: 'norm_1000' },
+  );
+
+  // Downscaled screenshot (1280x720) maps 1:1 back to 1920x1080 physical screen
+  assert.deepEqual(
+    resolveDesktopCoordinates({
+      x: 640,
+      y: 360,
+      coordSpace: 'image_px',
+      resolution: { width: 1920, height: 1080 },
+      screenshotSize: { width: 1280, height: 720 },
+    }),
+    { x: 960, y: 540, coordSpaceUsed: 'image_px' },
+  );
+
+  // Raw screen_px preserves negative multi-monitor coordinates cleanly
+  assert.deepEqual(
+    resolveDesktopCoordinates({
+      x: -500,
+      y: 300,
+      coordSpace: 'screen_px',
+      resolution: { width: 3840, height: 1080 },
+      virtualBounds: { x: -1920, y: 0, width: 3840, height: 1080 },
+    }),
+    { x: -500, y: 300, coordSpaceUsed: 'screen_px' },
   );
 });
 

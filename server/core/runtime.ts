@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import type {
   AiCursorEvent,
+  ChatImageAttachment,
   ChatSessionSummary,
   ChatStreamItem,
   ConsoleBootstrapState,
@@ -27,6 +28,7 @@ import { SessionStore } from './session-store.ts';
 import {
   checkAiAssistantWindowGuard,
   checkSelfPauseInteractionGuard,
+  checkTitlebarCloseGuard,
   isVisionDisabled,
   wrapUntrustedScreenData,
 } from './safety.ts';
@@ -48,6 +50,7 @@ import { WorkerBrain, type ConversationTurn } from '../agent/worker-brain.ts';
 import {
   buildBackendSystemInstruction,
   isDedicatedComputerUseModel,
+  resolveDesktopCoordinates,
 } from '../agent/computer-use.ts';
 import { resolveEffectiveMaxSteps } from '../agent/loop-guard.ts';
 import {
@@ -106,6 +109,7 @@ export class OmniDeskRuntime extends EventEmitter {
 
   private readonly httpPort: number;
   private liveActions: LiveActionStep[] = [];
+  private lastAiCursor: AiCursorEvent | null = null;
   private lastVerification: VerificationOutcome | null = null;
   private updateState: UpdateState;
   private desktopUpdateHandlers: DesktopUpdateHandlers | null = null;
@@ -136,7 +140,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.2.3 — Smart auto-compacting sessions with multi-step screenshot pruning, collapsible thinking/tool steps, live capsule action stream, separate virtual AI cursor co-support, dynamic infinite-loop guard, and WinRT OCR + focus reliability upgrades.',
+        'OmniDesk MCP v1.2.3 — Precision normalized cursor targeting, titlebar close guard, smooth capsule transition with separate AI cursor, rich multi-line bullet composer, and screenshot upload support.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -146,10 +150,10 @@ export class OmniDeskRuntime extends EventEmitter {
       this.broadcast('arbiter', arbiterState);
     });
 
-    this.arbiter.on('human_idle_yield', ({ idleMs, thresholdMs }) => {
-      this.pushSystemMessage(
-        `Human mouse/keyboard activity detected (idle ${idleMs}ms < ${thresholdMs}ms). Automatically yielding foreground input until idle...`,
-      );
+    // Surface human-idle yielding cleanly via arbiter state & live action badge
+    // instead of spamming repeated system messages into the chat transcript.
+    this.arbiter.on('human_idle_yield', () => {
+      this.broadcast('arbiter', this.arbiter.getState());
     });
 
     this.arbiter.on('aborted', ({ reason }) => {
@@ -331,26 +335,37 @@ export class OmniDeskRuntime extends EventEmitter {
     };
   }
 
-  getRecentMessages(limit = 6): Array<{
+  getRecentMessages(limit = 8): Array<{
     id: string;
     role: ChatStreamItem['role'];
     text: string;
     timestamp: string;
+    attachmentCount?: number;
   }> {
     return this.sessionStore
       .getActiveMessages(200)
-      .filter((m) => Boolean(m.text && m.text.trim()) && !m.toolCall)
+      .filter(
+        (m) =>
+          m.role !== 'system' &&
+          !m.toolCall &&
+          (Boolean(m.text && m.text.trim()) || Boolean(m.attachments?.length)),
+      )
       .slice(-limit)
       .map((m) => ({
         id: m.id,
         role: m.role,
         text: m.text,
         timestamp: m.timestamp,
+        ...(m.attachments?.length ? { attachmentCount: m.attachments.length } : {}),
       }));
   }
 
   getRecentActions(limit = 8): LiveActionStep[] {
     return this.liveActions.slice(-limit).map((a) => ({ ...a }));
+  }
+
+  getLastAiCursor(): AiCursorEvent | null {
+    return this.lastAiCursor ? { ...this.lastAiCursor } : null;
   }
 
   private recordLiveAction(step: LiveActionStep): void {
@@ -360,6 +375,7 @@ export class OmniDeskRuntime extends EventEmitter {
 
   private emitAiCursor(event: AiCursorEvent): void {
     if (!this.getSettings().coSupportCursor) return;
+    this.lastAiCursor = { ...event };
     this.emit('ai_cursor', event);
     this.broadcast('ai_cursor', event);
   }
@@ -540,6 +556,7 @@ export class OmniDeskRuntime extends EventEmitter {
       sessions: this.sessionStore.listSummaries(),
       messages: this.sessionStore.getActiveMessages(160),
       recentActions: this.getRecentActions(12),
+      lastAiCursor: this.getLastAiCursor(),
       updateState: this.getUpdateState(),
     };
   }
@@ -853,6 +870,7 @@ export class OmniDeskRuntime extends EventEmitter {
         case 'desktop_action': {
           const actionArgs: DesktopActionArgs = { ...(args as unknown as DesktopActionArgs) };
           const compiledId = actionArgs.element_id || actionArgs.element_ref;
+          const snapForCoords = this.windowsDriver.getLastSnapshot();
           if (compiledId && this.uiCompiler.getLastCompiled()) {
             const matched = this.uiCompiler
               .getLastCompiled()!
@@ -860,7 +878,61 @@ export class OmniDeskRuntime extends EventEmitter {
             if (matched) {
               actionArgs.x = Math.round(matched.bounds.x + matched.bounds.width / 2);
               actionArgs.y = Math.round(matched.bounds.y + matched.bounds.height / 2);
+              actionArgs.coord_space = 'screen_px';
             }
+          } else if (
+            typeof actionArgs.x === 'number' &&
+            typeof actionArgs.y === 'number' &&
+            actionArgs.coord_space
+          ) {
+            const resolved = resolveDesktopCoordinates({
+              x: actionArgs.x,
+              y: actionArgs.y,
+              coordSpace: actionArgs.coord_space,
+              resolution: snapForCoords?.resolution,
+              virtualBounds: snapForCoords?.virtualBounds,
+              screenshotSize: snapForCoords?.screenshotSize,
+            });
+            actionArgs.x = resolved.x;
+            actionArgs.y = resolved.y;
+            if (typeof actionArgs.to_x === 'number' && typeof actionArgs.to_y === 'number') {
+              const resolvedTo = resolveDesktopCoordinates({
+                x: actionArgs.to_x,
+                y: actionArgs.to_y,
+                coordSpace: actionArgs.coord_space,
+                resolution: snapForCoords?.resolution,
+                virtualBounds: snapForCoords?.virtualBounds,
+                screenshotSize: snapForCoords?.screenshotSize,
+              });
+              actionArgs.to_x = resolvedTo.x;
+              actionArgs.to_y = resolvedTo.y;
+            }
+            actionArgs.coord_space = 'screen_px';
+          }
+
+          // Block accidental raw clicks on the top-right window Close (X) button
+          const closeGuard = checkTitlebarCloseGuard({
+            action: actionArgs.action,
+            x: actionArgs.x,
+            y: actionArgs.y,
+            resolution: snapForCoords?.resolution,
+            virtualBounds: snapForCoords?.virtualBounds,
+            userPrompt: ctx.userPrompt,
+          });
+          if (closeGuard.blocked) {
+            throw new Error(closeGuard.reason!);
+          }
+
+          // Smoothly transition Console into the live floating capsule when desktop control runs
+          if (
+            ctx.source === 'text_chat' &&
+            (FOREGROUND_DESKTOP_ACTIONS.has(actionArgs.action) ||
+              actionArgs.action === 'focus_window' ||
+              actionArgs.action === 'maximize_window' ||
+              actionArgs.action === 'minimize_window' ||
+              actionArgs.action === 'launch_app')
+          ) {
+            this.emit('window_auto_minimize_capsule');
           }
 
           actionArgs.restore_cursor = shouldRestoreUserCursor(
@@ -1447,7 +1519,7 @@ export class OmniDeskRuntime extends EventEmitter {
         .join('; ');
 
       const contextText = [
-        `Live desktop (${snap.resolution.width}x${snap.resolution.height}):`,
+        `Live desktop (physical ${snap.resolution.width}x${snap.resolution.height}; for screenshot clicks use coord_space="norm_1000" on 0..1000 grid):`,
         `Active window: ${wrapUntrustedScreenData(snap.activeWindow)}`,
         windowTitles ? `Open windows: ${wrapUntrustedScreenData(windowTitles)}` : '',
       ]
@@ -1462,10 +1534,15 @@ export class OmniDeskRuntime extends EventEmitter {
 
   /**
    * Handles Priority 2 Local Text Console natural-language chat with full
-   * autonomous desktop/browser tool calling and automatic live screen vision.
+   * autonomous desktop/browser tool calling, user-attached screenshots, and automatic live screen vision.
    */
-  async handleConsoleChat(rawPrompt: string): Promise<ChatStreamItem> {
-    const prompt = rawPrompt.trim();
+  async handleConsoleChat(
+    rawPrompt: string,
+    attachments: ChatImageAttachment[] = [],
+  ): Promise<ChatStreamItem> {
+    const prompt =
+      rawPrompt.trim() ||
+      (attachments.length > 0 ? 'Analyze the attached screenshot(s).' : '');
     if (!prompt) {
       throw new Error('Prompt cannot be empty.');
     }
@@ -1478,7 +1555,11 @@ export class OmniDeskRuntime extends EventEmitter {
     const history: ConversationTurn[] = sessionCtx.history;
     const sessionMemory = sessionCtx.memoryBlock;
 
-    this.pushMessage({ role: 'user', text: prompt });
+    this.pushMessage({
+      role: 'user',
+      text: prompt,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    });
 
     const arbiterState = this.arbiter.getState();
     if (arbiterState.hardStopped) {
@@ -1529,7 +1610,9 @@ export class OmniDeskRuntime extends EventEmitter {
         environment: this.windowsDriver.getRuntimeMode(),
         noVision,
         autoObserveScreen: settings.autoObserveScreen,
-        hasLiveScreenContext: Boolean(screenContextText || snapshot?.screenshotDataUrl),
+        hasLiveScreenContext: Boolean(
+          screenContextText || snapshot?.screenshotDataUrl || attachments.length > 0,
+        ),
         isComputerUseModel: isCuModel,
       });
 
@@ -1537,6 +1620,7 @@ export class OmniDeskRuntime extends EventEmitter {
         settings,
         providerStore: this.providerStore,
         snapshot,
+        userAttachments: attachments,
         history,
         sessionMemory,
         screenContextText,

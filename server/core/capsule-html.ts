@@ -12,30 +12,33 @@ export function buildFloatingPillHtml(): string {
 <title>OmniDesk Capsule</title>
 <style>
   :root {
-    --surface: rgba(255, 255, 255, 0.96);
+    --surface: rgba(255, 255, 255, 0.97);
     --surface-subtle: #F4F4F5;
     --surface-hover: #E4E4E7;
-    --border: rgba(24, 24, 27, 0.12);
-    --border-strong: rgba(24, 24, 27, 0.2);
+    --border: rgba(24, 24, 27, 0.11);
+    --border-strong: rgba(24, 24, 27, 0.22);
     --text: #18181B;
     --text-muted: #71717A;
     --accent-bg: #18181B;
     --accent-text: #FFFFFF;
     --chip-bg: #F4F4F5;
     --chip-hover: #E4E4E7;
-    --shadow: 0 8px 24px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.08);
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.13), 0 1px 4px rgba(0, 0, 0, 0.08);
     --danger-bg: rgba(239, 68, 68, 0.1);
     --danger-border: rgba(239, 68, 68, 0.28);
     --danger-text: #DC2626;
     --ok-bg: rgba(16, 185, 129, 0.12);
     --ok-border: rgba(16, 185, 129, 0.35);
     --ok-text: #059669;
+    --ai-accent: #4F46E5;
+    --ai-bg: rgba(79, 70, 229, 0.08);
+    --ai-border: rgba(79, 70, 229, 0.24);
   }
   html.dark {
-    --surface: rgba(15, 15, 18, 0.96);
+    --surface: rgba(15, 15, 18, 0.97);
     --surface-subtle: rgba(255, 255, 255, 0.06);
     --surface-hover: rgba(255, 255, 255, 0.12);
-    --border: rgba(255, 255, 255, 0.12);
+    --border: rgba(255, 255, 255, 0.11);
     --border-strong: rgba(255, 255, 255, 0.22);
     --text: #F4F4F5;
     --text-muted: #A1A1AA;
@@ -43,13 +46,16 @@ export function buildFloatingPillHtml(): string {
     --accent-text: #09090B;
     --chip-bg: rgba(255, 255, 255, 0.07);
     --chip-hover: rgba(255, 255, 255, 0.13);
-    --shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 1px 4px rgba(0, 0, 0, 0.35);
+    --shadow: 0 14px 36px rgba(0, 0, 0, 0.56), 0 1px 4px rgba(0, 0, 0, 0.36);
     --danger-bg: rgba(239, 68, 68, 0.16);
     --danger-border: rgba(239, 68, 68, 0.38);
     --danger-text: #FCA5A5;
     --ok-bg: rgba(16, 185, 129, 0.18);
     --ok-border: rgba(16, 185, 129, 0.42);
     --ok-text: #6EE7B7;
+    --ai-accent: #818CF8;
+    --ai-bg: rgba(99, 102, 241, 0.14);
+    --ai-border: rgba(129, 140, 248, 0.34);
   }
   * {
     box-sizing: border-box;
@@ -78,6 +84,18 @@ export function buildFloatingPillHtml(): string {
     flex-direction: column-reverse;
     justify-content: flex-end;
   }
+  .stage.entering .pill {
+    animation: capsuleEnter 240ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes capsuleEnter {
+    from { opacity: 0; transform: translateY(10px) scale(0.95); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes panelReveal {
+    from { opacity: 0; transform: translateY(8px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
   .popover {
     display: none;
     flex-direction: column;
@@ -88,8 +106,14 @@ export function buildFloatingPillHtml(): string {
     box-shadow: var(--shadow);
     overflow: hidden;
     -webkit-app-region: no-drag;
+    min-height: 0;
   }
-  .popover.open { display: flex; }
+  .popover.open {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    animation: panelReveal 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
   .pop-head {
     display: flex;
     align-items: center;
@@ -97,11 +121,15 @@ export function buildFloatingPillHtml(): string {
     padding: 9px 12px;
     border-bottom: 1px solid var(--border);
     font-size: 11px;
+    flex-shrink: 0;
   }
   .pop-title {
     font-weight: 600;
     color: var(--text);
-    font-size: 11.5px;
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
   .pop-telemetry {
     font-family: ui-monospace, Consolas, monospace;
@@ -115,6 +143,7 @@ export function buildFloatingPillHtml(): string {
     grid-template-columns: repeat(6, 1fr);
     gap: 4px;
     padding: 8px 10px 6px;
+    flex-shrink: 0;
   }
   .prov-btn {
     position: relative;
@@ -150,6 +179,7 @@ export function buildFloatingPillHtml(): string {
     justify-content: space-between;
     gap: 6px;
     padding: 2px 10px 6px;
+    flex-shrink: 0;
   }
   .tier-row.visible { display: flex; }
   .tier-label { font-size: 10.5px; color: var(--text-muted); font-weight: 500; }
@@ -169,7 +199,7 @@ export function buildFloatingPillHtml(): string {
     background: var(--accent-bg);
     color: var(--accent-text);
   }
-  .search-wrap { padding: 4px 10px 6px; }
+  .search-wrap { padding: 4px 10px 6px; flex-shrink: 0; }
   .search-input {
     width: 100%;
     border: 1px solid var(--border);
@@ -182,7 +212,8 @@ export function buildFloatingPillHtml(): string {
   }
   .search-input:focus { border-color: var(--border-strong); }
   .model-list {
-    max-height: 170px;
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
     padding: 0 8px 6px;
     display: flex;
@@ -234,6 +265,7 @@ export function buildFloatingPillHtml(): string {
     gap: 6px;
     padding: 7px 10px;
     border-top: 1px solid var(--border);
+    flex-shrink: 0;
   }
   .foot-group { display: flex; align-items: center; gap: 5px; }
   .foot-btn {
@@ -245,68 +277,99 @@ export function buildFloatingPillHtml(): string {
     padding: 4px 8px;
     border-radius: 7px;
     cursor: pointer;
+    transition: background 120ms ease;
   }
   .foot-btn:hover { background: var(--surface-hover); }
+  .foot-btn.active {
+    border-color: var(--accent-bg);
+    background: var(--accent-bg);
+    color: var(--accent-text);
+  }
 
-  /* Interactive Mini Chat Preview Drawer */
+  /* Interactive Mini Chat Preview Drawer — strict flex layout so composer NEVER clips */
   .prompt-body {
-    padding: 8px 10px 10px;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 10px;
     display: flex;
     flex-direction: column;
     gap: 8px;
+    overflow: hidden;
   }
   .chat-feed {
+    flex: 1 1 auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 7px;
-    max-height: 176px;
-    min-height: 54px;
+    gap: 10px;
     overflow-y: auto;
-    padding: 2px 2px 4px;
+    padding: 2px 4px 6px 2px;
     user-select: text;
   }
+  .chat-feed::-webkit-scrollbar,
+  .actions-list::-webkit-scrollbar,
+  .model-list::-webkit-scrollbar {
+    width: 5px;
+  }
+  .chat-feed::-webkit-scrollbar-thumb,
+  .actions-list::-webkit-scrollbar-thumb,
+  .model-list::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 9999px;
+  }
   .chat-empty {
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--text-muted);
-    padding: 12px 4px;
+    padding: 20px 8px;
     text-align: center;
+    line-height: 1.5;
   }
   .chat-msg {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    font-size: 11.5px;
-    line-height: 1.45;
+    gap: 3px;
+    font-size: 12px;
+    line-height: 1.48;
     word-break: break-word;
-    white-space: pre-wrap;
   }
-  .chat-msg.user {
-    align-items: flex-end;
+  .chat-msg.user { align-items: flex-end; }
+  .chat-msg.assistant { align-items: flex-start; }
+  .chat-speaker {
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--text-muted);
+    padding: 0 4px;
+  }
+  .chat-bubble {
+    white-space: pre-wrap;
+    word-break: break-word;
   }
   .chat-msg.user .chat-bubble {
     background: var(--surface-subtle);
     color: var(--text);
-    padding: 6px 10px;
-    border-radius: 12px;
-    max-width: 88%;
+    padding: 7px 11px;
+    border-radius: 13px;
+    max-width: 90%;
     border: 1px solid var(--border);
   }
   .chat-msg.assistant .chat-bubble {
     color: var(--text);
-    padding: 2px 2px;
+    padding: 2px 4px;
+    max-width: 100%;
   }
-  .chat-msg.system .chat-bubble {
-    color: var(--text-muted);
-    font-size: 10.5px;
-    padding: 2px 2px;
+  .chat-att-badge {
+    font-size: 10px;
+    font-family: ui-monospace, Consolas, monospace;
+    color: var(--ai-accent);
+    padding: 0 4px;
   }
   .chat-thinking {
     display: flex;
     align-items: center;
-    gap: 6px;
-    font-size: 11px;
+    gap: 7px;
+    font-size: 11.5px;
     color: var(--text-muted);
-    padding: 3px 2px;
+    padding: 4px 2px;
   }
   .think-dot {
     width: 6px;
@@ -319,29 +382,108 @@ export function buildFloatingPillHtml(): string {
     0%, 100% { opacity: 0.35; }
     50% { opacity: 1; }
   }
-  .foot-btn.active {
-    border-color: var(--accent-bg);
-    background: var(--accent-bg);
-    color: var(--accent-text);
-  }
-  .prompt-form {
+
+  /* Multi-line Capsule Composer with Screenshot Upload & Bullet Support */
+  .composer-box {
+    flex-shrink: 0;
     display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: 6px;
     border: 1px solid var(--border-strong);
     background: var(--surface-subtle);
-    border-radius: 11px;
-    padding: 4px 6px 4px 10px;
+    border-radius: 12px;
+    padding: 7px 8px 6px 10px;
+  }
+  .composer-box:focus-within {
+    border-color: var(--accent-bg);
+  }
+  .att-strip {
+    display: none;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .att-strip.has-items { display: flex; }
+  .att-thumb {
+    position: relative;
+    width: 44px;
+    height: 36px;
+    border-radius: 7px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+  }
+  .att-thumb img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .att-remove {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    width: 15px;
+    height: 15px;
+    border: none;
+    border-radius: 9999px;
+    background: rgba(9, 9, 11, 0.78);
+    color: #fff;
+    font-size: 10px;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
   .prompt-input {
-    flex: 1;
-    min-width: 0;
+    width: 100%;
+    min-height: 22px;
+    max-height: 82px;
+    resize: none;
     border: none;
     background: transparent;
     color: var(--text);
     font-size: 12px;
+    line-height: 1.42;
     outline: none;
     user-select: text;
+    padding: 0;
+    font-family: inherit;
+  }
+  .composer-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .composer-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .tool-icon-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 11px;
+    font-weight: 600;
+    height: 24px;
+    padding: 0 7px;
+    border-radius: 6px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .tool-icon-btn:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .composer-hint {
+    font-size: 10px;
+    color: var(--text-muted);
+    opacity: 0.75;
   }
   .prompt-send {
     border: none;
@@ -349,7 +491,7 @@ export function buildFloatingPillHtml(): string {
     color: var(--accent-text);
     font-size: 11px;
     font-weight: 600;
-    padding: 5px 10px;
+    padding: 4px 11px;
     border-radius: 8px;
     cursor: pointer;
     flex-shrink: 0;
@@ -360,7 +502,7 @@ export function buildFloatingPillHtml(): string {
   }
   .prompt-send:disabled { opacity: 0.4; cursor: default; }
 
-  /* Smooth Sequential Live Action Stream Tray */
+  /* Smooth Sequential Live Action Stream + Separate AI Cursor Indicator */
   .actions-tray {
     display: none;
     flex-direction: column;
@@ -371,21 +513,23 @@ export function buildFloatingPillHtml(): string {
     box-shadow: var(--shadow);
     overflow: hidden;
     -webkit-app-region: no-drag;
-    animation: trayReveal 180ms cubic-bezier(0.16, 1, 0.3, 1);
+    min-height: 0;
   }
-  .actions-tray.open { display: flex; }
-  @keyframes trayReveal {
-    from { opacity: 0; transform: translateY(6px); }
-    to { opacity: 1; transform: translateY(0); }
+  .actions-tray.open {
+    display: flex;
+    flex: 1 1 auto;
+    min-height: 0;
+    animation: panelReveal 200ms cubic-bezier(0.16, 1, 0.3, 1);
   }
   .actions-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 7px 11px;
+    padding: 8px 11px;
     border-bottom: 1px solid var(--border);
     font-size: 11px;
+    flex-shrink: 0;
   }
   .actions-title {
     display: inline-flex;
@@ -401,21 +545,53 @@ export function buildFloatingPillHtml(): string {
     font-variant-numeric: tabular-nums;
     color: var(--text-muted);
   }
+  .ai-cursor-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 11px;
+    background: var(--ai-bg);
+    border-bottom: 1px solid var(--ai-border);
+    font-size: 10.5px;
+    flex-shrink: 0;
+  }
+  .ai-cursor-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    color: var(--text);
+    font-weight: 500;
+  }
+  .ai-cursor-icon {
+    width: 13px;
+    height: 13px;
+    flex-shrink: 0;
+  }
+  .ai-cursor-meta {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10px;
+    color: var(--ai-accent);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
   .actions-list {
+    flex: 1 1 auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: 2px;
     padding: 6px 8px 8px;
-    max-height: 126px;
     overflow-y: auto;
   }
   .action-row {
     display: flex;
     align-items: center;
     gap: 7px;
-    padding: 4px 6px;
+    padding: 5px 7px;
     border-radius: 8px;
-    font-size: 11px;
+    font-size: 11.5px;
     line-height: 1.3;
     transition: background 150ms ease, opacity 150ms ease;
     animation: stepSlide 180ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -437,7 +613,7 @@ export function buildFloatingPillHtml(): string {
     font-variant-numeric: tabular-nums;
     color: var(--text-muted);
     opacity: 0.75;
-    width: 15px;
+    width: 16px;
     flex-shrink: 0;
   }
   .act-icon {
@@ -479,11 +655,14 @@ export function buildFloatingPillHtml(): string {
     flex-shrink: 0;
   }
   @media (prefers-reduced-motion: reduce) {
-    .actions-tray, .action-row, .act-spinner, .think-dot { animation: none; }
+    .popover.open, .actions-tray.open, .action-row, .act-spinner, .think-dot, .stage.entering .pill {
+      animation: none;
+    }
   }
 
   /* Main Sleek Always-on-Top Capsule */
   .pill {
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -496,9 +675,10 @@ export function buildFloatingPillHtml(): string {
     font-size: 11.5px;
     box-shadow: var(--shadow);
     -webkit-app-region: no-drag;
+    transition: border-color 180ms ease, box-shadow 180ms ease;
   }
   .pill.waiting { border-color: rgba(59, 130, 246, 0.7); }
-  .pill.foreground { border-color: rgba(245, 158, 11, 0.75); }
+  .pill.foreground { border-color: rgba(245, 158, 11, 0.78); }
   .pill.background { border-color: rgba(245, 158, 11, 0.45); }
   .pill.hard-stopped { border-color: rgba(239, 68, 68, 0.75); }
 
@@ -620,7 +800,7 @@ export function buildFloatingPillHtml(): string {
 </head>
 <body>
   <div id="stage" class="stage">
-    <!-- Live Sequential Action Stream Tray (auto-opens while controlling PC) -->
+    <!-- Live Sequential Action Stream Tray with Separate AI Cursor Status -->
     <div id="actionsTray" class="actions-tray" aria-live="polite">
       <div class="actions-head">
         <span class="actions-title">
@@ -632,26 +812,49 @@ export function buildFloatingPillHtml(): string {
           <button id="actionsHideBtn" type="button" class="foot-btn" title="Collapse action stream">▾</button>
         </div>
       </div>
+      <div id="aiCursorStrip" class="ai-cursor-strip">
+        <span class="ai-cursor-left">
+          <svg class="ai-cursor-icon" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M4.2 2.8L19.8 11.4L12.8 13.5L10.2 20.6L4.2 2.8Z" fill="#4F46E5" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/>
+          </svg>
+          <span id="aiCursorStatusText">AI Controller Cursor · Your mouse stays free</span>
+        </span>
+        <span id="aiCursorMeta" class="ai-cursor-meta">co-support</span>
+      </div>
       <div id="actionsList" class="actions-list"></div>
     </div>
 
-    <!-- Interactive Hover / Pinned Mini Chat Preview -->
+    <!-- Interactive Hover / Pinned Mini Chat Preview (Zero-Clipping Flex Layout) -->
     <div id="promptPopover" class="popover">
       <div class="pop-head">
         <span class="pop-title">Chat Preview</span>
         <div class="foot-group">
           <button id="pinPromptBtn" type="button" class="foot-btn" title="Pin chat preview open">Pin</button>
           <button id="expandFromChatBtn" type="button" class="foot-btn" title="Open full console">Console ↗</button>
-          <button id="closePromptBtn" type="button" class="foot-btn">×</button>
+          <button id="closePromptBtn" type="button" class="foot-btn" aria-label="Close chat preview">×</button>
         </div>
       </div>
       <div class="prompt-body">
         <div id="chatFeed" class="chat-feed">
-          <div class="chat-empty">Ask anything — OmniDesk sees your screen automatically.</div>
+          <div class="chat-empty">Ask anything — OmniDesk sees your screen and acts directly.</div>
         </div>
-        <form id="promptForm" class="prompt-form">
-          <input id="promptInput" class="prompt-input" type="text" placeholder="Ask OmniDesk anything..." />
-          <button id="promptSendBtn" type="submit" class="prompt-send">Send</button>
+        <form id="promptForm" class="composer-box">
+          <div id="attStrip" class="att-strip"></div>
+          <textarea
+            id="promptInput"
+            class="prompt-input"
+            rows="1"
+            placeholder="Ask OmniDesk anything... (Shift+Enter for new line)"
+          ></textarea>
+          <div class="composer-bar">
+            <div class="composer-tools">
+              <input id="capsuleFileInput" type="file" accept="image/*" multiple style="display:none" />
+              <button id="attachImgBtn" type="button" class="tool-icon-btn" title="Attach screenshot or image">+ Image</button>
+              <button id="bulletBtn" type="button" class="tool-icon-btn" title="Toggle bullet list">• List</button>
+              <span class="composer-hint">Shift+↵</span>
+            </div>
+            <button id="promptSendBtn" type="submit" class="prompt-send">Send</button>
+          </div>
         </form>
       </div>
     </div>
@@ -695,7 +898,7 @@ export function buildFloatingPillHtml(): string {
         <span id="chipModel" class="chip-model">Model</span>
         <span>▾</span>
       </button>
-      <button id="promptBtn" type="button" class="ctrl icon-only" title="Quick prompt">⌘</button>
+      <button id="promptBtn" type="button" class="ctrl icon-only" title="Chat preview & prompt">⌘</button>
       <button id="pauseBtn" type="button" class="ctrl">Pause</button>
       <button id="stopBtn" type="button" class="ctrl stop">Stop</button>
       <button id="openBtn" type="button" class="ctrl icon-only" title="Open OmniDesk Console">↗</button>
@@ -712,6 +915,8 @@ export function buildFloatingPillHtml(): string {
       humanIdleYielding: false,
       hostMode: 'direct',
       chatBusy: false,
+      coSupportCursor: true,
+      lastAiCursor: null,
       recentMessages: [],
       recentActions: [],
       providers: null
@@ -724,6 +929,7 @@ export function buildFloatingPillHtml(): string {
     var hoverCloseTimer = null;
     var localSending = false;
     var chatAbortCtrl = null;
+    var pendingAttachments = [];
     var THEME_KEY = 'omnidesk_theme';
     var searchTerm = '';
     var darkTheme = false;
@@ -754,6 +960,63 @@ export function buildFloatingPillHtml(): string {
       while (node.firstChild) node.removeChild(node.firstChild);
     }
 
+    function autoGrowTextarea() {
+      var inp = document.getElementById('promptInput');
+      if (!inp) return;
+      inp.style.height = '22px';
+      var nextH = Math.min(82, Math.max(22, inp.scrollHeight));
+      inp.style.height = nextH + 'px';
+    }
+
+    function renderAttachments() {
+      var strip = document.getElementById('attStrip');
+      if (!strip) return;
+      clearNode(strip);
+      strip.classList.toggle('has-items', pendingAttachments.length > 0);
+      pendingAttachments.forEach(function(att, idx) {
+        var card = document.createElement('div');
+        card.className = 'att-thumb';
+        var img = document.createElement('img');
+        img.src = att.dataUrl;
+        img.alt = att.name || 'screenshot';
+        card.appendChild(img);
+        var rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'att-remove';
+        rm.textContent = '×';
+        rm.title = 'Remove image';
+        rm.addEventListener('click', function() {
+          pendingAttachments.splice(idx, 1);
+          renderAttachments();
+        });
+        card.appendChild(rm);
+        strip.appendChild(card);
+      });
+    }
+
+    function addImageFiles(files) {
+      if (!files || !files.length) return;
+      for (var i = 0; i < files.length && pendingAttachments.length < 4; i++) {
+        var file = files[i];
+        if (!file || !file.type || file.type.indexOf('image/') !== 0) continue;
+        (function(f) {
+          var reader = new FileReader();
+          reader.onload = function() {
+            if (typeof reader.result === 'string' && pendingAttachments.length < 4) {
+              pendingAttachments.push({
+                id: 'cap_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+                name: f.name || 'screenshot.png',
+                mimeType: f.type,
+                dataUrl: reader.result
+              });
+              renderAttachments();
+            }
+          };
+          reader.readAsDataURL(f);
+        })(file);
+      }
+    }
+
     function updatePinButton() {
       var pinBtn = document.getElementById('pinPromptBtn');
       if (!pinBtn) return;
@@ -767,23 +1030,39 @@ export function buildFloatingPillHtml(): string {
       if (!feed) return;
       clearNode(feed);
 
-      var msgs = Array.isArray(current.recentMessages) ? current.recentMessages : [];
+      var msgs = Array.isArray(current.recentMessages)
+        ? current.recentMessages.filter(function(m) { return m.role !== 'system'; })
+        : [];
       var busy = Boolean(localSending || current.chatBusy);
 
       if (msgs.length === 0 && !busy) {
         var empty = document.createElement('div');
         empty.className = 'chat-empty';
-        empty.textContent = 'Ask anything — hover anytime to preview replies.';
+        empty.textContent = 'Ask anything or paste a screenshot — OmniDesk responds directly.';
         feed.appendChild(empty);
       } else {
         msgs.forEach(function(m) {
           var row = document.createElement('div');
-          var roleClass = m.role === 'user' ? 'user' : m.role === 'system' ? 'system' : 'assistant';
+          var roleClass = m.role === 'user' ? 'user' : 'assistant';
           row.className = 'chat-msg ' + roleClass;
+
+          var sp = document.createElement('span');
+          sp.className = 'chat-speaker';
+          sp.textContent = roleClass === 'user' ? 'You' : 'OmniDesk';
+          row.appendChild(sp);
+
           var bubble = document.createElement('div');
           bubble.className = 'chat-bubble';
           bubble.textContent = m.text || '';
           row.appendChild(bubble);
+
+          if (m.attachmentCount && m.attachmentCount > 0) {
+            var attNote = document.createElement('span');
+            attNote.className = 'chat-att-badge';
+            attNote.textContent = m.attachmentCount === 1 ? '1 screenshot attached' : m.attachmentCount + ' screenshots attached';
+            row.appendChild(attNote);
+          }
+
           feed.appendChild(row);
         });
       }
@@ -819,10 +1098,12 @@ export function buildFloatingPillHtml(): string {
       var list = document.getElementById('actionsList');
       var titleEl = document.getElementById('actionsTitleText');
       var countEl = document.getElementById('actionsCount');
+      var cursorStatus = document.getElementById('aiCursorStatusText');
+      var cursorMeta = document.getElementById('aiCursorMeta');
       if (!list) return;
       clearNode(list);
 
-      var acts = Array.isArray(current.recentActions) ? current.recentActions.slice(-6) : [];
+      var acts = Array.isArray(current.recentActions) ? current.recentActions.slice(-7) : [];
       var running = null;
       for (var i = acts.length - 1; i >= 0; i--) {
         if (acts[i].status === 'running') { running = acts[i]; break; }
@@ -839,6 +1120,20 @@ export function buildFloatingPillHtml(): string {
       }
       if (countEl) {
         countEl.textContent = acts.length > 0 ? '· ' + acts.length + (acts.length === 1 ? ' step' : ' steps') : '';
+      }
+      if (cursorStatus && cursorMeta) {
+        if (current.humanIdleYielding) {
+          cursorStatus.textContent = 'AI Cursor paused · Waiting for your mouse';
+          cursorMeta.textContent = 'yielding';
+        } else if (current.lastAiCursor && typeof current.lastAiCursor.x === 'number') {
+          cursorStatus.textContent = 'AI Cursor: ' + (current.lastAiCursor.label || current.lastAiCursor.action || 'Acting');
+          cursorMeta.textContent = '(' + Math.round(current.lastAiCursor.x) + ', ' + Math.round(current.lastAiCursor.y) + ') · free';
+        } else {
+          cursorStatus.textContent = current.coSupportCursor !== false
+            ? 'AI Controller Cursor · Your mouse stays free'
+            : 'Desktop automation active';
+          cursorMeta.textContent = current.coSupportCursor !== false ? 'separate' : 'direct';
+        }
       }
 
       acts.forEach(function(step, idx) {
@@ -1169,13 +1464,22 @@ export function buildFloatingPillHtml(): string {
 
     window.__setPillState = render;
 
-    // Interactive Mouse-in-Range Hover Chat Preview on the always-on-top capsule
     var stageEl = document.getElementById('stage') || document.querySelector('.stage');
     window.__setExpandDirection = function(dir) {
       if (stageEl) {
         stageEl.classList.toggle('expand-down', dir === 'down');
       }
     };
+    window.__animateCapsuleEnter = function() {
+      if (!stageEl) return;
+      stageEl.classList.remove('entering');
+      void stageEl.offsetWidth;
+      stageEl.classList.add('entering');
+      setTimeout(function() {
+        stageEl.classList.remove('entering');
+      }, 280);
+    };
+
     stageEl.addEventListener('mouseenter', function() {
       if (hoverCloseTimer) { clearTimeout(hoverCloseTimer); hoverCloseTimer = null; }
       if (openPanel !== 'none') return;
@@ -1192,7 +1496,7 @@ export function buildFloatingPillHtml(): string {
       if (hoverOpenTimer) { clearTimeout(hoverOpenTimer); hoverOpenTimer = null; }
       if (openPanel !== 'prompt' || promptPinned || localSending || current.chatBusy) return;
       var inp = document.getElementById('promptInput');
-      if (inp && (document.activeElement === inp || (inp.value || '').trim().length > 0)) return;
+      if (inp && (document.activeElement === inp || (inp.value || '').trim().length > 0 || pendingAttachments.length > 0)) return;
       hoverCloseTimer = setTimeout(function() {
         if (openPanel === 'prompt' && !promptPinned && !localSending && !current.chatBusy) {
           setPanel('none');
@@ -1243,6 +1547,92 @@ export function buildFloatingPillHtml(): string {
       });
     }
 
+    // Multi-line textarea: Enter sends, Shift+Enter inserts newline + auto-continues bullets/numbers
+    var promptInputEl = document.getElementById('promptInput');
+    promptInputEl.addEventListener('input', autoGrowTextarea);
+    promptInputEl.addEventListener('paste', function(ev) {
+      if (!ev.clipboardData || !ev.clipboardData.items) return;
+      var imgs = [];
+      for (var i = 0; i < ev.clipboardData.items.length; i++) {
+        var item = ev.clipboardData.items[i];
+        if (item.type && item.type.indexOf('image/') === 0) {
+          var f = item.getAsFile();
+          if (f) imgs.push(f);
+        }
+      }
+      if (imgs.length > 0) {
+        ev.preventDefault();
+        addImageFiles(imgs);
+      }
+    });
+    promptInputEl.addEventListener('keydown', function(ev) {
+      if (ev.key === 'Enter' && !ev.shiftKey) {
+        ev.preventDefault();
+        document.getElementById('promptForm').dispatchEvent(new Event('submit', { cancelable: true }));
+        return;
+      }
+      if (ev.key === 'Enter' && ev.shiftKey) {
+        ev.preventDefault();
+        var val = promptInputEl.value;
+        var s = promptInputEl.selectionStart || 0;
+        var e = promptInputEl.selectionEnd || 0;
+        var before = val.slice(0, s);
+        var after = val.slice(e);
+        var lineStart = before.lastIndexOf('\\n') + 1;
+        var curLine = before.slice(lineStart);
+        var ins = '\\n';
+        var emptyMatch = curLine.match(/^(\\s*)(?:[-*•]|\\d+\\.)\\s*$/);
+        if (emptyMatch && curLine.trim().length > 0) {
+          promptInputEl.value = before.slice(0, lineStart) + after;
+          promptInputEl.selectionStart = promptInputEl.selectionEnd = lineStart;
+          autoGrowTextarea();
+          return;
+        }
+        var numM = curLine.match(/^(\\s*)(\\d+)\\.\\s+/);
+        var bulM = curLine.match(/^(\\s*)([-*•])\\s+/);
+        if (numM) {
+          ins = '\\n' + numM[1] + (Number(numM[2]) + 1) + '. ';
+        } else if (bulM) {
+          ins = '\\n' + bulM[1] + bulM[2] + ' ';
+        }
+        promptInputEl.value = before + ins + after;
+        var pos = before.length + ins.length;
+        promptInputEl.selectionStart = promptInputEl.selectionEnd = pos;
+        autoGrowTextarea();
+      }
+    });
+
+    document.getElementById('attachImgBtn').addEventListener('click', function() {
+      var fi = document.getElementById('capsuleFileInput');
+      if (fi) fi.click();
+    });
+    document.getElementById('capsuleFileInput').addEventListener('change', function(ev) {
+      addImageFiles(ev.target.files);
+      ev.target.value = '';
+    });
+    document.getElementById('bulletBtn').addEventListener('click', function() {
+      var val = promptInputEl.value;
+      var s = promptInputEl.selectionStart || 0;
+      var e = promptInputEl.selectionEnd || 0;
+      if (!val) {
+        promptInputEl.value = '- ';
+        promptInputEl.selectionStart = promptInputEl.selectionEnd = 2;
+      } else {
+        var bStart = val.lastIndexOf('\\n', Math.max(0, s - 1)) + 1;
+        var nextNl = val.indexOf('\\n', e);
+        var bEnd = nextNl === -1 ? val.length : nextNl;
+        var lines = val.slice(bStart, bEnd).split('\\n');
+        var allBul = lines.every(function(l) { return /^\\s*[-*•]\\s/.test(l); });
+        var rep = lines.map(function(l) {
+          return allBul ? l.replace(/^(\\s*)[-*•]\\s+/, '$1') : (/^\\s*[-*•]\\s/.test(l) ? l : '- ' + l);
+        }).join('\\n');
+        promptInputEl.value = val.slice(0, bStart) + rep + val.slice(bEnd);
+        promptInputEl.selectionStart = promptInputEl.selectionEnd = bStart + rep.length;
+      }
+      promptInputEl.focus();
+      autoGrowTextarea();
+    });
+
     document.getElementById('promptSendBtn').addEventListener('click', function(ev) {
       if (localSending || current.chatBusy) {
         ev.preventDefault();
@@ -1256,10 +1646,13 @@ export function buildFloatingPillHtml(): string {
     document.getElementById('promptForm').addEventListener('submit', function(ev) {
       ev.preventDefault();
       if (localSending || current.chatBusy) return;
-      var inp = document.getElementById('promptInput');
-      var text = (inp.value || '').trim();
-      if (!text) return;
-      inp.value = '';
+      var text = (promptInputEl.value || '').trim();
+      var atts = pendingAttachments.slice();
+      if (!text && atts.length === 0) return;
+      promptInputEl.value = '';
+      pendingAttachments = [];
+      renderAttachments();
+      autoGrowTextarea();
       promptPinned = true;
       updatePinButton();
       localSending = true;
@@ -1271,7 +1664,7 @@ export function buildFloatingPillHtml(): string {
       fetch(API + '/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: text }),
+        body: JSON.stringify({ prompt: text, attachments: atts }),
         signal: chatAbortCtrl ? chatAbortCtrl.signal : undefined
       })
         .then(function(r) { return r.json(); })
@@ -1311,9 +1704,7 @@ export function buildFloatingPillHtml(): string {
       darkTheme = !darkTheme;
       try {
         window.localStorage.setItem(THEME_KEY, darkTheme ? 'dark' : 'light');
-      } catch (e) {
-        // Ignore storage errors
-      }
+      } catch (e) {}
       applyTheme();
     });
 
@@ -1361,6 +1752,44 @@ export function buildFloatingPillHtml(): string {
         body: JSON.stringify({ reason: 'Double-clicked desktop Floating Capsule' }),
       }).catch(function() {});
     });
+
+    // When opened directly in browser preview (without Electron IPC), hydrate from /api/bootstrap
+    if (!window.omnideskPill) {
+      fetch(API + '/api/bootstrap')
+        .then(function(r) { return r.json(); })
+        .then(function(boot) {
+          var providerOrder = ['google', 'anthropic', 'ollama', 'openrouter', 'nvidia', 'openai'];
+          render({
+            overlayState: boot.arbiter ? boot.arbiter.overlayState : 'idle',
+            hardStopped: Boolean(boot.arbiter && boot.arbiter.hardStopped),
+            hostPausedByUser: Boolean(boot.arbiter && boot.arbiter.hostPausedByUser),
+            humanIdleYielding: Boolean(boot.arbiter && boot.arbiter.humanIdleYielding),
+            hostMode: boot.settings ? boot.settings.hostMode : 'direct',
+            chatBusy: Boolean(boot.arbiter && boot.arbiter.activeController === 'text_chat'),
+            coSupportCursor: boot.settings ? boot.settings.coSupportCursor !== false : true,
+            lastAiCursor: boot.lastAiCursor || null,
+            recentMessages: (boot.messages || []).filter(function(m) { return m.role !== 'system' && !m.toolCall; }).slice(-8),
+            recentActions: (boot.recentActions || []).slice(-8),
+            providers: boot.providers ? {
+              activeProvider: boot.providers.activeProvider,
+              activeModel: boot.providers.activeModel,
+              googleTierPreference: (boot.providers.providers.google && boot.providers.providers.google.googleTierPreference) || 'auto',
+              items: providerOrder.map(function(id) { return boot.providers.providers[id]; }).filter(Boolean).map(function(p) {
+                return {
+                  id: p.id,
+                  badge: p.badge,
+                  name: p.name,
+                  status: p.verified ? 'verified' : 'untested',
+                  latencyMs: p.lastLatencyMs,
+                  selectedModel: p.selectedModel,
+                  models: (p.models || []).map(function(m) { return { id: m.id, label: m.label, tags: m.tags }; })
+                };
+              })
+            } : null
+          });
+        })
+        .catch(function() {});
+    }
 
     applyTheme();
   </script>

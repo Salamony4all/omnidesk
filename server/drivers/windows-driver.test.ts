@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   WindowsDesktopDriver,
   formatPowershellError,
+  isSyntheticAiInputIdle,
   resolvePowershellScriptPath,
 } from './windows-driver';
 
@@ -122,3 +123,42 @@ test('WindowsDesktopDriver uses native app launch provider without PowerShell', 
   assert.deepEqual(launched, ['notepad']);
   assert.match(res.summary, /Launched notepad natively/);
 });
+
+test('isSyntheticAiInputIdle ignores AI input despite PowerShell startup latency while catching real human input', () => {
+  // AI performed input at t=1000..1120; idle poll ran t=1130..1520 (390ms PowerShell startup) returning idleMs=380
+  assert.equal(
+    isSyntheticAiInputIdle({
+      idleMs: 380,
+      pollStartMs: 1130,
+      pollEndMs: 1520,
+      lastAiInputStartMs: 1000,
+      lastAiInputEndMs: 1120,
+    }),
+    true,
+  );
+
+  // Genuine human click happened at t=2400 well after AI finished at t=1120 -> must NOT be filtered
+  assert.equal(
+    isSyntheticAiInputIdle({
+      idleMs: 80,
+      pollStartMs: 2420,
+      pollEndMs: 2500,
+      lastAiInputStartMs: 1000,
+      lastAiInputEndMs: 1120,
+    }),
+    false,
+  );
+
+  // No prior AI input -> never synthetic
+  assert.equal(
+    isSyntheticAiInputIdle({
+      idleMs: 0,
+      pollStartMs: 2000,
+      pollEndMs: 2100,
+      lastAiInputStartMs: 0,
+      lastAiInputEndMs: 0,
+    }),
+    false,
+  );
+});
+

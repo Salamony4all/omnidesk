@@ -466,61 +466,66 @@ app.whenReady().then(async () => {
         'Desktop';
 
       let screenshotDataUrl: string | undefined;
+      let screenshotSize: { width: number; height: number } | undefined;
       if (includeScreenshot) {
         if (windowTitle) {
           const matchedWin = windowSources.find((s) =>
             s.name.toLowerCase().includes(windowTitle.toLowerCase()),
           );
-          if (matchedWin && !matchedWin.thumbnail.isEmpty()) {
+          if (matchedWin) {
             activeWindow = matchedWin.name;
-            const jpegBuf = matchedWin.thumbnail.toJPEG(62);
+          }
+        }
+
+        // Always capture the full virtual desktop screen (never a cropped window thumbnail)
+        // so normalized 0..1000 and pixel coordinates ALWAYS align 1:1 with virtualBounds.
+        const screenSources = sources.filter((s) => s.id.startsWith('screen:'));
+        if (layout.displays.length > 1 && screenSources.length > 1) {
+          const tiles: BgraBitmapTile[] = [];
+          for (let idx = 0; idx < layout.displays.length; idx++) {
+            const disp = layout.displays[idx];
+            const matchedSource =
+              screenSources.find((s) => String(s.display_id) === String(disp.id)) ??
+              screenSources[idx];
+            if (!matchedSource || matchedSource.thumbnail.isEmpty()) continue;
+            const targetW = Math.max(1, Math.round(disp.width * scale));
+            const targetH = Math.max(1, Math.round(disp.height * scale));
+            const resized = matchedSource.thumbnail.resize({
+              width: targetW,
+              height: targetH,
+              quality: 'good',
+            });
+            const sz = resized.getSize();
+            tiles.push({
+              bitmap: resized.toBitmap(),
+              width: sz.width,
+              height: sz.height,
+              offsetX: Math.round((disp.x - virtualBounds.x) * scale),
+              offsetY: Math.round((disp.y - virtualBounds.y) * scale),
+            });
+          }
+          if (tiles.length > 0) {
+            const stitched = compositeBgraBitmaps(tiles, canvasWidth, canvasHeight);
+            const stitchedImg = nativeImage.createFromBitmap(Buffer.from(stitched), {
+              width: canvasWidth,
+              height: canvasHeight,
+            });
+            const jpegBuf = stitchedImg.toJPEG(68);
             screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
+            screenshotSize = { width: canvasWidth, height: canvasHeight };
           }
         }
 
         if (!screenshotDataUrl) {
-          const screenSources = sources.filter((s) => s.id.startsWith('screen:'));
-          if (layout.displays.length > 1 && screenSources.length > 1) {
-            const tiles: BgraBitmapTile[] = [];
-            for (let idx = 0; idx < layout.displays.length; idx++) {
-              const disp = layout.displays[idx];
-              const matchedSource =
-                screenSources.find((s) => String(s.display_id) === String(disp.id)) ??
-                screenSources[idx];
-              if (!matchedSource || matchedSource.thumbnail.isEmpty()) continue;
-              const targetW = Math.max(1, Math.round(disp.width * scale));
-              const targetH = Math.max(1, Math.round(disp.height * scale));
-              const resized = matchedSource.thumbnail.resize({
-                width: targetW,
-                height: targetH,
-                quality: 'good',
-              });
-              const sz = resized.getSize();
-              tiles.push({
-                bitmap: resized.toBitmap(),
-                width: sz.width,
-                height: sz.height,
-                offsetX: Math.round((disp.x - virtualBounds.x) * scale),
-                offsetY: Math.round((disp.y - virtualBounds.y) * scale),
-              });
-            }
-            if (tiles.length > 0) {
-              const stitched = compositeBgraBitmaps(tiles, canvasWidth, canvasHeight);
-              const stitchedImg = nativeImage.createFromBitmap(Buffer.from(stitched), {
-                width: canvasWidth,
-                height: canvasHeight,
-              });
-              const jpegBuf = stitchedImg.toJPEG(62);
-              screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
-            }
-          }
-
-          if (!screenshotDataUrl) {
-            const primarySource = screenSources[0];
-            if (primarySource && !primarySource.thumbnail.isEmpty()) {
-              const jpegBuf = primarySource.thumbnail.toJPEG(62);
-              screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
-            }
+          const primaryDisplayId = String(screen.getPrimaryDisplay().id);
+          const primarySource =
+            screenSources.find((s) => String(s.display_id) === primaryDisplayId) ??
+            screenSources[0];
+          if (primarySource && !primarySource.thumbnail.isEmpty()) {
+            const sz = primarySource.thumbnail.getSize();
+            const jpegBuf = primarySource.thumbnail.toJPEG(68);
+            screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
+            screenshotSize = { width: sz.width, height: sz.height };
           }
         }
       }
@@ -529,6 +534,7 @@ app.whenReady().then(async () => {
         activeWindow,
         windows,
         screenshotDataUrl,
+        screenshotSize,
         resolution: { width: physWidth, height: physHeight },
         virtualBounds,
       };
@@ -654,8 +660,10 @@ app.whenReady().then(async () => {
         waitingMessage: state.pauseForUser?.message ?? null,
         hostMode: settings?.hostMode ?? 'direct',
         chatBusy: state.activeController === 'text_chat',
-        recentMessages: embeddedServer?.runtime.getRecentMessages?.(6) ?? [],
-        recentActions: embeddedServer?.runtime.getRecentActions?.(6) ?? [],
+        coSupportCursor: settings?.coSupportCursor ?? true,
+        lastAiCursor: embeddedServer?.runtime.getLastAiCursor?.() ?? null,
+        recentMessages: embeddedServer?.runtime.getRecentMessages?.(8) ?? [],
+        recentActions: embeddedServer?.runtime.getRecentActions?.(8) ?? [],
         providers: publicProviders
           ? {
               activeProvider: publicProviders.activeProvider,
@@ -708,6 +716,7 @@ app.whenReady().then(async () => {
     } | null;
     if (ev && typeof ev.x === 'number' && typeof ev.y === 'number') {
       overlayController?.showAiCursor(ev);
+      syncOverlayAndTray();
     }
   });
   embeddedServer?.runtime.on('sse', (payload: unknown) => {
@@ -716,12 +725,15 @@ app.whenReady().then(async () => {
       syncOverlayAndTray();
     }
   });
-  embeddedServer?.runtime.on('window_minimize_capsule', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
+  const transitionToCapsule = () => {
+    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
       mainWindow.hide();
     }
     overlayController?.setPillVisible(true);
-  });
+    syncOverlayAndTray();
+  };
+  embeddedServer?.runtime.on('window_minimize_capsule', transitionToCapsule);
+  embeddedServer?.runtime.on('window_auto_minimize_capsule', transitionToCapsule);
   embeddedServer?.runtime.on('window_expand_console', () => {
     showMainConsole();
   });

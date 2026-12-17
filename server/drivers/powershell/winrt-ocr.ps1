@@ -5,10 +5,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -17,22 +13,32 @@ public static class OmniDeskOcrDpi {
     [DllImport("user32.dll")]
     public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
+    [DllImport("shcore.dll")]
+    public static extern int SetProcessDpiAwareness(int awareness);
+
     [DllImport("user32.dll")]
     public static extern bool SetProcessDPIAware();
 
+    [DllImport("user32.dll")]
+    public static extern int GetSystemMetrics(int nIndex);
+
     public static void EnablePerMonitorDpi() {
         try {
-            if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) {
-                SetProcessDPIAware();
-            }
-        } catch {
-            try { SetProcessDPIAware(); } catch { }
-        }
+            if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
+        } catch { }
+        try {
+            if (SetProcessDpiAwareness(2) == 0) return;
+        } catch { }
+        try { SetProcessDPIAware(); } catch { }
     }
 }
 "@
 
 [OmniDeskOcrDpi]::EnablePerMonitorDpi()
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
 
 # Load WinRT OCR types without any native C++ npm dependencies
 [void][Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
@@ -50,11 +56,19 @@ function Await-WinRtTask($WinRtTask, $ResultType) {
     return $netTask.Result
 }
 
-$virtualBounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
-$screenBounds = if ($virtualBounds.Width -gt 0 -and $virtualBounds.Height -gt 0) {
-    $virtualBounds
+$vx = [OmniDeskOcrDpi]::GetSystemMetrics(76)
+$vy = [OmniDeskOcrDpi]::GetSystemMetrics(77)
+$vw = [OmniDeskOcrDpi]::GetSystemMetrics(78)
+$vh = [OmniDeskOcrDpi]::GetSystemMetrics(79)
+if ($vw -gt 0 -and $vh -gt 0) {
+    $screenBounds = New-Object System.Drawing.Rectangle($vx, $vy, $vw, $vh)
 } else {
-    [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $virtualBounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $screenBounds = if ($virtualBounds.Width -gt 0 -and $virtualBounds.Height -gt 0) {
+        $virtualBounds
+    } else {
+        [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    }
 }
 
 $bmp = New-Object System.Drawing.Bitmap $screenBounds.Width, $screenBounds.Height

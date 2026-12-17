@@ -4,6 +4,7 @@ import {
   REDACTED_PASSWORD_TOKEN,
   checkAiAssistantWindowGuard,
   checkSelfPauseInteractionGuard,
+  checkTitlebarCloseGuard,
   isAllowedExternalNavigationUrl,
   isBlockedSystemHotkey,
   isSameOriginRequest,
@@ -188,4 +189,36 @@ test('isAllowedExternalNavigationUrl strictly permits http(s) URLs only', () => 
   assert.equal(isAllowedExternalNavigationUrl('javascript:alert(1)'), false);
   assert.equal(isAllowedExternalNavigationUrl('ms-msdt:/id PCWDiagnostic'), false);
 });
+
+test('checkTitlebarCloseGuard blocks accidental top-right Close clicks unless user explicitly requested closing', () => {
+  const blocked = checkTitlebarCloseGuard({
+    action: 'click',
+    x: 1900,
+    y: 16,
+    resolution: { width: 1920, height: 1080 },
+    userPrompt: 'Maximize Chrome and check AI Studio',
+  });
+  assert.equal(blocked.blocked, true);
+
+  // Explicit close request is permitted
+  const allowedClose = checkTitlebarCloseGuard({
+    action: 'click',
+    x: 1900,
+    y: 16,
+    resolution: { width: 1920, height: 1080 },
+    userPrompt: 'Close the browser window',
+  });
+  assert.equal(allowedClose.blocked, false);
+
+  // Non-close region (maximize button or page content) is permitted
+  const allowedMaximizeArea = checkTitlebarCloseGuard({
+    action: 'click',
+    x: 1820,
+    y: 16,
+    resolution: { width: 1920, height: 1080 },
+    userPrompt: 'Maximize Chrome',
+  });
+  assert.equal(allowedMaximizeArea.blocked, false);
+});
+
 

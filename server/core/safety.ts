@@ -177,6 +177,55 @@ export function checkSelfPauseInteractionGuard(params: {
   return { blocked: false };
 }
 
+const EXPLICIT_CLOSE_INTENT_RE =
+  /\b(close|exit|quit|shut\s*down|kill|terminate|dismiss)\b/i;
+
+/**
+ * Prevents accidental raw coordinate clicks on the top-right window Close (X)
+ * button of a maximized browser/app when the user did NOT ask to close a window.
+ * Guides the agent to use `maximize_window`, `minimize_window`, or `focus_window` instead.
+ */
+export function checkTitlebarCloseGuard(params: {
+  action: string;
+  x?: number;
+  y?: number;
+  resolution?: { width: number; height: number } | null;
+  virtualBounds?: { x: number; y: number; width: number; height: number } | null;
+  userPrompt?: string | null;
+}): { blocked: boolean; reason?: string } {
+  const clickActions = new Set(['click', 'double_click']);
+  if (!clickActions.has(params.action)) {
+    return { blocked: false };
+  }
+  if (typeof params.x !== 'number' || typeof params.y !== 'number') {
+    return { blocked: false };
+  }
+  if (params.userPrompt && EXPLICIT_CLOSE_INTENT_RE.test(params.userPrompt)) {
+    return { blocked: false };
+  }
+
+  const originX = params.virtualBounds?.x ?? 0;
+  const originY = params.virtualBounds?.y ?? 0;
+  const width = params.virtualBounds?.width || params.resolution?.width || 1920;
+
+  const closeZoneLeft = originX + width - 64;
+  const closeZoneBottom = originY + 48;
+
+  if (
+    params.x >= closeZoneLeft &&
+    params.x <= originX + width + 4 &&
+    params.y >= originY - 4 &&
+    params.y <= closeZoneBottom
+  ) {
+    return {
+      blocked: true,
+      reason: `Titlebar Close Guard blocked raw click at (${Math.round(params.x)}, ${Math.round(params.y)}) in the top-right window Close (X) zone. Never click titlebar minimize/maximize/close icons by coordinates — call desktop_action(action="maximize_window" | "minimize_window" | "focus_window", window_title=...) instead.`,
+    };
+  }
+
+  return { blocked: false };
+}
+
 export function isVisionDisabled(settingsNoVision: boolean): boolean {
   return process.env.OMNIDESK_DISABLE_VISION === '1' || Boolean(settingsNoVision);
 }

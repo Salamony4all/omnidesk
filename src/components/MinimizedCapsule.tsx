@@ -5,12 +5,15 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ImagePlus,
+  List,
   Loader2,
   Maximize2,
   MessageSquare,
   Mic,
   MicOff,
   Moon,
+  MousePointer2,
   OctagonX,
   Pause,
   Pin,
@@ -20,10 +23,13 @@ import {
   Settings,
   Square,
   Sun,
+  X,
   XCircle,
 } from 'lucide-react';
 import type {
+  AiCursorEvent,
   ArbiterState,
+  ChatImageAttachment,
   ChatStreamItem,
   GoogleTierPreference,
   HostOperatingMode,
@@ -32,6 +38,15 @@ import type {
   SafetyPolicy,
 } from '../../shared/types.ts';
 import { formatDurationCompact } from '../../shared/action-stream.ts';
+import {
+  applyComposerNewline,
+  MAX_CHAT_ATTACHMENTS,
+  toggleBulletListAtSelection,
+} from '../../shared/composer-utils.ts';
+import {
+  extractClipboardImageFiles,
+  readImageFilesToAttachments,
+} from '../utils/image-attachments.ts';
 import { useProviders } from '../context/ProviderContext.tsx';
 import type { ThemeMode } from './TopBar.tsx';
 import { PauseForUserCard } from './PauseForUserCard.tsx';
@@ -58,12 +73,14 @@ interface MinimizedCapsuleProps {
   arbiter: ArbiterState;
   messages: ChatStreamItem[];
   recentActions: LiveActionStep[];
+  lastAiCursor?: AiCursorEvent | null;
+  coSupportCursor?: boolean;
   sending: boolean;
   theme: ThemeMode;
   composerValue: string;
   pttActive: boolean;
   onComposerChange: (val: string) => void;
-  onSendMessage: (text: string) => Promise<void>;
+  onSendMessage: (text: string, attachments?: ChatImageAttachment[]) => Promise<void>;
   onTogglePtt: () => void;
   onToggleTheme: () => void;
   onExpandConsole: () => void;
@@ -82,6 +99,8 @@ export function MinimizedCapsule({
   arbiter,
   messages,
   recentActions,
+  lastAiCursor = null,
+  coSupportCursor = true,
   sending,
   theme,
   composerValue,
@@ -116,12 +135,22 @@ export function MinimizedCapsule({
   const [previewPinned, setPreviewPinned] = useState(false);
   const [actionsExpanded, setActionsExpanded] = useState(true);
   const [inputFocused, setInputFocused] = useState(false);
+  const [attachments, setAttachments] = useState<ChatImageAttachment[]>([]);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const capsuleRef = useRef<HTMLDivElement | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const actionsScrollRef = useRef<HTMLDivElement | null>(null);
+  const previewTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const visibleMessages = messages.filter((m) => Boolean(m.text && m.text.trim()) && !m.toolCall);
+  // Exclude system status noise & raw tool logs so Chat Preview stays clean
+  const visibleMessages = messages.filter(
+    (m) =>
+      m.role !== 'system' &&
+      !m.toolCall &&
+      (Boolean(m.text && m.text.trim()) || Boolean(m.attachments && m.attachments.length > 0)),
+  );
   const streamedActions = recentActions.slice(-6);
   const hasRunningAction = streamedActions.some((a) => a.status === 'running');
   const isControlling =
@@ -135,6 +164,7 @@ export function MinimizedCapsule({
     !showActionStream &&
     (previewPinned ||
       sending ||
+      attachments.length > 0 ||
       ((hoverInRange || inputFocused) && visibleMessages.length > 0));
 
   useEffect(() => {
@@ -187,12 +217,79 @@ export function MinimizedCapsule({
         ? 'bg-amber-500'
         : 'bg-emerald-500';
 
+  const appendImageFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const { added, warning } = await readImageFilesToAttachments(files, attachments.length);
+    if (added.length > 0) {
+      setAttachments((prev) => [...prev, ...added].slice(0, MAX_CHAT_ATTACHMENTS));
+      setPreviewPinned(true);
+    }
+    if (warning) {
+      setAttachmentNotice(warning);
+    }
+  };
+
+  useEffect(() => {
+    if (!attachmentNotice) return;
+    const t = window.setTimeout(() => setAttachmentNotice(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [attachmentNotice]);
+
+  useEffect(() => {
+    const el = previewTextareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+  }, [composerValue, previewOpen]);
+
+  const submitCurrentPrompt = async () => {
+    const trimmed = composerValue.trim();
+    if ((!trimmed && attachments.length === 0) || sending) return;
+    const outgoing = attachments.length > 0 ? [...attachments] : undefined;
+    onComposerChange('');
+    setAttachments([]);
+    setAttachmentNotice(null);
+    await onSendMessage(trimmed, outgoing);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = composerValue.trim();
-    if (!trimmed || sending) return;
-    onComposerChange('');
-    await onSendMessage(trimmed);
+    await submitCurrentPrompt();
+  };
+
+  const handlePreviewKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== 'Enter') return;
+    if (e.nativeEvent.isComposing) return;
+    if (e.shiftKey) {
+      e.preventDefault();
+      const el = e.currentTarget;
+      const next = applyComposerNewline(
+        composerValue,
+        el.selectionStart ?? composerValue.length,
+        el.selectionEnd ?? composerValue.length,
+      );
+      onComposerChange(next.value);
+      requestAnimationFrame(() => {
+        if (!previewTextareaRef.current) return;
+        previewTextareaRef.current.setSelectionRange(next.selectionStart, next.selectionEnd);
+      });
+      return;
+    }
+    e.preventDefault();
+    void submitCurrentPrompt();
+  };
+
+  const handleInsertBullet = () => {
+    const el = previewTextareaRef.current;
+    const start = el?.selectionStart ?? composerValue.length;
+    const end = el?.selectionEnd ?? composerValue.length;
+    const next = toggleBulletListAtSelection(composerValue, start, end);
+    onComposerChange(next.value);
+    requestAnimationFrame(() => {
+      if (!previewTextareaRef.current) return;
+      previewTextareaRef.current.focus();
+      previewTextareaRef.current.setSelectionRange(next.selectionStart, next.selectionEnd);
+    });
   };
 
   const handleQuickRefresh = async () => {
@@ -223,16 +320,30 @@ export function MinimizedCapsule({
         ref={capsuleRef}
         onMouseEnter={handleCapsuleMouseEnter}
         onMouseLeave={handleCapsuleMouseLeave}
-        className="w-full max-w-[600px] flex flex-col items-center gap-3 p-3 -m-3"
+        className="w-full max-w-[600px] flex flex-col items-center gap-3 p-3 -m-3 animate-capsule-enter"
       >
+        <input
+          ref={fileInputRef}
+          data-testid="capsule-screenshot-input"
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          className="hidden"
+          onChange={async (e) => {
+            const selected = Array.from(e.target.files ?? []);
+            e.target.value = '';
+            await appendImageFiles(selected);
+          }}
+        />
+
         {/* Main Floating Capsule Bar */}
         <div
           onDoubleClick={(e) => {
-            if ((e.target as HTMLElement).closest('button, input')) return;
+            if ((e.target as HTMLElement).closest('button, input, textarea')) return;
             onHardStop();
           }}
           title="OmniDesk Capsule — hover for interactive chat preview · double-click edge for Hard Stop"
-          className="w-full flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] shadow-[0_8px_30px_rgba(0,0,0,0.08)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.55)]"
+          className="w-full flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] shadow-[0_8px_30px_rgba(0,0,0,0.08)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.55)] transition-all"
         >
           {/* Status Dot + Quick Switcher Trigger */}
           <button
@@ -259,16 +370,36 @@ export function MinimizedCapsule({
             <label htmlFor="capsule-prompt-input" className="sr-only">
               Ask OmniDesk anything
             </label>
-            <input
-              id="capsule-prompt-input"
-              type="text"
-              value={composerValue}
-              onFocus={() => setInputFocused(true)}
-              onBlur={() => setInputFocused(false)}
-              onChange={(e) => onComposerChange(e.target.value)}
-              placeholder="Ask OmniDesk anything..."
-              className="flex-1 min-w-0 bg-transparent px-2 py-1.5 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
-            />
+            {composerValue.includes('\n') ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewPinned(true);
+                  requestAnimationFrame(() => previewTextareaRef.current?.focus());
+                }}
+                className="flex-1 min-w-0 text-left px-2 py-1.5 text-xs text-zinc-500 dark:text-zinc-400 truncate hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
+              >
+                {composerValue.split('\n').filter((l) => l.trim()).length} lines · editing in Chat Preview
+              </button>
+            ) : (
+              <input
+                id="capsule-prompt-input"
+                type="text"
+                value={composerValue}
+                onFocus={() => setInputFocused(true)}
+                onBlur={() => setInputFocused(false)}
+                onChange={(e) => onComposerChange(e.target.value)}
+                onPaste={async (e) => {
+                  const imgs = extractClipboardImageFiles(e.clipboardData);
+                  if (imgs.length > 0) {
+                    e.preventDefault();
+                    await appendImageFiles(imgs);
+                  }
+                }}
+                placeholder="Ask OmniDesk anything..."
+                className="flex-1 min-w-0 bg-transparent px-2 py-1.5 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
+              />
+            )}
             {sending ? (
               <button
                 type="button"
@@ -280,7 +411,7 @@ export function MinimizedCapsule({
                 <Square className="w-3 h-3 fill-current" />
               </button>
             ) : (
-              composerValue.trim() && (
+              (composerValue.trim() || attachments.length > 0) && (
                 <button
                   type="submit"
                   aria-label="Send command"
@@ -364,7 +495,7 @@ export function MinimizedCapsule({
         {menuOpen && (
           <div
             data-testid="capsule-switcher-popover"
-            className="w-full max-w-[380px] self-start rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#111114] shadow-xl overflow-hidden text-xs"
+            className="w-full max-w-[380px] self-start rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#111114] shadow-xl overflow-hidden text-xs animate-panel-rise"
           >
             <div className="p-2 border-b border-zinc-100 dark:border-white/[0.07] grid grid-cols-6 gap-1">
               {PROVIDER_ORDER.map((id) => {
@@ -543,7 +674,7 @@ export function MinimizedCapsule({
         {showActionStream && (
           <div
             data-testid="capsule-action-stream"
-            className="w-full rounded-2xl bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] shadow-[0_12px_36px_rgba(0,0,0,0.08)] dark:shadow-[0_14px_42px_rgba(0,0,0,0.5)] overflow-hidden"
+            className="w-full rounded-2xl bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] shadow-[0_12px_36px_rgba(0,0,0,0.08)] dark:shadow-[0_14px_42px_rgba(0,0,0,0.5)] overflow-hidden animate-panel-rise"
           >
             <button
               type="button"
@@ -568,6 +699,26 @@ export function MinimizedCapsule({
                 {streamedActions.length} {streamedActions.length === 1 ? 'step' : 'steps'}
               </span>
             </button>
+
+            {/* Separate OmniDesk AI Controller Cursor Co-Support Indicator */}
+            <div
+              data-testid="capsule-ai-cursor-strip"
+              className="px-3.5 py-1.5 border-b border-zinc-100 dark:border-white/[0.06] bg-indigo-50/50 dark:bg-indigo-500/[0.07] flex items-center justify-between gap-2 text-[11px]"
+            >
+              <span className="inline-flex items-center gap-1.5 text-indigo-700 dark:text-indigo-300 font-medium min-w-0 truncate">
+                <MousePointer2 className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {lastAiCursor
+                    ? `AI Cursor · ${lastAiCursor.label || lastAiCursor.action} (${lastAiCursor.x}, ${lastAiCursor.y})`
+                    : 'AI Controller Cursor · separate pointer active'}
+                </span>
+              </span>
+              {coSupportCursor && (
+                <span className="font-mono text-[10px] text-indigo-600/80 dark:text-indigo-300/80 shrink-0">
+                  Your mouse stays free
+                </span>
+              )}
+            </div>
 
             {actionsExpanded && (
               <div
@@ -614,11 +765,11 @@ export function MinimizedCapsule({
         {previewOpen && (
           <div
             data-testid="capsule-chat-preview"
-            className="w-full rounded-2xl bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] shadow-[0_12px_36px_rgba(0,0,0,0.08)] dark:shadow-[0_14px_42px_rgba(0,0,0,0.5)] overflow-hidden transition-all"
+            className="w-full rounded-2xl bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] shadow-[0_12px_36px_rgba(0,0,0,0.08)] dark:shadow-[0_14px_42px_rgba(0,0,0,0.5)] overflow-hidden flex flex-col max-h-[420px] animate-panel-rise"
           >
-            <div className="px-3.5 py-2 border-b border-zinc-100 dark:border-white/[0.07] flex items-center justify-between text-[11px]">
-              <span className="font-medium text-zinc-700 dark:text-zinc-300">
-                Recent Chat
+            <div className="shrink-0 px-3.5 py-2 border-b border-zinc-100 dark:border-white/[0.07] flex items-center justify-between text-[11px]">
+              <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                Chat Preview
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -646,42 +797,156 @@ export function MinimizedCapsule({
 
             <div
               ref={chatScrollRef}
-              className="max-h-60 overflow-y-auto px-3.5 py-3 space-y-2.5 text-xs select-text"
+              className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-3 text-xs select-text"
             >
               {visibleMessages.length === 0 && !sending ? (
-                <p className="text-zinc-400 dark:text-zinc-500 text-center py-3">
-                  No messages yet. Type above to start a conversation.
+                <p className="text-zinc-400 dark:text-zinc-500 text-center py-4">
+                  No messages yet. Type below or attach a screenshot to start.
                 </p>
               ) : (
-                visibleMessages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`flex flex-col ${
-                      msg.role === 'user' ? 'items-end' : 'items-start'
-                    }`}
-                  >
+                visibleMessages.map((msg) => {
+                  const isUser = msg.role === 'user';
+                  return (
                     <div
-                      className={`whitespace-pre-wrap break-words leading-relaxed ${
-                        msg.role === 'user'
-                          ? 'max-w-[85%] rounded-2xl bg-zinc-100 dark:bg-white/[0.08] px-3 py-1.5 text-zinc-900 dark:text-zinc-100'
-                          : msg.role === 'system'
-                            ? 'text-[11px] text-zinc-500 dark:text-zinc-400'
-                            : 'text-zinc-800 dark:text-zinc-200'
-                      }`}
+                      key={msg.id}
+                      className={`flex flex-col gap-1 ${isUser ? 'items-end' : 'items-start'}`}
                     >
-                      {msg.text}
+                      <span className="text-[10px] font-medium text-zinc-400 dark:text-zinc-500 px-1">
+                        {isUser ? 'You' : 'OmniDesk'}
+                      </span>
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {msg.attachments.map((att) => (
+                            <img
+                              key={att.id}
+                              src={att.dataUrl}
+                              alt={att.name}
+                              className="h-14 w-auto max-w-[120px] rounded-lg object-cover border border-zinc-200 dark:border-white/[0.12]"
+                            />
+                          ))}
+                        </div>
+                      )}
+                      {msg.text && (
+                        <div
+                          className={`whitespace-pre-wrap break-words leading-relaxed ${
+                            isUser
+                              ? 'max-w-[88%] rounded-2xl bg-zinc-100 dark:bg-white/[0.08] px-3 py-2 text-zinc-900 dark:text-zinc-100'
+                              : 'max-w-full text-zinc-800 dark:text-zinc-200 px-1'
+                          }`}
+                        >
+                          {msg.text}
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
 
               {sending && (
-                <div className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400 py-1">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                  <span>Thinking...</span>
+                <div className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400 py-1 px-1">
+                  <Loader2 className="w-3 h-3 text-amber-500 animate-spin" />
+                  <span>Working on your request...</span>
                 </div>
               )}
             </div>
+
+            {/* Pinned Multi-line & Screenshot Composer inside Chat Preview */}
+            <form
+              onSubmit={handleSubmit}
+              className="shrink-0 border-t border-zinc-100 dark:border-white/[0.07] bg-zinc-50/70 dark:bg-white/[0.02] px-3 py-2 space-y-1.5"
+            >
+              {attachmentNotice && (
+                <p className="text-[10.5px] text-amber-600 dark:text-amber-400">{attachmentNotice}</p>
+              )}
+
+              {attachments.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {attachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="inline-flex items-center gap-1.5 pr-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-[#111114] overflow-hidden"
+                    >
+                      <img src={att.dataUrl} alt={att.name} className="w-8 h-8 object-cover block" />
+                      <span className="text-[10.5px] text-zinc-600 dark:text-zinc-300 max-w-[96px] truncate">
+                        {att.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                        }
+                        aria-label={`Remove ${att.name}`}
+                        className="text-zinc-400 hover:text-zinc-900 dark:hover:text-white"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <textarea
+                ref={previewTextareaRef}
+                data-testid="capsule-preview-textarea"
+                rows={1}
+                value={composerValue}
+                onFocus={() => setInputFocused(true)}
+                onBlur={() => setInputFocused(false)}
+                onChange={(e) => onComposerChange(e.target.value)}
+                onKeyDown={handlePreviewKeyDown}
+                onPaste={async (e) => {
+                  const imgs = extractClipboardImageFiles(e.clipboardData);
+                  if (imgs.length > 0) {
+                    e.preventDefault();
+                    await appendImageFiles(imgs);
+                  }
+                }}
+                placeholder="Ask OmniDesk... (Shift+Enter for new line / bullets)"
+                className="w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none max-h-28 overflow-y-auto"
+              />
+
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={attachments.length >= MAX_CHAT_ATTACHMENTS}
+                    title="Attach screenshot (or Ctrl+V)"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-35 transition-colors"
+                  >
+                    <ImagePlus className="w-3.5 h-3.5" />
+                    <span>Image</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleInsertBullet}
+                    title="Insert bullet list"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                  >
+                    <List className="w-3.5 h-3.5" />
+                    <span>List</span>
+                  </button>
+                </div>
+
+                {sending ? (
+                  <button
+                    type="button"
+                    onClick={onAbortAll}
+                    className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-medium hover:bg-red-700 transition-colors"
+                  >
+                    Stop
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!composerValue.trim() && attachments.length === 0}
+                    className="px-3 py-1 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 text-[11px] font-medium hover:opacity-90 disabled:opacity-30 transition-opacity"
+                  >
+                    Send
+                  </button>
+                )}
+              </div>
+            </form>
           </div>
         )}
 

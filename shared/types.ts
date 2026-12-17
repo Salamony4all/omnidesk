@@ -230,6 +230,7 @@ export interface DesktopSnapshot {
   windows: WindowInfo[];
   uiTree: UIElementNode[];
   screenshotDataUrl?: string;
+  screenshotSize?: { width: number; height: number };
   resolution: { width: number; height: number };
   virtualBounds?: { x: number; y: number; width: number; height: number };
   note?: string;
@@ -259,12 +260,20 @@ export interface ToolCallEvent {
   verification?: VerificationOutcome;
 }
 
+export interface ChatImageAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
 export interface ChatStreamItem {
   id: string;
   timestamp: string;
   role: 'user' | 'assistant' | 'mcp_host' | 'voice_transcript' | 'system';
   hostName?: string;
   text: string;
+  attachments?: ChatImageAttachment[];
   toolCall?: ToolCallEvent;
 }
 
@@ -385,5 +394,6 @@ export interface ConsoleBootstrapState {
   activeSessionId: string;
   sessions: ChatSessionSummary[];
   recentActions: LiveActionStep[];
+  lastAiCursor?: AiCursorEvent | null;
   updateState: UpdateState;
 }

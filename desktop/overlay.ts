@@ -27,6 +27,7 @@ export interface OverlayChatMessage {
   role: string;
   text: string;
   timestamp: string;
+  attachmentCount?: number;
 }
 
 export interface OverlayActionStep {
@@ -56,6 +57,8 @@ export interface OverlaySyncState {
   waitingMessage: string | null;
   hostMode?: 'direct' | 'delegate';
   chatBusy?: boolean;
+  coSupportCursor?: boolean;
+  lastAiCursor?: OverlayAiCursorEvent | null;
   recentMessages?: OverlayChatMessage[];
   recentActions?: OverlayActionStep[];
   providers?: OverlayProvidersSnapshot;
@@ -122,42 +125,80 @@ function buildEdgeGlowHtml(): string {
     opacity: 0;
     pointer-events: none;
     will-change: transform, opacity;
-    transition: transform 190ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease;
+    transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), opacity 200ms ease;
     display: flex;
     align-items: flex-start;
-    gap: 5px;
+    gap: 6px;
   }
   #aiCursor.visible { opacity: 1; }
+  .ai-pointer-wrap {
+    position: relative;
+    width: 24px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+  .ai-pointer-halo {
+    position: absolute;
+    left: -5px;
+    top: -5px;
+    width: 14px;
+    height: 14px;
+    border-radius: 9999px;
+    background: rgba(99, 102, 241, 0.32);
+    box-shadow: 0 0 14px rgba(99, 102, 241, 0.85);
+    animation: aiHaloPulse 1.4s ease-in-out infinite;
+  }
+  @keyframes aiHaloPulse {
+    0%, 100% { transform: scale(0.85); opacity: 0.65; }
+    50% { transform: scale(1.3); opacity: 1; }
+  }
   .ai-arrow {
-    width: 22px;
-    height: 22px;
-    filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.45));
+    position: relative;
+    width: 24px;
+    height: 24px;
+    filter: drop-shadow(0 3px 8px rgba(15, 23, 42, 0.55));
     flex-shrink: 0;
   }
   .ai-badge {
-    margin-top: 14px;
-    padding: 3px 8px;
+    margin-top: 15px;
+    padding: 4px 10px;
     border-radius: 9999px;
-    background: rgba(15, 23, 42, 0.92);
-    border: 1px solid rgba(99, 102, 241, 0.65);
+    background: rgba(15, 23, 42, 0.94);
+    border: 1px solid rgba(129, 140, 248, 0.72);
     color: #F8FAFC;
     font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
     font-size: 11px;
     font-weight: 600;
     white-space: nowrap;
-    max-width: 220px;
+    max-width: 260px;
     overflow: hidden;
     text-overflow: ellipsis;
-    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.35);
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.42);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .ai-badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background: #818CF8;
+    flex-shrink: 0;
+  }
+  .ai-badge-coords {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10px;
+    font-weight: 500;
+    color: #C7D2FE;
   }
   #aiRipple {
     position: fixed;
     top: 0;
     left: 0;
-    width: 28px;
-    height: 28px;
-    margin-left: -14px;
-    margin-top: -14px;
+    width: 34px;
+    height: 34px;
+    margin-left: -17px;
+    margin-top: -17px;
     border-radius: 9999px;
     border: 2px solid rgba(99, 102, 241, 0.95);
     background: rgba(99, 102, 241, 0.16);
@@ -166,11 +207,11 @@ function buildEdgeGlowHtml(): string {
     z-index: 15;
   }
   #aiRipple.pulse {
-    animation: aiClickPulse 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    animation: aiClickPulse 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
   }
   @keyframes aiClickPulse {
-    0% { opacity: 0.95; transform: translate3d(var(--rx, 0px), var(--ry, 0px), 0) scale(0.35); }
-    100% { opacity: 0; transform: translate3d(var(--rx, 0px), var(--ry, 0px), 0) scale(1.65); }
+    0% { opacity: 0.95; transform: translate3d(var(--rx, 0px), var(--ry, 0px), 0) scale(0.32); }
+    100% { opacity: 0; transform: translate3d(var(--rx, 0px), var(--ry, 0px), 0) scale(1.75); }
   }
 </style>
 </head>
@@ -178,10 +219,17 @@ function buildEdgeGlowHtml(): string {
   <div id="frame"></div>
   <div id="aiRipple"></div>
   <div id="aiCursor">
-    <svg class="ai-arrow" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <path d="M4.5 3.2L19.4 11.4L12.7 13.4L10.3 20.1L4.5 3.2Z" fill="#4F46E5" stroke="#FFFFFF" stroke-width="1.8" stroke-linejoin="round"/>
-    </svg>
-    <span id="aiBadge" class="ai-badge">AI</span>
+    <span class="ai-pointer-wrap">
+      <span class="ai-pointer-halo"></span>
+      <svg class="ai-arrow" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <path d="M4.2 2.8L19.8 11.4L12.8 13.5L10.2 20.6L4.2 2.8Z" fill="#4F46E5" stroke="#FFFFFF" stroke-width="1.8" stroke-linejoin="round"/>
+      </svg>
+    </span>
+    <span id="aiBadge" class="ai-badge">
+      <span class="ai-badge-dot"></span>
+      <span id="aiBadgeText">OmniDesk AI</span>
+      <span id="aiBadgeCoords" class="ai-badge-coords"></span>
+    </span>
   </div>
   <script>
     var cursorHideTimer = null;
@@ -191,17 +239,21 @@ function buildEdgeGlowHtml(): string {
     };
     window.__showAiCursor = function(ev) {
       var cur = document.getElementById('aiCursor');
-      var badge = document.getElementById('aiBadge');
+      var badgeText = document.getElementById('aiBadgeText');
+      var badgeCoords = document.getElementById('aiBadgeCoords');
       var ripple = document.getElementById('aiRipple');
       if (!cur || !ev) return;
       var x = Math.round(Number(ev.x) || 0);
       var y = Math.round(Number(ev.y) || 0);
       cur.style.transform = 'translate3d(' + x + 'px, ' + y + 'px, 0)';
       cur.classList.add('visible');
-      if (badge) {
-        badge.textContent = 'AI · ' + (ev.label || ev.action || 'Acting');
+      if (badgeText) {
+        badgeText.textContent = 'OmniDesk AI · ' + (ev.label || ev.action || 'Acting');
       }
-      if (ripple && (ev.action === 'click' || ev.action === 'double_click' || ev.action === 'right_click' || ev.action === 'middle_click' || ev.action === 'scroll')) {
+      if (badgeCoords && typeof ev.physX === 'number' && typeof ev.physY === 'number') {
+        badgeCoords.textContent = '(' + ev.physX + ', ' + ev.physY + ')';
+      }
+      if (ripple && (ev.action === 'click' || ev.action === 'double_click' || ev.action === 'right_click' || ev.action === 'middle_click' || ev.action === 'scroll' || ev.action === 'drag')) {
         ripple.style.setProperty('--rx', x + 'px');
         ripple.style.setProperty('--ry', y + 'px');
         ripple.classList.remove('pulse');
@@ -211,7 +263,7 @@ function buildEdgeGlowHtml(): string {
       if (cursorHideTimer) clearTimeout(cursorHideTimer);
       cursorHideTimer = setTimeout(function() {
         cur.classList.remove('visible');
-      }, 1800);
+      }, 2800);
     };
   </script>
 </body>
@@ -260,11 +312,11 @@ export function createDesktopOverlayController(
   edgeWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildEdgeGlowHtml())}`);
 
   // 2) Frameless transparent always-on-top Floating Capsule (Light default + Dark toggle)
-  const pillWidth = 486;
+  const pillWidth = 492;
   const collapsedHeight = 62;
-  const actionsHeight = 232;
-  const promptHeight = 320;
-  const modelsHeight = 438;
+  const actionsHeight = 286;
+  const promptHeight = 440;
+  const modelsHeight = 446;
 
   const pillWindow = new BrowserWindow({
     x: workArea.x + workArea.width - pillWidth - 16,
@@ -442,13 +494,15 @@ export function createDesktopOverlayController(
     const localX = Math.round(dipPt.x - edgeBounds.x);
     const localY = Math.round(dipPt.y - edgeBounds.y);
 
-    cursorActiveUntil = Date.now() + 1950;
+    cursorActiveUntil = Date.now() + 2950;
     if (!edgeWindow.isVisible()) edgeWindow.showInactive();
     edgeWindow.webContents
       .executeJavaScript(
         `window.__showAiCursor && window.__showAiCursor(${JSON.stringify({
           x: localX,
           y: localY,
+          physX: Math.round(event.x),
+          physY: Math.round(event.y),
           action: event.action,
           label: event.label,
         })});`,
@@ -461,7 +515,7 @@ export function createDesktopOverlayController(
       if (!edgeWindow.isDestroyed() && !getEdgeClass(lastState) && Date.now() >= cursorActiveUntil) {
         edgeWindow.hide();
       }
-    }, 2000);
+    }, 3000);
   };
 
   edgeWindow.webContents.once('did-finish-load', () => applyToWindows(lastState));
@@ -474,6 +528,9 @@ export function createDesktopOverlayController(
       if (pillWindow.isDestroyed()) return;
       if (visible) {
         pillWindow.showInactive();
+        pillWindow.webContents
+          .executeJavaScript(`window.__animateCapsuleEnter && window.__animateCapsuleEnter();`)
+          .catch(() => {});
       } else {
         pillWindow.hide();
       }

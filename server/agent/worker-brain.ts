@@ -1,5 +1,10 @@
 import { GoogleGenAI } from '@google/genai';
-import type { DesktopSnapshot, ProviderId, WorkerSettings } from '../../shared/types.ts';
+import type {
+  ChatImageAttachment,
+  DesktopSnapshot,
+  ProviderId,
+  WorkerSettings,
+} from '../../shared/types.ts';
 import { PROVIDER_CATALOG, type ProviderStore } from '../core/provider-store.ts';
 import {
   assertExternalUrlDnsSafe,
@@ -40,6 +45,7 @@ export interface WorkerPromptInput {
   settings: WorkerSettings;
   providerStore?: ProviderStore;
   snapshot?: DesktopSnapshot | null;
+  userAttachments?: ChatImageAttachment[];
   history?: ConversationTurn[];
   sessionMemory?: string;
   screenContextText?: string;
@@ -121,12 +127,23 @@ function parseScreenshotDataUrl(
   dataUrl: string | undefined | null,
 ): { mimeType: string; base64: string } | null {
   if (!dataUrl || typeof dataUrl !== 'string') return null;
-  const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i);
+  const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp|gif));base64,(.+)$/i);
   if (!match) return null;
   return {
     mimeType: match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase(),
     base64: match[2],
   };
+}
+
+function collectInitialImages(input: WorkerPromptInput): Array<{ mimeType: string; base64: string }> {
+  const imgs: Array<{ mimeType: string; base64: string }> = [];
+  for (const att of input.userAttachments ?? []) {
+    const parsed = parseScreenshotDataUrl(att?.dataUrl);
+    if (parsed) imgs.push(parsed);
+  }
+  const liveSnap = parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl);
+  if (liveSnap) imgs.push(liveSnap);
+  return imgs;
 }
 
 function composeUserPromptWithContext(prompt: string, screenContextText?: string): string {
@@ -438,15 +455,17 @@ export class WorkerBrain {
       }
     }
 
+    const initialImages = collectInitialImages(input);
     const buildCurrentUserBlocks = (includeImage: boolean): Array<Record<string, unknown>> => {
       const blocks: Array<Record<string, unknown>> = [];
-      const img = includeImage ? parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl) : null;
-      if (img) {
-        blocks.push({
-          type: 'image',
-          mime_type: img.mimeType,
-          data: img.base64,
-        });
+      if (includeImage) {
+        for (const img of initialImages) {
+          blocks.push({
+            type: 'image',
+            mime_type: img.mimeType,
+            data: img.base64,
+          });
+        }
       }
       blocks.push({
         type: 'text',
@@ -456,7 +475,7 @@ export class WorkerBrain {
     };
 
     let useTools = Boolean(tools);
-    let useImage = Boolean(parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl));
+    let useImage = initialImages.length > 0;
     let useLowThinking = supportsGoogleLowThinking(model);
 
     let transcriptSteps: Array<Record<string, unknown>> = [
@@ -634,12 +653,11 @@ export class WorkerBrain {
     const firstParts: Array<Record<string, unknown>> = [
       { text: composeUserPromptWithContext(input.prompt, input.screenContextText) },
     ];
-    const initialImg = parseScreenshotDataUrl(latestSnapshot?.screenshotDataUrl);
-    if (initialImg) {
+    for (const img of collectInitialImages(input)) {
       firstParts.push({
         inlineData: {
-          mimeType: initialImg.mimeType,
-          data: initialImg.base64,
+          mimeType: img.mimeType,
+          data: img.base64,
         },
       });
     }
@@ -821,14 +839,13 @@ export class WorkerBrain {
         }
 
         const userBlocks: Array<Record<string, unknown>> = [];
-        const initialImg = parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl);
-        if (initialImg) {
+        for (const img of collectInitialImages(input)) {
           userBlocks.push({
             type: 'image',
             source: {
               type: 'base64',
-              media_type: initialImg.mimeType,
-              data: initialImg.base64,
+              media_type: img.mimeType,
+              data: img.base64,
             },
           });
         }
@@ -1043,6 +1060,7 @@ export class WorkerBrain {
           input.sessionMemory,
         );
 
+        const initialImages = collectInitialImages(input);
         const buildInitialMessages = (includeImage: boolean): Array<Record<string, unknown>> => {
           const msgs: Array<Record<string, unknown>> = [
             { role: 'system', content: effectiveSystemInstruction },
@@ -1051,16 +1069,15 @@ export class WorkerBrain {
             msgs.push({ role: turn.role, content: turn.text });
           }
           const promptWithCtx = composeUserPromptWithContext(input.prompt, input.screenContextText);
-          const img = includeImage ? parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl) : null;
-          if (img) {
+          if (includeImage && initialImages.length > 0) {
             msgs.push({
               role: 'user',
               content: [
                 { type: 'text', text: promptWithCtx },
-                {
+                ...initialImages.map((img) => ({
                   type: 'image_url',
                   image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
-                },
+                })),
               ],
             });
           } else {
@@ -1070,7 +1087,7 @@ export class WorkerBrain {
         };
 
         let useTools = Boolean(openAiTools);
-        let useImage = Boolean(parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl));
+        let useImage = initialImages.length > 0;
         let messages = buildInitialMessages(useImage);
         let stepsExecuted = 0;
         const loopGuard = new StepLoopGuard();
@@ -1270,11 +1287,11 @@ export class WorkerBrain {
     for (const turn of (input.history ?? []).slice(-8)) {
       messages.push({ role: turn.role, content: turn.text });
     }
-    const initialImg = parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl);
+    const initialImages = collectInitialImages(input);
     messages.push({
       role: 'user',
       content: composeUserPromptWithContext(input.prompt, input.screenContextText),
-      ...(initialImg ? { images: [initialImg.base64] } : {}),
+      ...(initialImages.length > 0 ? { images: initialImages.map((img) => img.base64) } : {}),
     });
 
     let useTools = Boolean(ollamaTools);

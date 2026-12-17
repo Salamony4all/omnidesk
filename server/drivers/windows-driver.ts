@@ -13,6 +13,10 @@ import {
   sanitizeUiNodesForPasswords,
   wrapUntrustedScreenData,
 } from '../core/safety.ts';
+import {
+  resolveDesktopCoordinates,
+  type DesktopCoordSpace,
+} from '../agent/computer-use.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -20,6 +24,7 @@ export interface NativeDesktopCaptureResult {
   activeWindow: string;
   windows: WindowInfo[];
   screenshotDataUrl?: string;
+  screenshotSize?: { width: number; height: number };
   resolution: { width: number; height: number };
   virtualBounds?: { x: number; y: number; width: number; height: number };
 }
@@ -66,6 +71,7 @@ export interface DesktopActionArgs {
   y?: number;
   to_x?: number;
   to_y?: number;
+  coord_space?: DesktopCoordSpace;
   delta?: number;
   delta_x?: number;
   delta_y?: number;
@@ -76,6 +82,31 @@ export interface DesktopActionArgs {
   keys?: string;
   window_title?: string;
   restore_cursor?: boolean;
+}
+
+/**
+ * Determines whether a Windows GetLastInputInfo() idle reading was triggered
+ * by OmniDesk's own synthetic mouse/keyboard injection (including cursor restore)
+ * rather than genuine human mouse/keyboard activity.
+ */
+export function isSyntheticAiInputIdle(params: {
+  idleMs: number;
+  pollStartMs: number;
+  pollEndMs: number;
+  lastAiInputStartMs: number;
+  lastAiInputEndMs: number;
+}): boolean {
+  if (params.lastAiInputEndMs <= 0) return false;
+  // Because idle-time.ps1 runs asynchronously between pollStartMs and pollEndMs,
+  // the actual OS last-input timestamp lies within [pollStartMs - idleMs, pollEndMs - idleMs].
+  const osInputMin = params.pollStartMs - params.idleMs;
+  const osInputMax = params.pollEndMs - params.idleMs;
+  const aiWindowStart = params.lastAiInputStartMs - 150;
+  const aiWindowEnd = params.lastAiInputEndMs + 450;
+
+  // If the OS input timestamp window overlaps OmniDesk's own synthetic injection window,
+  // it is our own synthetic click/key/restore rather than human interruption.
+  return osInputMax >= aiWindowStart && osInputMin <= aiWindowEnd;
 }
 
 export function formatPowershellError(err: unknown, scriptName: string): Error {
@@ -132,7 +163,8 @@ export class WindowsDesktopDriver {
   private nativeCaptureProvider: NativeDesktopCaptureProvider | null = null;
   private nativeClipboardProvider: NativeClipboardProvider | null = null;
   private nativeAppLaunchProvider: NativeAppLaunchProvider | null = null;
-  private lastAiInputAtMs = 0;
+  private lastAiInputStartMs = 0;
+  private lastAiInputEndMs = 0;
 
   constructor() {
     this.runtimeMode = detectRuntimeMode();
@@ -296,7 +328,8 @@ export class WindowsDesktopDriver {
   }
 
   /**
-   * Returns human idle time in milliseconds using Windows user32.dll GetLastInputInfo.
+   * Returns human idle time in milliseconds using Windows user32.dll GetLastInputInfo,
+   * automatically filtering out synthetic input injected by OmniDesk itself.
    */
   async getHumanIdleMs(): Promise<number> {
     if (this.runtimeMode === 'unix-host') {
@@ -304,6 +337,7 @@ export class WindowsDesktopDriver {
     }
 
     const scriptPath = resolvePowershellScriptPath('idle-time.ps1');
+    const pollStartMs = Date.now();
     try {
       const { stdout } = await execFileAsync(
         'powershell.exe',
@@ -314,12 +348,18 @@ export class WindowsDesktopDriver {
           timeout: 5_000,
         },
       );
+      const pollEndMs = Date.now();
       const parsed = JSON.parse(stdout.trim());
       const idleMs = typeof parsed.idleMs === 'number' ? parsed.idleMs : 1500;
-      // If GetLastInputInfo only ticked because OmniDesk itself injected an AI click/key/restore
-      // in the last 350ms, treat it as AI-initiated rather than human interruption.
-      const msSinceAiInput = Date.now() - this.lastAiInputAtMs;
-      if (this.lastAiInputAtMs > 0 && msSinceAiInput >= 0 && msSinceAiInput < 1200 && Math.abs(idleMs - msSinceAiInput) < 320) {
+      if (
+        isSyntheticAiInputIdle({
+          idleMs,
+          pollStartMs,
+          pollEndMs,
+          lastAiInputStartMs: this.lastAiInputStartMs,
+          lastAiInputEndMs: this.lastAiInputEndMs,
+        })
+      ) {
         return 1500;
       }
       return idleMs;
@@ -425,6 +465,7 @@ export class WindowsDesktopDriver {
         windows,
         uiTree,
         screenshotDataUrl: includeScreenshot ? native.screenshotDataUrl : undefined,
+        screenshotSize: includeScreenshot ? native.screenshotSize : undefined,
         resolution: native.resolution ?? { width: 1920, height: 1080 },
         virtualBounds: native.virtualBounds,
       };
@@ -474,6 +515,7 @@ export class WindowsDesktopDriver {
       windows: Array.isArray(parsed.windows) ? parsed.windows : [],
       uiTree: sanitizedTree,
       screenshotDataUrl: parsed.screenshotDataUrl ?? undefined,
+      screenshotSize: parsed.screenshotSize ?? undefined,
       resolution: parsed.resolution ?? { width: 1920, height: 1080 },
       virtualBounds: parsed.virtualBounds ?? undefined,
     };
@@ -530,6 +572,8 @@ export class WindowsDesktopDriver {
 
     let x = args.x;
     let y = args.y;
+    let toX = args.to_x;
+    let toY = args.to_y;
     const refId = args.element_id || args.element_ref;
 
     if (refId && this.lastSnapshot) {
@@ -538,6 +582,30 @@ export class WindowsDesktopDriver {
         x = Math.round(node.bounds.x + node.bounds.width / 2);
         y = Math.round(node.bounds.y + node.bounds.height / 2);
       }
+    } else if (typeof x === 'number' && typeof y === 'number' && args.coord_space) {
+      const resolved = resolveDesktopCoordinates({
+        x,
+        y,
+        coordSpace: args.coord_space,
+        resolution: this.lastSnapshot?.resolution,
+        virtualBounds: this.lastSnapshot?.virtualBounds,
+        screenshotSize: this.lastSnapshot?.screenshotSize,
+      });
+      x = resolved.x;
+      y = resolved.y;
+    }
+
+    if (typeof toX === 'number' && typeof toY === 'number' && args.coord_space) {
+      const resolvedTo = resolveDesktopCoordinates({
+        x: toX,
+        y: toY,
+        coordSpace: args.coord_space,
+        resolution: this.lastSnapshot?.resolution,
+        virtualBounds: this.lastSnapshot?.virtualBounds,
+        screenshotSize: this.lastSnapshot?.screenshotSize,
+      });
+      toX = resolvedTo.x;
+      toY = resolvedTo.y;
     }
 
     if (args.action === 'focus_window' && args.window_title) {
@@ -558,8 +626,11 @@ export class WindowsDesktopDriver {
       delta_x: normalizedDeltaX,
       x,
       y,
+      to_x: toX,
+      to_y: toY,
     });
 
+    const inputStartMs = Date.now();
     let stdout: string;
     try {
       const res = await execFileAsync(
@@ -583,7 +654,8 @@ export class WindowsDesktopDriver {
     if (args.action === 'focus_window' && typeof parsed.windowTitle === 'string' && parsed.windowTitle.trim()) {
       this.explicitlyFocusedWindow = parsed.windowTitle.trim();
     }
-    this.lastAiInputAtMs = Date.now();
+    this.lastAiInputStartMs = inputStartMs;
+    this.lastAiInputEndMs = Date.now();
     return {
       ok: Boolean(parsed.ok),
       action: args.action,

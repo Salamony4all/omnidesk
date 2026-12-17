@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  AiCursorEvent,
   ArbiterState,
   AuditLogEntry,
   BackgroundServerInfo,
+  ChatImageAttachment,
   ChatSessionSummary,
   ChatStreamItem,
   CompiledUiSnapshot,
@@ -262,6 +264,11 @@ export default function App() {
       setBootstrap((prev) => (prev ? { ...prev, recentActions } : prev));
     });
 
+    sse.addEventListener('ai_cursor', (ev) => {
+      const lastAiCursor = JSON.parse((ev as MessageEvent).data) as AiCursorEvent;
+      setBootstrap((prev) => (prev ? { ...prev, lastAiCursor } : prev));
+    });
+
     sse.addEventListener('sessions', (ev) => {
       const payload = JSON.parse((ev as MessageEvent).data) as {
         activeSessionId: string;
@@ -301,16 +308,20 @@ export default function App() {
     };
   }, []);
 
-  const handleSendMessage = async (prompt: string) => {
+  const handleSendMessage = async (prompt: string, attachments?: ChatImageAttachment[]) => {
     chatAbortRef.current?.abort();
     const controller = new AbortController();
     chatAbortRef.current = controller;
     setSending(true);
     try {
+      const payload: { prompt: string; attachments?: ChatImageAttachment[] } = { prompt };
+      if (attachments && attachments.length > 0) {
+        payload.attachments = attachments;
+      }
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify(payload),
         signal: controller.signal,
       });
       if (!res.ok) {
@@ -603,8 +614,10 @@ export default function App() {
       {capsuleMode ? (
         <MinimizedCapsule
           arbiter={bootstrap.arbiter}
-          messages={bootstrap.messages.slice(-8)}
+          messages={bootstrap.messages.slice(-12)}
           recentActions={bootstrap.recentActions ?? []}
+          lastAiCursor={bootstrap.lastAiCursor ?? null}
+          coSupportCursor={bootstrap.settings.coSupportCursor !== false}
           sending={sending}
           theme={theme}
           composerValue={composerValue}

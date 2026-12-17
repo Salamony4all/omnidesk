@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ImagePlus,
+  List,
   Loader2,
   Mic,
   MicOff,
@@ -15,10 +17,12 @@ import {
   Radio,
   ShieldAlert,
   Square,
+  X,
   XCircle,
 } from 'lucide-react';
 import type {
   ArbiterState,
+  ChatImageAttachment,
   ChatSessionSummary,
   ChatStreamItem,
   HostOperatingMode,
@@ -29,6 +33,15 @@ import {
   formatDurationCompact,
   groupTimelineMessages,
 } from '../../shared/action-stream.ts';
+import {
+  applyComposerNewline,
+  MAX_CHAT_ATTACHMENTS,
+  toggleBulletListAtSelection,
+} from '../../shared/composer-utils.ts';
+import {
+  extractClipboardImageFiles,
+  readImageFilesToAttachments,
+} from '../utils/image-attachments.ts';
 import { FloatingStatusPill } from './FloatingStatusPill.tsx';
 import { PauseForUserCard } from './PauseForUserCard.tsx';
 
@@ -40,7 +53,7 @@ interface ConsoleViewProps {
   activeModel?: string;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
-  onSendMessage: (text: string) => Promise<void>;
+  onSendMessage: (text: string, attachments?: ChatImageAttachment[]) => Promise<void>;
   onResolveConfirmation: (id: string, approved: boolean) => Promise<void>;
   onRespondPauseUser: (id: string, payload: { choice?: string; reply?: string }) => Promise<void>;
   onTogglePauseHost: () => void;
@@ -138,6 +151,19 @@ function FormattedMessageText({ text }: { text: string }) {
                   </div>
                 );
               }
+              const numMatch = trimmed.match(/^(\d+)\.\s+(.+)$/);
+              if (numMatch) {
+                return (
+                  <div key={`ol-${lIdx}`} className="flex items-start gap-2 pl-1">
+                    <span className="text-zinc-400 font-mono text-xs pt-0.5 select-none">
+                      {numMatch[1]}.
+                    </span>
+                    <span className="flex-1">
+                      {renderInlineFormatting(numMatch[2], `ol-${bIdx}-${lIdx}`)}
+                    </span>
+                  </div>
+                );
+              }
               return (
                 <p key={`p-${lIdx}`} className="whitespace-pre-wrap">
                   {renderInlineFormatting(rawLine, `p-${bIdx}-${lIdx}`)}
@@ -145,6 +171,43 @@ function FormattedMessageText({ text }: { text: string }) {
               );
             })}
           </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function UserMessageText({ text }: { text: string }) {
+  const lines = text.split('\n');
+  return (
+    <div className="space-y-1 text-sm leading-relaxed text-zinc-900 dark:text-white break-words">
+      {lines.map((rawLine, idx) => {
+        const trimmed = rawLine.trim();
+        if (!trimmed) return <div key={`u-sp-${idx}`} className="h-1.5" />;
+        const bulletMatch = rawLine.match(/^(\s*)[-*•]\s+(.+)$/);
+        if (bulletMatch) {
+          return (
+            <div key={`u-li-${idx}`} className="flex items-start gap-2">
+              <span className="text-zinc-400 dark:text-zinc-400 select-none">•</span>
+              <span className="flex-1 whitespace-pre-wrap">{bulletMatch[2]}</span>
+            </div>
+          );
+        }
+        const numMatch = rawLine.match(/^(\s*)(\d+)\.\s+(.+)$/);
+        if (numMatch) {
+          return (
+            <div key={`u-ol-${idx}`} className="flex items-start gap-2">
+              <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400 pt-0.5 select-none">
+                {numMatch[2]}.
+              </span>
+              <span className="flex-1 whitespace-pre-wrap">{numMatch[3]}</span>
+            </div>
+          );
+        }
+        return (
+          <p key={`u-p-${idx}`} className="whitespace-pre-wrap">
+            {rawLine}
+          </p>
         );
       })}
     </div>
@@ -189,8 +252,13 @@ export function ConsoleView({
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [liveExpanded, setLiveExpanded] = useState(false);
   const [thinkingSec, setThinkingSec] = useState(0);
+  const [attachments, setAttachments] = useState<ChatImageAttachment[]>([]);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
+  const [dragOverComposer, setDragOverComposer] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<ChatImageAttachment | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const timelineBlocks = useMemo(() => groupTimelineMessages(messages), [messages]);
   const runningActions = useMemo(
@@ -199,6 +267,29 @@ export function ConsoleView({
   );
   const activeAction = runningActions[runningActions.length - 1] ?? null;
   const isActivelyWorking = sending || arbiter.activeController !== 'idle';
+
+  // Auto-resize multi-line composer textarea cleanly up to 176px
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 176)}px`;
+  }, [composerValue]);
+
+  useEffect(() => {
+    if (!attachmentNotice) return;
+    const t = window.setTimeout(() => setAttachmentNotice(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [attachmentNotice]);
+
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setLightboxImage(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxImage]);
 
   useEffect(() => {
     if (!isActivelyWorking) {
@@ -223,12 +314,90 @@ export function ConsoleView({
     arbiter.pauseForUser?.id,
   ]);
 
+  const appendImageFiles = async (files: File[]) => {
+    if (files.length === 0) return;
+    const { added, warning } = await readImageFilesToAttachments(files, attachments.length);
+    if (added.length > 0) {
+      setAttachments((prev) => [...prev, ...added].slice(0, MAX_CHAT_ATTACHMENTS));
+    }
+    if (warning) {
+      setAttachmentNotice(warning);
+    }
+  };
+
+  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const selected = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    await appendImageFiles(selected);
+  };
+
+  const handleComposerPaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const imageFiles = extractClipboardImageFiles(e.clipboardData);
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      await appendImageFiles(imageFiles);
+    }
+  };
+
+  const handleComposerDrop = async (e: React.DragEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setDragOverComposer(false);
+    const files = Array.from(e.dataTransfer.files ?? []).filter((f) =>
+      f.type.startsWith('image/'),
+    );
+    if (files.length > 0) {
+      await appendImageFiles(files);
+    }
+  };
+
+  const handleInsertBulletList = () => {
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? composerValue.length;
+    const end = el?.selectionEnd ?? composerValue.length;
+    const next = toggleBulletListAtSelection(composerValue, start, end);
+    onComposerChange(next.value);
+    requestAnimationFrame(() => {
+      if (!textareaRef.current) return;
+      textareaRef.current.focus();
+      textareaRef.current.setSelectionRange(next.selectionStart, next.selectionEnd);
+    });
+  };
+
+  const submitCurrentPrompt = async () => {
+    const trimmed = composerValue.trim();
+    if ((!trimmed && attachments.length === 0) || sending) return;
+    const outgoingAttachments = attachments.length > 0 ? [...attachments] : undefined;
+    onComposerChange('');
+    setAttachments([]);
+    setAttachmentNotice(null);
+    await onSendMessage(trimmed, outgoingAttachments);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = composerValue.trim();
-    if (!trimmed || sending) return;
-    onComposerChange('');
-    await onSendMessage(trimmed);
+    await submitCurrentPrompt();
+  };
+
+  const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key !== 'Enter') return;
+    if (e.nativeEvent.isComposing) return;
+    if (e.shiftKey) {
+      e.preventDefault();
+      const el = e.currentTarget;
+      const next = applyComposerNewline(
+        composerValue,
+        el.selectionStart ?? composerValue.length,
+        el.selectionEnd ?? composerValue.length,
+      );
+      onComposerChange(next.value);
+      requestAnimationFrame(() => {
+        if (!textareaRef.current) return;
+        textareaRef.current.setSelectionRange(next.selectionStart, next.selectionEnd);
+      });
+      return;
+    }
+    e.preventDefault();
+    void submitCurrentPrompt();
   };
 
   const toggleGroup = (id: string) => {
@@ -561,9 +730,32 @@ export function ConsoleView({
                     </div>
 
                     {isUser ? (
-                      <p className="text-sm leading-relaxed whitespace-pre-wrap break-words text-zinc-900 dark:text-white bg-zinc-100 dark:bg-white/[0.06] rounded-2xl px-4 py-2 inline-block max-w-full">
-                        {item.text}
-                      </p>
+                      <div className="space-y-2 max-w-full">
+                        {item.attachments && item.attachments.length > 0 && (
+                          <div className="flex flex-wrap gap-2">
+                            {item.attachments.map((att) => (
+                              <button
+                                key={att.id}
+                                type="button"
+                                onClick={() => setLightboxImage(att)}
+                                className="group relative rounded-xl overflow-hidden border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-white/[0.04] hover:border-zinc-400 dark:hover:border-white/[0.28] transition-colors"
+                                title={`Inspect ${att.name}`}
+                              >
+                                <img
+                                  src={att.dataUrl}
+                                  alt={att.name}
+                                  className="h-24 w-auto max-w-[200px] object-cover block"
+                                />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {item.text && (
+                          <div className="bg-zinc-100 dark:bg-white/[0.06] rounded-2xl px-4 py-2.5 inline-block max-w-full">
+                            <UserMessageText text={item.text} />
+                          </div>
+                        )}
+                      </div>
                     ) : (
                       <FormattedMessageText text={item.text} />
                     )}
@@ -700,103 +892,236 @@ export function ConsoleView({
         </div>
       )}
 
-      {/* Absolute-Simplicity Single Rounded Composer */}
+      {/* Multi-line + Screenshot Rounded Composer */}
       <div className="px-5 sm:px-8 pt-2 pb-5 bg-white dark:bg-[#09090B]">
         <div className="relative max-w-2xl mx-auto">
           {liveStatus && liveActive && (
             <p className="text-[11px] text-sky-600 dark:text-sky-400 px-2 pb-1.5">{liveStatus}</p>
           )}
+          {attachmentNotice && (
+            <p className="text-[11px] text-amber-600 dark:text-amber-400 px-2 pb-1.5">
+              {attachmentNotice}
+            </p>
+          )}
+
+          <input
+            ref={fileInputRef}
+            data-testid="console-screenshot-input"
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            className="hidden"
+            onChange={handleFileInputChange}
+          />
 
           <form
             onSubmit={handleSubmit}
-            className="flex items-center gap-1.5 rounded-2xl bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200/90 dark:border-white/[0.09] focus-within:border-zinc-400 dark:focus-within:border-white/[0.22] px-2.5 py-2 shadow-xs transition-colors"
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOverComposer(true);
+            }}
+            onDragLeave={() => setDragOverComposer(false)}
+            onDrop={handleComposerDrop}
+            className={`rounded-2xl bg-zinc-50 dark:bg-white/[0.04] border px-3 pt-2.5 pb-2 shadow-xs transition-colors ${
+              dragOverComposer
+                ? 'border-indigo-500/80 bg-indigo-50/40 dark:bg-indigo-500/10'
+                : 'border-zinc-200/90 dark:border-white/[0.09] focus-within:border-zinc-400 dark:focus-within:border-white/[0.22]'
+            }`}
           >
-            <button
-              type="button"
-              onClick={onToggleInspector}
-              aria-label="Toggle Inspector"
-              aria-expanded={inspectorOpen}
-              title="Toggle Desktop & Server Inspector (Ctrl+I)"
-              className={`w-8 h-8 rounded-full inline-flex items-center justify-center transition-colors shrink-0 ${
-                inspectorOpen
-                  ? 'bg-zinc-900 text-white dark:bg-white/[0.14] dark:text-white'
-                  : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
-              }`}
-            >
-              <PanelRight className="w-4 h-4" />
-            </button>
+            {attachments.length > 0 && (
+              <div
+                data-testid="composer-attachments-strip"
+                className="flex flex-wrap items-center gap-2 pb-2 mb-1.5 border-b border-zinc-200/70 dark:border-white/[0.07]"
+              >
+                {attachments.map((att) => (
+                  <div
+                    key={att.id}
+                    className="group relative flex items-center gap-2 pr-2 rounded-xl border border-zinc-200/90 dark:border-white/[0.12] bg-white dark:bg-[#111114] overflow-hidden"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setLightboxImage(att)}
+                      className="block shrink-0"
+                      title={`Preview ${att.name}`}
+                    >
+                      <img
+                        src={att.dataUrl}
+                        alt={att.name}
+                        className="w-11 h-11 object-cover block"
+                      />
+                    </button>
+                    <span className="text-[11px] text-zinc-600 dark:text-zinc-300 max-w-[120px] truncate">
+                      {att.name}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                      }
+                      aria-label={`Remove ${att.name}`}
+                      className="p-0.5 rounded-full text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:text-white dark:hover:bg-white/10 transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <label htmlFor="console-prompt-input" className="sr-only">
               Ask OmniDesk anything
             </label>
-            <input
-              ref={inputRef}
+            <textarea
+              ref={textareaRef}
               id="console-prompt-input"
-              type="text"
+              rows={1}
               value={composerValue}
               onChange={(e) => onComposerChange(e.target.value)}
-              placeholder="Ask OmniDesk anything..."
-              className="flex-1 min-w-0 bg-transparent px-1.5 py-1 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
+              onKeyDown={handleComposerKeyDown}
+              onPaste={handleComposerPaste}
+              placeholder="Ask OmniDesk anything... (Shift+Enter for new line, paste or drop screenshots)"
+              className="w-full resize-none bg-transparent px-1 py-0.5 text-sm leading-relaxed text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none max-h-44 overflow-y-auto"
             />
 
-            <button
-              type="button"
-              onClick={onTogglePtt}
-              aria-label={pttActive ? 'Stop push-to-talk dictation' : 'Push-to-talk voice dictation'}
-              aria-pressed={pttActive}
-              title="Push-to-Talk dictation"
-              className={`w-8 h-8 rounded-full inline-flex items-center justify-center transition-colors shrink-0 ${
-                pttActive
-                  ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
-                  : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
-              }`}
-            >
-              {pttActive ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            </button>
+            <div className="flex items-center justify-between gap-2 pt-1.5 mt-1 border-t border-zinc-200/50 dark:border-white/[0.06]">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={onToggleInspector}
+                  aria-label="Toggle Inspector"
+                  aria-expanded={inspectorOpen}
+                  title="Toggle Desktop & Server Inspector (Ctrl+I)"
+                  className={`w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors shrink-0 ${
+                    inspectorOpen
+                      ? 'bg-zinc-900 text-white dark:bg-white/[0.14] dark:text-white'
+                      : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <PanelRight className="w-3.5 h-3.5" />
+                </button>
 
-            <button
-              type="button"
-              onClick={onToggleLiveVoice}
-              aria-label={liveActive ? 'Stop Live Voice session' : 'Start Live Voice session'}
-              aria-pressed={liveActive}
-              title={
-                liveActive
-                  ? `Live Voice ON (${idleRemainingSec}s)`
-                  : 'Opt-in Live Voice session'
-              }
-              className={`h-8 px-2 rounded-full inline-flex items-center gap-1 text-xs font-medium transition-colors shrink-0 ${
-                liveActive
-                  ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
-                  : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
-              }`}
-            >
-              <Radio className="w-4 h-4" />
-              {liveActive && <span className="font-mono text-[11px]">{idleRemainingSec}s</span>}
-            </button>
+                <button
+                  type="button"
+                  data-testid="console-attach-screenshot-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={attachments.length >= MAX_CHAT_ATTACHMENTS}
+                  aria-label="Upload screenshot"
+                  title="Upload screenshot (or paste with Ctrl+V / drag & drop)"
+                  className="h-7 px-2 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-35 transition-colors shrink-0"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Screenshot</span>
+                </button>
 
-            {sending ? (
-              <button
-                type="button"
-                onClick={onAbortAll}
-                aria-label="Stop response"
-                title="Stop current response"
-                className="w-8 h-8 rounded-full bg-red-600 text-white hover:bg-red-500 inline-flex items-center justify-center transition-colors shrink-0"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-              </button>
-            ) : (
-              <button
-                type="submit"
-                disabled={!composerValue.trim()}
-                aria-label="Send"
-                className="w-8 h-8 rounded-full bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-25 disabled:cursor-not-allowed inline-flex items-center justify-center transition-colors shrink-0"
-              >
-                <ArrowUp className="w-4 h-4" />
-              </button>
-            )}
+                <button
+                  type="button"
+                  data-testid="console-bullet-list-btn"
+                  onClick={handleInsertBulletList}
+                  aria-label="Toggle bullet list"
+                  title="Insert or toggle bullet list (- item)"
+                  className="w-7 h-7 rounded-full inline-flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+                >
+                  <List className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <span className="hidden md:inline text-[10.5px] text-zinc-400 dark:text-zinc-500 pr-1.5 select-none">
+                  Shift+Enter · new line
+                </span>
+
+                <button
+                  type="button"
+                  onClick={onTogglePtt}
+                  aria-label={pttActive ? 'Stop push-to-talk dictation' : 'Push-to-talk voice dictation'}
+                  aria-pressed={pttActive}
+                  title="Push-to-Talk dictation"
+                  className={`w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors shrink-0 ${
+                    pttActive
+                      ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                      : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  {pttActive ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleLiveVoice}
+                  aria-label={liveActive ? 'Stop Live Voice session' : 'Start Live Voice session'}
+                  aria-pressed={liveActive}
+                  title={
+                    liveActive
+                      ? `Live Voice ON (${idleRemainingSec}s)`
+                      : 'Opt-in Live Voice session'
+                  }
+                  className={`h-7 px-2 rounded-full inline-flex items-center gap-1 text-xs font-medium transition-colors shrink-0 ${
+                    liveActive
+                      ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                      : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <Radio className="w-3.5 h-3.5" />
+                  {liveActive && <span className="font-mono text-[11px]">{idleRemainingSec}s</span>}
+                </button>
+
+                {sending ? (
+                  <button
+                    type="button"
+                    onClick={onAbortAll}
+                    aria-label="Stop response"
+                    title="Stop current response"
+                    className="w-7 h-7 rounded-full bg-red-600 text-white hover:bg-red-500 inline-flex items-center justify-center transition-colors shrink-0"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!composerValue.trim() && attachments.length === 0}
+                    aria-label="Send"
+                    className="w-7 h-7 rounded-full bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-25 disabled:cursor-not-allowed inline-flex items-center justify-center transition-colors shrink-0"
+                  >
+                    <ArrowUp className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
           </form>
         </div>
       </div>
+
+      {/* Screenshot Lightbox Modal */}
+      {lightboxImage && (
+        <div
+          role="dialog"
+          aria-label={`Screenshot preview ${lightboxImage.name}`}
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-6"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-4xl max-h-[85vh] rounded-2xl overflow-hidden bg-zinc-950 border border-white/15 shadow-2xl flex flex-col"
+          >
+            <div className="flex items-center justify-between gap-4 px-4 py-2.5 border-b border-white/10 text-xs text-zinc-200">
+              <span className="truncate font-mono">{lightboxImage.name}</span>
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                aria-label="Close preview"
+                className="p-1 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={lightboxImage.dataUrl}
+              alt={lightboxImage.name}
+              className="max-h-[75vh] w-auto object-contain block"
+            />
+          </div>
+        </div>
+      )}
     </section>
   );
 }

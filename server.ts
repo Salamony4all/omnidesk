@@ -13,6 +13,7 @@ import { attachLiveVoiceSession } from './server/voice/live-voice-bridge.ts';
 import { createProvidersRouter } from './server/api/providers.ts';
 import { isSameOriginRequest } from './server/core/safety.ts';
 import { buildFloatingPillHtml } from './server/core/capsule-html.ts';
+import { sanitizeChatAttachments } from './shared/composer-utils.ts';
 
 function verifyBearerToken(req: Request): boolean {
   const expected = process.env.OMNIDESK_MCP_TOKEN;
@@ -60,7 +61,7 @@ export async function startOmniDeskServer(options?: {
 
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '4mb' }));
+  app.use(express.json({ limit: '16mb' }));
 
   const runtime = new OmniDeskRuntime(port);
 
@@ -139,15 +140,16 @@ export async function startOmniDeskServer(options?: {
     });
   });
 
-  // Text-First Console Chat & Slash Commands
+  // Text-First Console Chat & Multimodal Screenshot Attachments
   app.post('/api/chat', async (req: Request, res: Response) => {
     try {
       const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt : '';
-      if (!prompt.trim()) {
-        res.status(400).json({ error: 'Prompt is required.' });
+      const attachments = sanitizeChatAttachments(req.body?.attachments);
+      if (!prompt.trim() && attachments.length === 0) {
+        res.status(400).json({ error: 'Prompt or screenshot attachment is required.' });
         return;
       }
-      const message = await runtime.handleConsoleChat(prompt);
+      const message = await runtime.handleConsoleChat(prompt, attachments);
       res.json({ ok: true, message });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
