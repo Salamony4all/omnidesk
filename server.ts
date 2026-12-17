@@ -77,6 +77,9 @@ export async function startOmniDeskServer(options?: {
     res.json(runtime.getBootstrapState());
   });
 
+  // Track open SSE streams so shutdown closes them immediately (prevents httpServer.close deadlock)
+  const openSseClients = new Set<{ res: Response; keepAlive: ReturnType<typeof setInterval>; sendEvent: (payload: { type: string; data: unknown }) => void }>();
+
   // Real-time SSE stream for Console UI
   app.get('/api/events', (req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/event-stream');
@@ -85,12 +88,19 @@ export async function startOmniDeskServer(options?: {
     res.flushHeaders?.();
 
     const sendEvent = (payload: { type: string; data: unknown }) => {
-      res.write(`event: ${payload.type}\ndata: ${JSON.stringify(payload.data)}\n\n`);
+      if (!res.writableEnded) {
+        res.write(`event: ${payload.type}\ndata: ${JSON.stringify(payload.data)}\n\n`);
+      }
     };
 
     const keepAlive = setInterval(() => {
-      res.write(': ping\n\n');
+      if (!res.writableEnded) {
+        res.write(': ping\n\n');
+      }
     }, 20_000);
+
+    const clientEntry = { res, keepAlive, sendEvent };
+    openSseClients.add(clientEntry);
 
     runtime.on('sse', sendEvent);
     sendEvent({ type: 'connected', data: { timestamp: new Date().toISOString() } });
@@ -98,6 +108,7 @@ export async function startOmniDeskServer(options?: {
     req.on('close', () => {
       clearInterval(keepAlive);
       runtime.off('sse', sendEvent);
+      openSseClients.delete(clientEntry);
     });
   });
 
@@ -128,6 +139,36 @@ export async function startOmniDeskServer(options?: {
       res.status(409).json({
         ok: false,
         error: reason,
+      });
+    }
+  });
+
+  // Direct backend tool trigger for Inspector Drawer controls (keeps chat 100% free of slash commands)
+  const INSPECTOR_ALLOWED_TOOLS = new Set([
+    'get_desktop_state',
+    'compile_ui',
+    'start_background_server',
+  ]);
+  app.post('/api/tools/run', async (req: Request, res: Response) => {
+    try {
+      const toolName = typeof req.body?.toolName === 'string' ? req.body.toolName : '';
+      const args =
+        req.body?.args && typeof req.body.args === 'object'
+          ? (req.body.args as Record<string, unknown>)
+          : {};
+      if (!INSPECTOR_ALLOWED_TOOLS.has(toolName)) {
+        res.status(400).json({ ok: false, error: `Unsupported inspector tool: ${toolName}` });
+        return;
+      }
+      const result = await runtime.executeTool(toolName, args, {
+        source: 'text_chat',
+        mode: runtime.arbiter.getState().hostMode,
+      });
+      res.json({ ok: true, result });
+    } catch (err) {
+      res.status(409).json({
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
       });
     }
   });
@@ -353,9 +394,40 @@ export async function startOmniDeskServer(options?: {
   );
 
   const close = async () => {
-    wss.clients.forEach((client) => client.close(1001, 'Server shutting down'));
-    await new Promise<void>((resolve) => wss.close(() => resolve()));
-    await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    // 1) Immediately terminate all active SSE streams and keep-alive timers
+    for (const client of openSseClients) {
+      clearInterval(client.keepAlive);
+      runtime.off('sse', client.sendEvent);
+      try {
+        client.res.end();
+      } catch {
+        // Ignore already-closed stream errors
+      }
+    }
+    openSseClients.clear();
+
+    // 2) Close WebSocket clients
+    wss.clients.forEach((client) => {
+      try {
+        client.close(1001, 'Server shutting down');
+        client.terminate();
+      } catch {
+        // Ignore
+      }
+    });
+
+    // 3) Close WebSocket server & HTTP server with force-disconnect and hard timeout
+    await Promise.race([
+      (async () => {
+        await new Promise<void>((resolve) => wss.close(() => resolve()));
+        await new Promise<void>((resolve) => {
+          httpServer.close(() => resolve());
+          httpServer.closeIdleConnections?.();
+          httpServer.closeAllConnections?.();
+        });
+      })(),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ]);
   };
 
   return { httpServer, runtime, port, close };

@@ -28,7 +28,11 @@ import {
 import { UiCompiler } from '../drivers/ui-compiler.ts';
 import { BackgroundProcessManager, type StartServerArgs } from '../drivers/process-manager.ts';
 import { BrowserCdpDriver, type BrowserCdpArgs, type BrowserCdpResult } from '../drivers/cdp-driver.ts';
-import { WorkerBrain } from '../agent/worker-brain.ts';
+import { WorkerBrain, type ConversationTurn } from '../agent/worker-brain.ts';
+import {
+  buildBackendSystemInstruction,
+  isDedicatedComputerUseModel,
+} from '../agent/computer-use.ts';
 import {
   formatReleaseNotes,
   isVersionNewer,
@@ -44,7 +48,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.2.0';
+export const OMNIDESK_VERSION = '1.2.1';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -63,6 +67,7 @@ export interface ToolExecutionContext {
   source: Exclude<ControllerSource, 'idle'>;
   hostName?: string;
   mode?: HostOperatingMode;
+  parentTaskId?: string;
 }
 
 export class OmniDeskRuntime extends EventEmitter {
@@ -142,7 +147,7 @@ export class OmniDeskRuntime extends EventEmitter {
       id: `msg_${crypto.randomUUID().slice(0, 8)}`,
       timestamp: new Date().toISOString(),
       role: 'system',
-      text: `OmniDesk MCP v${OMNIDESK_VERSION} ready on ${modeLabel}. Text chat is active by default (zero background mic or screen streaming).`,
+      text: `OmniDesk v${OMNIDESK_VERSION} ready on ${modeLabel}.`,
     });
   }
 
@@ -433,6 +438,7 @@ export class OmniDeskRuntime extends EventEmitter {
       hostName: ctx.hostName,
       taskGoal: `${toolName}(${JSON.stringify(args).slice(0, 90)})`,
       requiresForeground,
+      parentTaskId: ctx.parentTaskId,
     });
 
     const startMs = Date.now();
@@ -1004,7 +1010,59 @@ export class OmniDeskRuntime extends EventEmitter {
   }
 
   /**
-   * Handles Priority 2 Local Text Console messages and slash commands.
+   * Captures a silent live screen observation (active window, open windows,
+   * UIAutomation elements, and screenshot unless NO_VISION is enabled) for
+   * automatic chat context on Windows hosts.
+   */
+  private async captureChatScreenContext(noVision: boolean): Promise<{
+    snapshot: ReturnType<WindowsDesktopDriver['getLastSnapshot']>;
+    contextText: string;
+  }> {
+    const env = this.windowsDriver.getRuntimeMode();
+    if (env === 'unix-host') {
+      return { snapshot: null, contextText: '' };
+    }
+
+    try {
+      const snap = await this.windowsDriver.getDesktopState({
+        include_ui_tree: true,
+        include_screenshot: !noVision,
+        no_vision: noVision,
+      });
+      this.broadcast('snapshot', snap);
+
+      const windowTitles = snap.windows
+        .slice(0, 12)
+        .map((w) => `${w.focused ? '[ACTIVE] ' : ''}${w.title} (${w.processName})`)
+        .join('; ');
+      const elementsPreview = snap.uiTree
+        .slice(0, 25)
+        .map(
+          (el) =>
+            `${el.controlType}: "${el.name}"${el.value && !el.isPassword ? ` = "${el.value}"` : ''} @(${el.bounds.x},${el.bounds.y})`,
+        )
+        .join('\n');
+
+      const contextText = [
+        `Live Windows desktop observation (${snap.resolution.width}x${snap.resolution.height}):`,
+        `Active window: ${wrapUntrustedScreenData(snap.activeWindow)}`,
+        windowTitles ? `Open windows: ${wrapUntrustedScreenData(windowTitles)}` : '',
+        elementsPreview
+          ? `Visible UI elements:\n${wrapUntrustedScreenData(elementsPreview)}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      return { snapshot: snap, contextText };
+    } catch {
+      return { snapshot: this.windowsDriver.getLastSnapshot(), contextText: '' };
+    }
+  }
+
+  /**
+   * Handles Priority 2 Local Text Console natural-language chat with full
+   * autonomous desktop/browser tool calling and automatic live screen vision.
    */
   async handleConsoleChat(rawPrompt: string): Promise<ChatStreamItem> {
     const prompt = rawPrompt.trim();
@@ -1012,42 +1070,35 @@ export class OmniDeskRuntime extends EventEmitter {
       throw new Error('Prompt cannot be empty.');
     }
 
-    this.pushMessage({ role: 'user', text: prompt });
+    // Collect prior conversation turns before appending the current message
+    const history: ConversationTurn[] = this.messages
+      .filter(
+        (m): m is ChatStreamItem & { role: 'user' | 'assistant' } =>
+          (m.role === 'user' || m.role === 'assistant') && !m.toolCall && Boolean(m.text.trim()),
+      )
+      .slice(-10)
+      .map((m) => ({ role: m.role, text: m.text }));
 
-    if (prompt.startsWith('/')) {
-      return this.handleSlashCommand(prompt);
-    }
+    this.pushMessage({ role: 'user', text: prompt });
 
     const arbiterState = this.arbiter.getState();
     if (arbiterState.hardStopped) {
       return this.pushMessage({
         role: 'system',
-        text: 'Automation is hard-stopped. Click Resume on the Floating Status Pill to re-enable.',
+        text: 'Automation is hard-stopped. Click Resume to re-enable.',
       });
     }
     if (arbiterState.pauseForUser) {
       return this.pushMessage({
         role: 'system',
-        text: 'Waiting for your response on the active pause_for_user card before running new commands.',
+        text: 'Waiting for your response on the active prompt card before starting a new task.',
       });
     }
     if (arbiterState.activeController === 'mcp_host') {
       return this.pushMessage({
         role: 'system',
-        text: `Local chat paused while Priority 1 MCP host (${arbiterState.activeHostName}) holds control. Click "Force Pause Host" or wait for the host task to finish.`,
+        text: `Local chat paused while ${arbiterState.activeHostName} holds control. Pause the host or wait for its task to finish.`,
       });
-    }
-
-    if (
-      this.arbiter.getState().safetyPolicy === 'confirm_risky' &&
-      /\b(delete|rm\s+-rf|wipe|format|shutdown|send\s+email|pay)\b/i.test(prompt)
-    ) {
-      await this.executeTool(
-        'desktop_action',
-        { action: 'type', text: prompt },
-        { source: 'text_chat' },
-      );
-      return this.messages[this.messages.length - 1];
     }
 
     const lock = this.arbiter.acquire({
@@ -1058,19 +1109,94 @@ export class OmniDeskRuntime extends EventEmitter {
 
     try {
       const settings = this.getSettings();
-      const snapshot = settings.noVision ? null : this.windowsDriver.getLastSnapshot();
+      const noVision = isVisionDisabled(settings.noVision);
+      const provPub = this.providerStore.getPublicState();
+      const activeModel = provPub.activeModel || settings.geminiModel || 'gemini-4-hydrogen';
+      const isCuModel =
+        provPub.activeProvider === 'google' && isDedicatedComputerUseModel(activeModel);
+
+      // Automatically observe live screen on Windows when autoObserveScreen is enabled
+      // (or always when running a dedicated Computer Use model)
+      let snapshot = noVision ? null : this.windowsDriver.getLastSnapshot();
+      let screenContextText = '';
+      if (settings.autoObserveScreen || isCuModel) {
+        const observed = await this.captureChatScreenContext(noVision);
+        snapshot = noVision ? null : observed.snapshot;
+        screenContextText = observed.contextText;
+      }
+
+      const systemInstruction = buildBackendSystemInstruction({
+        environment: this.windowsDriver.getRuntimeMode(),
+        noVision,
+        autoObserveScreen: settings.autoObserveScreen,
+        hasLiveScreenContext: Boolean(screenContextText || snapshot?.screenshotDataUrl),
+        isComputerUseModel: isCuModel,
+      });
+
       const reply = await this.workerBrain.generateText({
         settings,
         providerStore: this.providerStore,
         snapshot,
-        systemInstruction:
-          'You are OmniDesk MCP v1.2.0 local desktop operator console. Give concise Windows automation, UI compilation, MCP, and browser CDP guidance. Mention slash commands (/compile, /find, /click, /pause, /expect, /inspect, /server, /cdp, /mode, /abort) when helpful.',
+        history,
+        screenContextText,
+        systemInstruction,
         prompt,
+        signal: lock.signal,
+        maxSteps: settings.maxSteps,
+        onExecuteTool: async (toolName, toolArgs) => {
+          if (toolName === 'observe_screen') {
+            const wantShot = toolArgs.include_screenshot !== false && !noVision;
+            const windowTitle =
+              typeof toolArgs.window_title === 'string' ? toolArgs.window_title : undefined;
+            const rawResult = (await this.executeTool(
+              'get_desktop_state',
+              {
+                window_title: windowTitle,
+                include_ui_tree: true,
+                include_screenshot: wantShot,
+              },
+              {
+                source: 'text_chat',
+                mode: this.arbiter.getState().hostMode,
+                parentTaskId: lock.taskId,
+              },
+            )) as Record<string, unknown>;
+            const freshSnap = this.windowsDriver.getLastSnapshot();
+            return {
+              ok: true,
+              summary: `Observed desktop (${Array.isArray(rawResult.windows) ? rawResult.windows.length : 0} windows, ${Array.isArray(rawResult.uiTree) ? rawResult.uiTree.length : 0} UI elements).`,
+              data: {
+                activeWindow: rawResult.activeWindow,
+                resolution: rawResult.resolution,
+                windows: Array.isArray(rawResult.windows) ? rawResult.windows.slice(0, 15) : [],
+                uiTree: Array.isArray(rawResult.uiTree) ? rawResult.uiTree.slice(0, 35) : [],
+              },
+              snapshot: noVision ? null : freshSnap,
+            };
+          }
+
+          const rawResult = await this.executeTool(toolName, toolArgs, {
+            source: 'text_chat',
+            mode: this.arbiter.getState().hostMode,
+            parentTaskId: lock.taskId,
+          });
+          const freshSnap = noVision ? null : this.windowsDriver.getLastSnapshot();
+          const dataObj =
+            rawResult && typeof rawResult === 'object'
+              ? (rawResult as Record<string, unknown>)
+              : { value: rawResult };
+          return {
+            ok: true,
+            summary: summarizeResult(toolName, rawResult),
+            data: dataObj,
+            snapshot: freshSnap,
+          };
+        },
       });
 
       return this.pushMessage({
         role: 'assistant',
-        text: `${reply.text}`,
+        text: reply.text,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1080,153 +1206,6 @@ export class OmniDeskRuntime extends EventEmitter {
       });
     } finally {
       lock.release();
-    }
-  }
-
-  private async handleSlashCommand(prompt: string): Promise<ChatStreamItem> {
-    const [cmd, ...rest] = prompt.split(/\s+/);
-    const argStr = rest.join(' ').trim();
-
-    switch (cmd.toLowerCase()) {
-      case '/abort': {
-        await this.executeTool('abort_active_task', {}, { source: 'text_chat' });
-        return this.messages[this.messages.length - 1];
-      }
-      case '/compile': {
-        await this.executeTool(
-          'compile_ui',
-          { window_title: argStr || undefined, force_ocr: true },
-          { source: 'text_chat', mode: this.arbiter.getState().hostMode },
-        );
-        return this.messages[this.messages.length - 1];
-      }
-      case '/find': {
-        await this.executeTool(
-          'find_element',
-          { query: argStr || 'Run Build' },
-          { source: 'text_chat' },
-        );
-        return this.messages[this.messages.length - 1];
-      }
-      case '/click': {
-        await this.executeTool(
-          'smart_click',
-          { label: argStr || 'Run Build Task' },
-          { source: 'text_chat' },
-        );
-        return this.messages[this.messages.length - 1];
-      }
-      case '/expect': {
-        await this.executeTool(
-          'desktop_action',
-          {
-            action: 'click',
-            element_id: 'el_03',
-            expect: { text_present: argStr || 'Deployment Confirmed' },
-          },
-          { source: 'text_chat' },
-        );
-        return this.messages[this.messages.length - 1];
-      }
-      case '/pause': {
-        await this.executeTool(
-          'pause_for_user',
-          {
-            message:
-              argStr ||
-              'Sign-in / 2FA checkpoint reached. Complete verification in the browser and click Resume or enter a note below.',
-            choices: ['Completed 2FA — Continue', 'Retry Login Step'],
-            input_placeholder: 'Optional note or instruction for the agent...',
-          },
-          { source: 'text_chat' },
-        );
-        return this.messages[this.messages.length - 1];
-      }
-      case '/inspect': {
-        const noVision = isVisionDisabled(this.getSettings().noVision);
-        await this.executeTool(
-          'get_desktop_state',
-          {
-            window_title: argStr || undefined,
-            include_ui_tree: true,
-            include_screenshot: !noVision,
-          },
-          { source: 'text_chat', mode: this.arbiter.getState().hostMode },
-        );
-        return this.messages[this.messages.length - 1];
-      }
-      case '/server': {
-        if (argStr.startsWith('stop ')) {
-          const pid = Number(argStr.replace('stop ', '').trim());
-          await this.executeTool('stop_background_server', { pid }, { source: 'text_chat' });
-          return this.messages[this.messages.length - 1];
-        }
-        const command = argStr || 'npm run dev -- --port 5173';
-        await this.executeTool(
-          'start_background_server',
-          {
-            cwd: process.cwd(),
-            command,
-            check_url: 'http://127.0.0.1:5173',
-            timeout_sec: 15,
-          },
-          { source: 'text_chat' },
-        );
-        return this.messages[this.messages.length - 1];
-      }
-      case '/cdp': {
-        const targetUrl =
-          argStr && /^https?:\/\//i.test(argStr) ? argStr : 'http://127.0.0.1:5173';
-        await this.executeTool(
-          'browser_cdp_control',
-          {
-            action: 'navigate',
-            url: targetUrl,
-            capture_console: true,
-            capture_network: true,
-          },
-          { source: 'text_chat' },
-        );
-        return this.messages[this.messages.length - 1];
-      }
-      case '/mode': {
-        const nextMode = argStr.toLowerCase();
-        if (nextMode !== 'direct' && nextMode !== 'delegate') {
-          return this.pushMessage({
-            role: 'system',
-            text: 'Usage: /mode direct | /mode delegate',
-          });
-        }
-        this.updateSettings({ hostMode: nextMode });
-        return this.pushMessage({
-          role: 'system',
-          text:
-            nextMode === 'direct'
-              ? 'Host operating mode set to Direct Host Control (connected MCP model drives granular UI/CDP tools directly with zero worker key).'
-              : 'Host operating mode set to Delegated Worker Mode (Quota-Saver: local worker model executes multi-step loops and returns a concise report).',
-        });
-      }
-      case '/action': {
-        const parts = argStr.split(/\s+/);
-        const actionType = (parts[0] || 'click') as DesktopActionArgs['action'];
-        const detail = parts.slice(1).join(' ');
-        const payload: Record<string, unknown> = { action: actionType };
-        if (actionType === 'hotkey') payload.keys = detail || 'Ctrl+S';
-        else if (actionType === 'type') payload.text = detail || 'hello';
-        else if (actionType === 'focus_window') payload.window_title = detail || 'Chrome';
-        else if (detail.startsWith('el_')) payload.element_id = detail;
-        else {
-          payload.x = 640;
-          payload.y = 360;
-        }
-        await this.executeTool('desktop_action', payload, { source: 'text_chat' });
-        return this.messages[this.messages.length - 1];
-      }
-      default:
-        return this.pushMessage({
-          role: 'system',
-          text: `Unknown slash command "${cmd}". Available: /compile, /find <q>, /click <label>, /expect <text>, /pause [msg], /inspect, /server, /cdp, /action, /mode direct|delegate, /abort.`,
-        });
     }
   }
 }

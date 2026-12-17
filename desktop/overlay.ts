@@ -34,11 +34,15 @@ export interface OverlaySyncState {
 
 export interface DesktopOverlayController {
   update: (state: OverlaySyncState) => void;
+  setPillVisible: (visible: boolean) => void;
+  isPillVisible: () => boolean;
   destroy: () => void;
 }
 
 export interface DesktopOverlayOptions {
   onOpenProviderSettings?: () => void;
+  onOpenConsole?: () => void;
+  onPillVisibilityChanged?: (visible: boolean) => void;
 }
 
 function buildEdgeGlowHtml(): string {
@@ -54,7 +58,7 @@ function buildEdgeGlowHtml(): string {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: transparent;
+    background: transparent !important;
     pointer-events: none;
   }
   #frame {
@@ -100,30 +104,79 @@ function buildFloatingPillHtml(port: number): string {
 <html>
 <head>
 <meta charset="utf-8" />
-<title>OmniDesk Status Pill</title>
+<title>OmniDesk Capsule</title>
 <style>
-  * { box-sizing: border-box; font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; }
+  :root {
+    --surface: rgba(255, 255, 255, 0.96);
+    --surface-subtle: #F4F4F5;
+    --surface-hover: #E4E4E7;
+    --border: rgba(24, 24, 27, 0.12);
+    --border-strong: rgba(24, 24, 27, 0.2);
+    --text: #18181B;
+    --text-muted: #71717A;
+    --accent-bg: #18181B;
+    --accent-text: #FFFFFF;
+    --chip-bg: #F4F4F5;
+    --chip-hover: #E4E4E7;
+    --shadow: 0 8px 24px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.08);
+    --danger-bg: rgba(239, 68, 68, 0.1);
+    --danger-border: rgba(239, 68, 68, 0.28);
+    --danger-text: #DC2626;
+    --ok-bg: rgba(16, 185, 129, 0.12);
+    --ok-border: rgba(16, 185, 129, 0.35);
+    --ok-text: #059669;
+  }
+  html.dark {
+    --surface: rgba(15, 15, 18, 0.96);
+    --surface-subtle: rgba(255, 255, 255, 0.06);
+    --surface-hover: rgba(255, 255, 255, 0.12);
+    --border: rgba(255, 255, 255, 0.12);
+    --border-strong: rgba(255, 255, 255, 0.22);
+    --text: #F4F4F5;
+    --text-muted: #A1A1AA;
+    --accent-bg: #F4F4F5;
+    --accent-text: #09090B;
+    --chip-bg: rgba(255, 255, 255, 0.07);
+    --chip-hover: rgba(255, 255, 255, 0.13);
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 1px 4px rgba(0, 0, 0, 0.35);
+    --danger-bg: rgba(239, 68, 68, 0.16);
+    --danger-border: rgba(239, 68, 68, 0.38);
+    --danger-text: #FCA5A5;
+    --ok-bg: rgba(16, 185, 129, 0.18);
+    --ok-border: rgba(16, 185, 129, 0.42);
+    --ok-text: #6EE7B7;
+  }
+  * {
+    box-sizing: border-box;
+    font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  }
   html, body {
     margin: 0;
-    padding: 4px;
+    padding: 0;
     width: 100%;
     height: 100%;
-    background: transparent;
+    background: transparent !important;
     overflow: hidden;
     user-select: none;
+  }
+  .stage {
+    width: 100%;
+    height: 100%;
+    padding: 8px 10px 10px;
     display: flex;
     flex-direction: column;
     justify-content: flex-end;
     gap: 8px;
+    background: transparent;
   }
   .popover {
     display: none;
     flex-direction: column;
-    background: rgba(15, 23, 42, 0.98);
-    border: 1px solid rgba(71, 85, 105, 0.75);
-    border-radius: 14px;
-    color: #F8FAFC;
-    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.65);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    color: var(--text);
+    box-shadow: var(--shadow);
     overflow: hidden;
     -webkit-app-region: no-drag;
   }
@@ -132,15 +185,22 @@ function buildFloatingPillHtml(port: number): string {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 8px 11px;
-    border-bottom: 1px solid rgba(51, 65, 85, 0.75);
-    background: rgba(11, 15, 23, 0.85);
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--border);
     font-size: 11px;
   }
-  .pop-title { font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #94A3B8; font-size: 10px; }
-  .pop-telemetry { font-family: ui-monospace, monospace; font-size: 10px; color: #34D399; }
-  .pop-telemetry.warn { color: #FBBF24; }
-  .pop-telemetry.err { color: #F87171; }
+  .pop-title {
+    font-weight: 600;
+    color: var(--text);
+    font-size: 11.5px;
+  }
+  .pop-telemetry {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10.5px;
+    color: var(--ok-text);
+  }
+  .pop-telemetry.warn { color: #D97706; }
+  .pop-telemetry.err { color: var(--danger-text); }
   .provider-strip {
     display: grid;
     grid-template-columns: repeat(6, 1fr);
@@ -149,21 +209,22 @@ function buildFloatingPillHtml(port: number): string {
   }
   .prov-btn {
     position: relative;
-    border: 1px solid rgba(71, 85, 105, 0.6);
-    background: rgba(30, 41, 59, 0.75);
-    color: #CBD5E1;
-    font-size: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text-muted);
+    font-size: 10.5px;
     font-weight: 700;
     padding: 5px 0;
-    border-radius: 7px;
+    border-radius: 8px;
     cursor: pointer;
     text-align: center;
+    transition: background 120ms ease, color 120ms ease;
   }
-  .prov-btn:hover { background: #334155; }
+  .prov-btn:hover { background: var(--surface-hover); color: var(--text); }
   .prov-btn.active {
-    border-color: rgba(56, 189, 248, 0.9);
-    background: rgba(14, 165, 233, 0.22);
-    color: #E0F2FE;
+    border-color: var(--accent-bg);
+    background: var(--accent-bg);
+    color: var(--accent-text);
   }
   .prov-dot {
     position: absolute;
@@ -182,42 +243,42 @@ function buildFloatingPillHtml(port: number): string {
     padding: 2px 10px 6px;
   }
   .tier-row.visible { display: flex; }
-  .tier-label { font-size: 10px; color: #94A3B8; font-weight: 600; }
+  .tier-label { font-size: 10.5px; color: var(--text-muted); font-weight: 500; }
   .tier-group { display: flex; gap: 4px; }
   .tier-btn {
-    border: 1px solid rgba(71, 85, 105, 0.6);
-    background: rgba(30, 41, 59, 0.75);
-    color: #CBD5E1;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text-muted);
     font-size: 10px;
     font-weight: 600;
     padding: 3px 8px;
-    border-radius: 6px;
+    border-radius: 7px;
     cursor: pointer;
   }
   .tier-btn.active {
-    border-color: rgba(56, 189, 248, 0.9);
-    background: rgba(14, 165, 233, 0.24);
-    color: #E0F2FE;
+    border-color: var(--accent-bg);
+    background: var(--accent-bg);
+    color: var(--accent-text);
   }
   .search-wrap { padding: 4px 10px 6px; }
   .search-input {
     width: 100%;
-    border: 1px solid rgba(71, 85, 105, 0.7);
-    background: rgba(11, 15, 23, 0.9);
-    color: #F1F5F9;
-    border-radius: 7px;
-    padding: 5px 8px;
-    font-size: 11px;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text);
+    border-radius: 9px;
+    padding: 6px 9px;
+    font-size: 11.5px;
     outline: none;
   }
-  .search-input:focus { border-color: #38BDF8; }
+  .search-input:focus { border-color: var(--border-strong); }
   .model-list {
-    max-height: 182px;
+    max-height: 170px;
     overflow-y: auto;
     padding: 0 8px 6px;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
   }
   .model-item {
     display: flex;
@@ -227,21 +288,21 @@ function buildFloatingPillHtml(port: number): string {
     width: 100%;
     border: 1px solid transparent;
     background: transparent;
-    color: #E2E8F0;
-    font-size: 11px;
-    padding: 5px 7px;
-    border-radius: 7px;
+    color: var(--text);
+    font-size: 11.5px;
+    padding: 6px 8px;
+    border-radius: 8px;
     cursor: pointer;
     text-align: left;
   }
-  .model-item:hover { background: rgba(51, 65, 85, 0.55); }
+  .model-item:hover { background: var(--surface-subtle); }
   .model-item.active {
-    background: rgba(14, 165, 233, 0.18);
-    border-color: rgba(56, 189, 248, 0.55);
-    color: #F0F9FF;
+    background: var(--surface-subtle);
+    border-color: var(--border-strong);
+    font-weight: 600;
   }
   .model-name {
-    font-family: ui-monospace, monospace;
+    font-family: ui-monospace, Consolas, monospace;
     font-size: 11px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -250,83 +311,136 @@ function buildFloatingPillHtml(port: number): string {
   .model-tags { display: flex; gap: 3px; flex-shrink: 0; }
   .tag {
     font-size: 9px;
-    font-weight: 700;
+    font-weight: 600;
     padding: 1px 5px;
-    border-radius: 4px;
-    background: rgba(51, 65, 85, 0.85);
-    color: #CBD5E1;
+    border-radius: 5px;
+    background: var(--surface-subtle);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
   }
-  .tag.Vision { background: rgba(139, 92, 246, 0.25); color: #DDD6FE; }
-  .tag.Live { background: rgba(16, 185, 129, 0.25); color: #6EE7B7; }
-  .tag.Free { background: rgba(34, 197, 94, 0.25); color: #86EFAC; }
-  .tag.Local { background: rgba(245, 158, 11, 0.25); color: #FDE68A; }
   .pop-foot {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
     padding: 7px 10px;
-    border-top: 1px solid rgba(51, 65, 85, 0.75);
-    background: rgba(11, 15, 23, 0.85);
+    border-top: 1px solid var(--border);
   }
+  .foot-group { display: flex; align-items: center; gap: 5px; }
   .foot-btn {
-    border: 1px solid rgba(71, 85, 105, 0.65);
-    background: #1E293B;
-    color: #E2E8F0;
-    font-size: 10px;
-    font-weight: 600;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text);
+    font-size: 10.5px;
+    font-weight: 500;
     padding: 4px 8px;
-    border-radius: 6px;
+    border-radius: 7px;
     cursor: pointer;
   }
-  .foot-btn:hover { background: #334155; }
+  .foot-btn:hover { background: var(--surface-hover); }
+
+  /* Quick Prompt Popover */
+  .prompt-body {
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .prompt-reply {
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-muted);
+    max-height: 76px;
+    overflow-y: auto;
+    user-select: text;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .prompt-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-subtle);
+    border-radius: 11px;
+    padding: 4px 6px 4px 10px;
+  }
+  .prompt-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    outline: none;
+    user-select: text;
+  }
+  .prompt-send {
+    border: none;
+    background: var(--accent-bg);
+    color: var(--accent-text);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .prompt-send:disabled { opacity: 0.4; cursor: default; }
+
+  /* Main Sleek Always-on-Top Capsule */
   .pill {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 10px;
+    height: 42px;
+    padding: 4px 6px 4px 12px;
     border-radius: 9999px;
-    background: rgba(17, 24, 39, 0.96);
-    border: 1px solid rgba(100, 116, 139, 0.55);
-    color: #F8FAFC;
-    font-size: 11px;
-    -webkit-app-region: drag;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 11.5px;
+    box-shadow: var(--shadow);
+    -webkit-app-region: no-drag;
   }
-  .pill.waiting { border-color: rgba(59, 130, 246, 0.85); }
-  .pill.foreground { border-color: rgba(251, 191, 36, 0.85); }
-  .pill.background { border-color: rgba(245, 158, 11, 0.65); }
-  .pill.hard-stopped { border-color: rgba(239, 68, 68, 0.85); }
+  .pill.waiting { border-color: rgba(59, 130, 246, 0.7); }
+  .pill.foreground { border-color: rgba(245, 158, 11, 0.75); }
+  .pill.background { border-color: rgba(245, 158, 11, 0.45); }
+  .pill.hard-stopped { border-color: rgba(239, 68, 68, 0.75); }
+
+  .drag-zone {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding-right: 4px;
+    height: 100%;
+    cursor: grab;
+    -webkit-app-region: drag;
+    flex-shrink: 0;
+  }
   .dot {
-    width: 7px;
-    height: 7px;
+    width: 8px;
+    height: 8px;
     border-radius: 9999px;
-    background: #64748B;
+    background: #10B981;
     flex-shrink: 0;
   }
   .dot.amber { background: #F59E0B; }
-  .dot.blue { background: #60A5FA; }
+  .dot.blue { background: #3B82F6; }
   .dot.red { background: #EF4444; }
   .label {
     font-weight: 600;
+    font-size: 11.5px;
     white-space: nowrap;
+    max-width: 78px;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 104px;
   }
-  button.ctrl {
-    -webkit-app-region: no-drag;
-    border: 1px solid rgba(148, 163, 184, 0.3);
-    background: #1E293B;
-    color: #F1F5F9;
-    font-size: 10px;
-    font-weight: 600;
-    padding: 3px 8px;
-    border-radius: 9999px;
-    cursor: pointer;
+  .divider {
+    width: 1px;
+    height: 16px;
+    background: var(--border);
     flex-shrink: 0;
   }
-  button.ctrl:hover { background: #334155; }
   button.model-chip {
     -webkit-app-region: no-drag;
     display: inline-flex;
@@ -334,73 +448,143 @@ function buildFloatingPillHtml(port: number): string {
     gap: 5px;
     flex: 1;
     min-width: 0;
-    border: 1px solid rgba(56, 189, 248, 0.45);
-    background: rgba(15, 23, 42, 0.92);
-    color: #E0F2FE;
-    font-size: 10px;
-    font-weight: 600;
-    padding: 3px 8px;
+    height: 30px;
+    border: 1px solid transparent;
+    background: var(--chip-bg);
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 0 9px;
     border-radius: 9999px;
     cursor: pointer;
+    transition: background 120ms ease;
   }
-  button.model-chip:hover { background: rgba(30, 41, 59, 0.95); border-color: rgba(56, 189, 248, 0.8); }
+  button.model-chip:hover { background: var(--chip-hover); }
+  button.model-chip.open { border-color: var(--border-strong); }
   .chip-badge {
     font-weight: 700;
-    color: #38BDF8;
+    font-size: 10.5px;
+    color: #0284C7;
     flex-shrink: 0;
   }
+  html.dark .chip-badge { color: #38BDF8; }
   .chip-model {
-    font-family: ui-monospace, monospace;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10.5px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     flex: 1;
     text-align: left;
   }
-  button.resume {
-    background: rgba(16, 185, 129, 0.2);
-    border-color: rgba(16, 185, 129, 0.5);
-    color: #6EE7B7;
+  button.ctrl {
+    -webkit-app-region: no-drag;
+    height: 30px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 0 9px;
+    border-radius: 9999px;
+    cursor: pointer;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 120ms ease;
   }
-  button.stop {
-    background: rgba(239, 68, 68, 0.2);
-    border-color: rgba(239, 68, 68, 0.55);
-    color: #FCA5A5;
+  button.ctrl:hover { background: var(--surface-subtle); }
+  button.ctrl.icon-only {
+    width: 30px;
+    padding: 0;
+    border-color: transparent;
+    color: var(--text-muted);
   }
+  button.ctrl.icon-only:hover {
+    background: var(--surface-subtle);
+    color: var(--text);
+  }
+  button.ctrl.icon-only.active {
+    background: var(--accent-bg);
+    color: var(--accent-text);
+  }
+  button.ctrl.resume {
+    background: var(--ok-bg);
+    border-color: var(--ok-border);
+    color: var(--ok-text);
+  }
+  button.ctrl.stop {
+    background: var(--danger-bg);
+    border-color: var(--danger-border);
+    color: var(--danger-text);
+    font-weight: 600;
+  }
+  button.ctrl.stop:hover { filter: brightness(0.95); }
 </style>
 </head>
 <body>
-  <div id="popover" class="popover">
-    <div class="pop-head">
-      <span id="popTitle" class="pop-title">SELECT AI MODEL</span>
-      <span id="popTelemetry" class="pop-telemetry">unverified</span>
+  <div class="stage">
+    <!-- Quick Chat Drawer -->
+    <div id="promptPopover" class="popover">
+      <div class="pop-head">
+        <span class="pop-title">Quick Chat</span>
+        <button id="closePromptBtn" type="button" class="foot-btn">Close</button>
+      </div>
+      <div class="prompt-body">
+        <div id="promptReply" class="prompt-reply">Ask anything — OmniDesk can see your screen and act directly.</div>
+        <form id="promptForm" class="prompt-form">
+          <input id="promptInput" class="prompt-input" type="text" placeholder="Ask OmniDesk anything..." />
+          <button id="promptSendBtn" type="submit" class="prompt-send">Send</button>
+        </form>
+      </div>
     </div>
-    <div id="providerStrip" class="provider-strip"></div>
-    <div id="tierRow" class="tier-row">
-      <span class="tier-label">Google Tier</span>
-      <div id="tierGroup" class="tier-group"></div>
-    </div>
-    <div class="search-wrap">
-      <input id="modelSearch" class="search-input" type="text" placeholder="Filter live models..." />
-    </div>
-    <div id="modelList" class="model-list"></div>
-    <div class="pop-foot">
-      <button id="refreshBtn" type="button" class="foot-btn">↻ Refresh</button>
-      <button id="modeBtn" type="button" class="foot-btn">Direct MCP</button>
-      <button id="keysBtn" type="button" class="foot-btn">⚙ Keys</button>
-    </div>
-  </div>
 
-  <div id="pill" class="pill" title="Double-click pill for persisted Hard Stop">
-    <span id="dot" class="dot"></span>
-    <span id="label" class="label">Idle · Ready</span>
-    <button id="modelChip" type="button" class="model-chip" title="Switch active AI provider & model">
-      <span id="chipBadge" class="chip-badge">[AI]</span>
-      <span id="chipModel" class="chip-model">gemini-4-neon</span>
-      <span>▾</span>
-    </button>
-    <button id="pauseBtn" type="button" class="ctrl">Pause</button>
-    <button id="stopBtn" type="button" class="ctrl stop">Stop</button>
+    <!-- Model & Provider Quick-Switcher Popover -->
+    <div id="modelsPopover" class="popover">
+      <div class="pop-head">
+        <span id="popTitle" class="pop-title">Select Model</span>
+        <span id="popTelemetry" class="pop-telemetry">unverified</span>
+      </div>
+      <div id="providerStrip" class="provider-strip"></div>
+      <div id="tierRow" class="tier-row">
+        <span class="tier-label">Google Tier</span>
+        <div id="tierGroup" class="tier-group"></div>
+      </div>
+      <div class="search-wrap">
+        <input id="modelSearch" class="search-input" type="text" placeholder="Filter models..." />
+      </div>
+      <div id="modelList" class="model-list"></div>
+      <div class="pop-foot">
+        <div class="foot-group">
+          <button id="refreshBtn" type="button" class="foot-btn">Refresh</button>
+          <button id="modeBtn" type="button" class="foot-btn">Direct MCP</button>
+        </div>
+        <div class="foot-group">
+          <button id="themeBtn" type="button" class="foot-btn" title="Toggle capsule theme">Dark</button>
+          <button id="keysBtn" type="button" class="foot-btn">Keys</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Compact Always-on-Top Capsule -->
+    <div id="pill" class="pill" title="Drag left edge to move · Double-click status for Hard Stop">
+      <div id="dragZone" class="drag-zone">
+        <span id="dot" class="dot"></span>
+        <span id="label" class="label">Ready</span>
+      </div>
+      <span class="divider"></span>
+      <button id="modelChip" type="button" class="model-chip" title="Switch provider or model">
+        <span id="chipBadge" class="chip-badge">AI</span>
+        <span id="chipModel" class="chip-model">Model</span>
+        <span>▾</span>
+      </button>
+      <button id="promptBtn" type="button" class="ctrl icon-only" title="Quick prompt">⌘</button>
+      <button id="pauseBtn" type="button" class="ctrl">Pause</button>
+      <button id="stopBtn" type="button" class="ctrl stop">Stop</button>
+      <button id="openBtn" type="button" class="ctrl icon-only" title="Open OmniDesk Console">↗</button>
+      <button id="hideBtn" type="button" class="ctrl icon-only" title="Hide capsule to system tray">×</button>
+    </div>
   </div>
 
   <script>
@@ -413,26 +597,46 @@ function buildFloatingPillHtml(port: number): string {
       hostMode: 'direct',
       providers: null
     };
-    var popoverOpen = false;
+    var openPanel = 'none'; // 'none' | 'models' | 'prompt'
     var searchTerm = '';
+    var darkTheme = false;
+
+    function applyTheme() {
+      if (darkTheme) {
+        document.documentElement.classList.add('dark');
+        document.getElementById('themeBtn').textContent = 'Light';
+      } else {
+        document.documentElement.classList.remove('dark');
+        document.getElementById('themeBtn').textContent = 'Dark';
+      }
+    }
 
     function clearNode(node) {
       while (node.firstChild) node.removeChild(node.firstChild);
     }
 
-    function setExpanded(nextOpen) {
-      popoverOpen = Boolean(nextOpen);
-      var pop = document.getElementById('popover');
-      if (popoverOpen) {
-        pop.classList.add('open');
-      } else {
-        pop.classList.remove('open');
-      }
+    function setPanel(nextPanel) {
+      openPanel = nextPanel;
+      var mPop = document.getElementById('modelsPopover');
+      var pPop = document.getElementById('promptPopover');
+      var chip = document.getElementById('modelChip');
+      var pBtn = document.getElementById('promptBtn');
+
+      mPop.classList.toggle('open', openPanel === 'models');
+      pPop.classList.toggle('open', openPanel === 'prompt');
+      chip.classList.toggle('open', openPanel === 'models');
+      pBtn.classList.toggle('active', openPanel === 'prompt');
+
       if (window.omnideskPill && typeof window.omnideskPill.setExpanded === 'function') {
-        window.omnideskPill.setExpanded(popoverOpen);
+        window.omnideskPill.setExpanded(openPanel);
       }
-      if (popoverOpen) {
+      if (openPanel === 'models') {
         renderPopover();
+      } else if (openPanel === 'prompt') {
+        setTimeout(function() {
+          var inp = document.getElementById('promptInput');
+          if (inp) inp.focus();
+        }, 40);
       }
     }
 
@@ -456,31 +660,31 @@ function buildFloatingPillHtml(port: number): string {
       var list = document.getElementById('modelList');
       var modeBtn = document.getElementById('modeBtn');
 
-      modeBtn.textContent = current.hostMode === 'delegate' ? 'Mode: Worker' : 'Mode: Direct MCP';
+      modeBtn.textContent = current.hostMode === 'delegate' ? 'Worker' : 'Direct MCP';
 
       clearNode(strip);
       clearNode(tierGroup);
       clearNode(list);
 
       if (!current.providers || !prov) {
-        popTitle.textContent = 'SELECT AI MODEL';
+        popTitle.textContent = 'Select Model';
         popTelemetry.textContent = 'loading...';
         return;
       }
 
-      popTitle.textContent = 'SELECT AI MODEL (' + prov.name.toUpperCase() + ')';
+      popTitle.textContent = prov.name;
       popTelemetry.className = 'pop-telemetry';
       if (prov.status === 'verified') {
         popTelemetry.textContent = 'verified' + (prov.latencyMs != null ? ' · ' + prov.latencyMs + 'ms' : '');
       } else if (prov.status === 'rate_limited') {
         popTelemetry.classList.add('warn');
-        popTelemetry.textContent = 'rate_limited';
+        popTelemetry.textContent = 'rate limited';
       } else if (prov.status === 'invalid' || prov.status === 'offline') {
         popTelemetry.classList.add('err');
         popTelemetry.textContent = prov.status;
       } else {
         popTelemetry.classList.add('warn');
-        popTelemetry.textContent = 'unverified';
+        popTelemetry.textContent = 'not tested';
       }
 
       current.providers.items.forEach(function(item) {
@@ -539,9 +743,9 @@ function buildFloatingPillHtml(port: number): string {
       if (filtered.length === 0) {
         var empty = document.createElement('div');
         empty.style.fontSize = '11px';
-        empty.style.color = '#94A3B8';
-        empty.style.padding = '8px';
-        empty.textContent = models.length === 0 ? 'No models fetched yet — click Refresh or Manage Keys.' : 'No matching models.';
+        empty.style.color = 'var(--text-muted)';
+        empty.style.padding = '10px 8px';
+        empty.textContent = models.length === 0 ? 'Add an API key in Keys or click Refresh to load models.' : 'No matching models.';
         list.appendChild(empty);
       } else {
         filtered.forEach(function(m) {
@@ -559,7 +763,7 @@ function buildFloatingPillHtml(port: number): string {
           tagsWrap.className = 'model-tags';
           (m.tags || []).slice(0, 2).forEach(function(tag) {
             var tg = document.createElement('span');
-            tg.className = 'tag ' + tag;
+            tg.className = 'tag';
             tg.textContent = tag;
             tagsWrap.appendChild(tg);
           });
@@ -593,7 +797,7 @@ function buildFloatingPillHtml(port: number): string {
       if (current.hardStopped) {
         pill.classList.add('hard-stopped');
         dot.classList.add('red');
-        label.textContent = 'Hard Stopped';
+        label.textContent = 'Stopped';
         pauseBtn.textContent = 'Resume';
         pauseBtn.classList.add('resume');
       } else if (current.overlayState === 'waiting_for_user') {
@@ -609,12 +813,12 @@ function buildFloatingPillHtml(port: number): string {
       } else if (current.overlayState === 'foreground') {
         pill.classList.add('foreground');
         dot.classList.add('amber');
-        label.textContent = 'Foreground';
+        label.textContent = 'Active';
         pauseBtn.textContent = 'Pause';
       } else if (current.overlayState === 'background') {
         pill.classList.add('background');
         dot.classList.add('amber');
-        label.textContent = 'Background';
+        label.textContent = 'Working';
         pauseBtn.textContent = 'Pause';
       } else if (current.hostPausedByUser) {
         pill.classList.add('background');
@@ -623,20 +827,17 @@ function buildFloatingPillHtml(port: number): string {
         pauseBtn.textContent = 'Resume';
         pauseBtn.classList.add('resume');
       } else {
-        label.textContent = 'Idle';
+        label.textContent = 'Ready';
         pauseBtn.textContent = 'Pause';
       }
 
       var prov = getActiveProviderItem();
       if (prov && current.providers) {
-        var tierSuffix = prov.id === 'google'
-          ? ' · ' + (current.providers.googleTierPreference === 'free' ? 'Free' : current.providers.googleTierPreference === 'billed' ? 'Billed' : 'Auto')
-          : '';
-        chipBadge.textContent = '[' + prov.badge + tierSuffix + ']';
-        chipModel.textContent = current.providers.activeModel || prov.selectedModel || 'select model';
+        chipBadge.textContent = prov.badge;
+        chipModel.textContent = current.providers.activeModel || prov.selectedModel || 'Model';
       }
 
-      if (popoverOpen) {
+      if (openPanel === 'models') {
         renderPopover();
       }
     }
@@ -644,7 +845,48 @@ function buildFloatingPillHtml(port: number): string {
     window.__setPillState = render;
 
     document.getElementById('modelChip').addEventListener('click', function() {
-      setExpanded(!popoverOpen);
+      setPanel(openPanel === 'models' ? 'none' : 'models');
+    });
+
+    document.getElementById('promptBtn').addEventListener('click', function() {
+      setPanel(openPanel === 'prompt' ? 'none' : 'prompt');
+    });
+
+    document.getElementById('closePromptBtn').addEventListener('click', function() {
+      setPanel('none');
+    });
+
+    document.getElementById('promptForm').addEventListener('submit', function(ev) {
+      ev.preventDefault();
+      var inp = document.getElementById('promptInput');
+      var sendBtn = document.getElementById('promptSendBtn');
+      var replyBox = document.getElementById('promptReply');
+      var text = (inp.value || '').trim();
+      if (!text) return;
+      inp.value = '';
+      sendBtn.disabled = true;
+      replyBox.textContent = 'Running...';
+      fetch(API + '/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: text })
+      })
+        .then(function(r) { return r.json(); })
+        .then(function(data) {
+          if (data && data.message && data.message.text) {
+            replyBox.textContent = data.message.text;
+          } else if (data && (data.reason || data.error)) {
+            replyBox.textContent = data.reason || data.error;
+          } else {
+            replyBox.textContent = 'Done.';
+          }
+        })
+        .catch(function() {
+          replyBox.textContent = 'Could not reach OmniDesk server.';
+        })
+        .finally(function() {
+          sendBtn.disabled = false;
+        });
     });
 
     document.getElementById('modelSearch').addEventListener('input', function(ev) {
@@ -671,10 +913,29 @@ function buildFloatingPillHtml(port: number): string {
       }).catch(function() {});
     });
 
+    document.getElementById('themeBtn').addEventListener('click', function() {
+      darkTheme = !darkTheme;
+      applyTheme();
+    });
+
     document.getElementById('keysBtn').addEventListener('click', function() {
-      setExpanded(false);
+      setPanel('none');
       if (window.omnideskPill && typeof window.omnideskPill.openProviderSettings === 'function') {
         window.omnideskPill.openProviderSettings();
+      }
+    });
+
+    document.getElementById('openBtn').addEventListener('click', function() {
+      setPanel('none');
+      if (window.omnideskPill && typeof window.omnideskPill.openConsole === 'function') {
+        window.omnideskPill.openConsole();
+      }
+    });
+
+    document.getElementById('hideBtn').addEventListener('click', function() {
+      setPanel('none');
+      if (window.omnideskPill && typeof window.omnideskPill.hidePill === 'function') {
+        window.omnideskPill.hidePill();
       }
     });
 
@@ -694,18 +955,15 @@ function buildFloatingPillHtml(port: number): string {
       fetch(API + '/api/arbiter/abort', { method: 'POST' }).catch(function() {});
     });
 
-    document.getElementById('pill').addEventListener('dblclick', function(ev) {
-      var target = ev.target;
-      while (target && target !== document.body) {
-        if (target.tagName === 'BUTTON') return;
-        target = target.parentElement;
-      }
+    document.getElementById('dragZone').addEventListener('dblclick', function() {
       fetch(API + '/api/arbiter/hard-stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: 'Double-clicked desktop Floating Status Pill' }),
+        body: JSON.stringify({ reason: 'Double-clicked desktop Floating Capsule' }),
       }).catch(function() {});
     });
+
+    applyTheme();
   </script>
 </body>
 </html>`;
@@ -726,11 +984,17 @@ export function createDesktopOverlayController(
     width,
     height,
     transparent: true,
+    backgroundColor: '#00000000',
     frame: false,
+    thickFrame: false,
+    autoHideMenuBar: true,
     alwaysOnTop: true,
     skipTaskbar: true,
     focusable: false,
     resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
     hasShadow: false,
     show: false,
     title: 'OmniDesk Edge Glow',
@@ -740,28 +1004,37 @@ export function createDesktopOverlayController(
       sandbox: true,
     },
   });
+  edgeWindow.setMenu(null);
   edgeWindow.setAlwaysOnTop(true, 'screen-saver');
   edgeWindow.setIgnoreMouseEvents(true, { forward: true });
   edgeWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildEdgeGlowHtml())}`);
 
-  // 2) Always-on-top Floating Status Pill with expandable Quick-Switcher popover
-  const pillWidth = 450;
-  const collapsedHeight = 50;
-  const expandedHeight = 440;
+  // 2) Frameless transparent always-on-top Floating Capsule (Light default + Dark toggle)
+  const pillWidth = 486;
+  const collapsedHeight = 62;
+  const promptHeight = 236;
+  const modelsHeight = 438;
 
   const pillWindow = new BrowserWindow({
-    x: workArea.x + workArea.width - pillWidth - 18,
-    y: workArea.y + workArea.height - collapsedHeight - 18,
+    x: workArea.x + workArea.width - pillWidth - 16,
+    y: workArea.y + workArea.height - collapsedHeight - 16,
     width: pillWidth,
     height: collapsedHeight,
     transparent: true,
+    backgroundColor: '#00000000',
     frame: false,
+    thickFrame: false,
+    autoHideMenuBar: true,
+    roundedCorners: false,
     alwaysOnTop: true,
     skipTaskbar: true,
     resizable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
     hasShadow: false,
     show: true,
-    title: 'OmniDesk Status Pill',
+    title: 'OmniDesk Capsule',
     webPreferences: {
       preload: path.join(__dirname, 'pill-preload.js'),
       contextIsolation: true,
@@ -769,15 +1042,25 @@ export function createDesktopOverlayController(
       sandbox: true,
     },
   });
+  pillWindow.setMenu(null);
   pillWindow.setAlwaysOnTop(true, 'screen-saver');
   pillWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildFloatingPillHtml(port))}`);
 
-  // Smoothly resize the frameless pill window upward while pinning its bottom edge
-  const handlePillResize = (event: Electron.IpcMainEvent, expanded: boolean) => {
+  // Resize frameless transparent capsule cleanly upward without Windows DWM frame artifacts
+  const handlePillResize = (
+    event: Electron.IpcMainEvent,
+    mode: 'none' | 'models' | 'prompt' | boolean,
+  ) => {
     if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
+    const normalized = typeof mode === 'string' ? mode : mode ? 'models' : 'none';
     const bounds = pillWindow.getBounds();
     const bottomEdge = bounds.y + bounds.height;
-    const targetHeight = expanded ? expandedHeight : collapsedHeight;
+    const targetHeight =
+      normalized === 'models'
+        ? modelsHeight
+        : normalized === 'prompt'
+          ? promptHeight
+          : collapsedHeight;
     const nextY = Math.max(workArea.y + 8, bottomEdge - targetHeight);
     pillWindow.setBounds(
       {
@@ -786,7 +1069,7 @@ export function createDesktopOverlayController(
         width: pillWidth,
         height: targetHeight,
       },
-      true,
+      false,
     );
   };
 
@@ -795,8 +1078,21 @@ export function createDesktopOverlayController(
     options.onOpenProviderSettings?.();
   };
 
+  const handleOpenConsole = (event: Electron.IpcMainEvent) => {
+    if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
+    options.onOpenConsole?.();
+  };
+
+  const handleHidePill = (event: Electron.IpcMainEvent) => {
+    if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
+    pillWindow.hide();
+    options.onPillVisibilityChanged?.(false);
+  };
+
   ipcMain.on('omnidesk:pill-resize', handlePillResize);
   ipcMain.on('omnidesk:open-provider-settings', handleOpenSettings);
+  ipcMain.on('omnidesk:open-console', handleOpenConsole);
+  ipcMain.on('omnidesk:hide-pill', handleHidePill);
 
   let lastState: OverlaySyncState = {
     overlayState: 'idle',
@@ -838,9 +1134,21 @@ export function createDesktopOverlayController(
 
   return {
     update: applyToWindows,
+    setPillVisible: (visible: boolean) => {
+      if (pillWindow.isDestroyed()) return;
+      if (visible) {
+        pillWindow.showInactive();
+      } else {
+        pillWindow.hide();
+      }
+      options.onPillVisibilityChanged?.(visible);
+    },
+    isPillVisible: () => !pillWindow.isDestroyed() && pillWindow.isVisible(),
     destroy: () => {
       ipcMain.removeListener('omnidesk:pill-resize', handlePillResize);
       ipcMain.removeListener('omnidesk:open-provider-settings', handleOpenSettings);
+      ipcMain.removeListener('omnidesk:open-console', handleOpenConsole);
+      ipcMain.removeListener('omnidesk:hide-pill', handleHidePill);
       if (!edgeWindow.isDestroyed()) edgeWindow.destroy();
       if (!pillWindow.isDestroyed()) pillWindow.destroy();
     },

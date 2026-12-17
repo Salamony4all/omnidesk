@@ -205,10 +205,6 @@ export default function App() {
   }, []);
 
   const handleSendMessage = async (prompt: string) => {
-    const lower = prompt.trim().toLowerCase();
-    if (lower.startsWith('/compile') || lower.startsWith('/inspect') || lower.startsWith('/server')) {
-      setInspectorOpen(true);
-    }
     setSending(true);
     try {
       const res = await fetch('/api/chat', {
@@ -227,6 +223,29 @@ export default function App() {
       }
     } catch (err) {
       appendLocalNotice(err instanceof Error ? err.message : 'Network error sending prompt.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleRunInspectorTool = async (
+    toolName: 'get_desktop_state' | 'compile_ui' | 'start_background_server',
+    args: Record<string, unknown> = {},
+  ) => {
+    setInspectorOpen(true);
+    setSending(true);
+    try {
+      const res = await fetch('/api/tools/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toolName, args }),
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        appendLocalNotice(errData.error || `Tool request failed (${res.status}).`);
+      }
+    } catch (err) {
+      appendLocalNotice(err instanceof Error ? err.message : 'Network error running tool.');
     } finally {
       setSending(false);
     }
@@ -430,6 +449,7 @@ export default function App() {
                   onToggleLiveVoice={voice.toggleLiveVoice}
                   composerValue={composerValue}
                   onComposerChange={setComposerValue}
+                  showFloatingPill={bootstrap.environment !== 'packaged-exe'}
                 />
               <InspectorDrawer
                 open={inspectorOpen}
@@ -443,9 +463,20 @@ export default function App() {
                   bootstrap.settings.keyStatus.visionForcedDisabledByEnv
                 }
                 auditLogs={bootstrap.auditLogs}
-                onRefreshSnapshot={() => handleSendMessage('/inspect')}
-                onCompileUi={() => handleSendMessage('/compile')}
-                onStartServer={() => handleSendMessage('/server')}
+                onRefreshSnapshot={() =>
+                  handleRunInspectorTool('get_desktop_state', {
+                    include_ui_tree: true,
+                    include_screenshot: !bootstrap.settings.noVision,
+                  })
+                }
+                onCompileUi={() => handleRunInspectorTool('compile_ui', { force_ocr: true })}
+                onStartServer={() =>
+                  handleRunInspectorTool('start_background_server', {
+                    command: 'npm run dev -- --port 5173',
+                    check_url: 'http://127.0.0.1:5173',
+                    timeout_sec: 15,
+                  })
+                }
                 onStopServer={handleStopServer}
               />
             </>

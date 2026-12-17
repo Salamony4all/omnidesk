@@ -2,6 +2,31 @@ import { GoogleGenAI } from '@google/genai';
 import type { DesktopSnapshot, ProviderId, WorkerSettings } from '../../shared/types.ts';
 import { PROVIDER_CATALOG, type ProviderStore } from '../core/provider-store.ts';
 import { validateExternalOpenAiUrl, validateOllamaUrl } from '../api/providers.ts';
+import {
+  buildAnthropicTools,
+  buildGoogleComputerUseTools,
+  buildGoogleInteractionTools,
+  buildOpenAiTools,
+  isDedicatedComputerUseModel,
+  mapComputerUseCallToOmniDeskAction,
+} from './computer-use.ts';
+
+export interface ConversationTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+export interface AgentToolExecutionResult {
+  ok: boolean;
+  summary: string;
+  data: Record<string, unknown>;
+  snapshot?: DesktopSnapshot | null;
+}
+
+export type AgentToolExecutor = (
+  toolName: string,
+  args: Record<string, unknown>,
+) => Promise<AgentToolExecutionResult>;
 
 export interface WorkerPromptInput {
   prompt: string;
@@ -9,6 +34,11 @@ export interface WorkerPromptInput {
   settings: WorkerSettings;
   providerStore?: ProviderStore;
   snapshot?: DesktopSnapshot | null;
+  history?: ConversationTurn[];
+  screenContextText?: string;
+  onExecuteTool?: AgentToolExecutor;
+  signal?: AbortSignal;
+  maxSteps?: number;
 }
 
 export interface WorkerResponse {
@@ -17,11 +47,57 @@ export interface WorkerResponse {
   modelUsed: string;
   tierUsed?: string;
   fallbackUsed?: boolean;
+  stepsExecuted?: number;
 }
 
 function isRateLimitError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /\b429\b|rate.?limit|quota|resource.?exhausted/i.test(msg);
+}
+
+function parseScreenshotDataUrl(
+  dataUrl: string | undefined | null,
+): { mimeType: string; base64: string } | null {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i);
+  if (!match) return null;
+  return {
+    mimeType: match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase(),
+    base64: match[2],
+  };
+}
+
+function composeUserPromptWithContext(prompt: string, screenContextText?: string): string {
+  if (!screenContextText?.trim()) return prompt;
+  return `${screenContextText.trim()}\n\nUser request:\n${prompt}`;
+}
+
+function buildCompactToolPayload(res: AgentToolExecutionResult): Record<string, unknown> {
+  const safeData: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(res.data ?? {})) {
+    if (k === 'screenshotDataUrl') continue;
+    safeData[k] = v;
+  }
+  return {
+    ok: res.ok,
+    summary: res.summary,
+    ...safeData,
+  };
+}
+
+function formatGoogleErrorMessage(err: unknown, model: string, tierUsed: string): Error {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (isDedicatedComputerUseModel(model) && isRateLimitError(err)) {
+    return new Error(
+      `Google's dedicated Computer Use model (${model}) has 0 free-tier quota on the "${tierUsed}" key. Switch Google Tier to Billed (or Auto with a Billed key saved in Settings -> Providers & Models), or switch to gemini-4-hydrogen / gemini-3.5-flash which also have full autonomous desktop & vision tools.`,
+    );
+  }
+  if (/\b404\b|no longer available/i.test(raw)) {
+    return new Error(
+      `Model "${model}" is not available on this API key (${raw.slice(0, 180)}). Switch to gemini-4-hydrogen, gemini-3.5-flash, or gemini-3.5-flash-lite from the model selector.`,
+    );
+  }
+  return err instanceof Error ? err : new Error(raw);
 }
 
 export class WorkerBrain {
@@ -51,7 +127,6 @@ export class WorkerBrain {
       }
     }
 
-    // Legacy fallback if called without ProviderStore
     if (input.settings.provider === 'gemini') {
       return this.callGoogleWithTierFallback(
         input,
@@ -85,11 +160,13 @@ export class WorkerBrain {
 
     if (candidates.length === 0) {
       throw new Error(
-        'No Google AI API key configured. Add a Free or Billed Tier key under Worker & Settings (or set GEMINI_API_KEY in .env), or use slash commands (/compile, /inspect, /server, /cdp) and Direct Host Control which require zero worker API key.',
+        'No Google AI API key configured. Add a Free or Billed API key under Settings -> Providers & Models.',
       );
     }
 
+    const useComputerUseProtocol = isDedicatedComputerUseModel(model);
     let lastErr: unknown = null;
+
     for (let i = 0; i < candidates.length; i += 1) {
       const candidate = candidates[i];
       try {
@@ -98,47 +175,298 @@ export class WorkerBrain {
           httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
         });
 
-        const contentBlocks: Array<Record<string, unknown>> = [];
-        if (
-          input.snapshot?.screenshotDataUrl &&
-          input.snapshot.screenshotDataUrl.startsWith('data:image/jpeg;base64,')
-        ) {
-          contentBlocks.push({
-            type: 'image',
-            mime_type: 'image/jpeg',
-            data: input.snapshot.screenshotDataUrl.replace('data:image/jpeg;base64,', ''),
-          });
-        }
-        contentBlocks.push({ type: 'text', text: input.prompt });
-
-        const interaction = await ai.interactions.create({
-          model: model || 'gemini-4-hydrogen',
-          input: contentBlocks as any,
-          system_instruction: input.systemInstruction,
-          store: false,
-        });
-
-        const text =
-          interaction.output_text?.trim() ||
-          'Completed worker reasoning turn without additional text output.';
+        const result = useComputerUseProtocol
+          ? await this.runGoogleComputerUseLoop(ai, model, input)
+          : await this.runGoogleInteractionsLoop(ai, model, input);
 
         return {
-          text,
+          ...result,
           providerUsed: 'google',
           modelUsed: model,
           tierUsed: candidate.slot,
           fallbackUsed: i > 0,
         };
       } catch (err) {
-        lastErr = err;
+        lastErr = formatGoogleErrorMessage(err, model, candidate.slot);
         if (i < candidates.length - 1 && isRateLimitError(err)) {
           continue;
         }
-        throw err;
+        throw lastErr;
       }
     }
 
     throw lastErr instanceof Error ? lastErr : new Error('Google AI request failed.');
+  }
+
+  /**
+   * Standard Gemini 3 / 3.5 / 4 multi-step agent loop via `ai.interactions.create`
+   * with full multimodal vision input and native OmniDesk tool calling.
+   */
+  private async runGoogleInteractionsLoop(
+    ai: GoogleGenAI,
+    model: string,
+    input: WorkerPromptInput,
+  ): Promise<{ text: string; stepsExecuted: number }> {
+    const tools = input.onExecuteTool ? buildGoogleInteractionTools() : undefined;
+    const maxSteps = Math.min(Math.max(input.maxSteps ?? input.settings.maxSteps ?? 12, 1), 25);
+
+    const historySteps: Array<Record<string, unknown>> = [];
+    for (const turn of (input.history ?? []).slice(-10)) {
+      if (turn.role === 'user') {
+        historySteps.push({
+          type: 'user_input',
+          content: [{ type: 'text', text: turn.text }],
+        });
+      } else {
+        historySteps.push({
+          type: 'model_output',
+          content: [{ type: 'text', text: turn.text }],
+        });
+      }
+    }
+
+    const currentUserBlocks: Array<Record<string, unknown>> = [];
+    const initialImg = parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl);
+    if (initialImg) {
+      currentUserBlocks.push({
+        type: 'image',
+        mime_type: initialImg.mimeType,
+        data: initialImg.base64,
+      });
+    }
+    currentUserBlocks.push({
+      type: 'text',
+      text: composeUserPromptWithContext(input.prompt, input.screenContextText),
+    });
+
+    const transcriptSteps: Array<Record<string, unknown>> = [
+      ...historySteps,
+      { type: 'user_input', content: currentUserBlocks },
+    ];
+
+    let stepsExecuted = 0;
+
+    for (let step = 0; step < maxSteps; step += 1) {
+      if (input.signal?.aborted) {
+        throw new Error('Task aborted.');
+      }
+
+      const interaction = await ai.interactions.create({
+        model: model || 'gemini-4-hydrogen',
+        input: transcriptSteps as any,
+        system_instruction: input.systemInstruction,
+        ...(tools ? { tools: tools as any } : {}),
+        store: false,
+      });
+
+      const returnedSteps = Array.isArray(interaction.steps) ? interaction.steps : [];
+      const functionCalls = returnedSteps.filter(
+        (s: any) => s && s.type === 'function_call' && typeof s.name === 'string',
+      ) as Array<{ id: string; name: string; arguments?: Record<string, unknown> }>;
+
+      if (functionCalls.length === 0 || !input.onExecuteTool) {
+        const text =
+          interaction.output_text?.trim() ||
+          'Done.';
+        return { text, stepsExecuted };
+      }
+
+      // Preserve prior model steps (including thought signatures & tool calls)
+      transcriptSteps.push(...(returnedSteps as Array<Record<string, unknown>>));
+
+      for (const call of functionCalls) {
+        if (input.signal?.aborted) throw new Error('Task aborted.');
+        stepsExecuted += 1;
+
+        let execRes: AgentToolExecutionResult;
+        try {
+          execRes = await input.onExecuteTool(
+            call.name,
+            call.arguments && typeof call.arguments === 'object' ? call.arguments : {},
+          );
+        } catch (err) {
+          execRes = {
+            ok: false,
+            summary: err instanceof Error ? err.message : String(err),
+            data: { error: err instanceof Error ? err.message : String(err) },
+          };
+        }
+
+        const resultJson = JSON.stringify(buildCompactToolPayload(execRes));
+        const postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
+
+        if (postImg) {
+          transcriptSteps.push({
+            type: 'function_result',
+            call_id: call.id,
+            name: call.name,
+            result: [
+              { type: 'text', text: resultJson },
+              { type: 'image', mime_type: postImg.mimeType, data: postImg.base64 },
+            ],
+          });
+        } else {
+          transcriptSteps.push({
+            type: 'function_result',
+            call_id: call.id,
+            name: call.name,
+            result: resultJson,
+          });
+        }
+      }
+    }
+
+    return {
+      text: `Reached the maximum of ${maxSteps} autonomous steps for this request. Let me know if you want me to continue.`,
+      stepsExecuted,
+    };
+  }
+
+  /**
+   * Dedicated Gemini Computer Use loop for `computer-use-preview` /
+   * `gemini-*-computer-use*` models using Google's required `computerUse` tool
+   * declaration, normalized 0-999 coordinate denormalization, and screenshot feedback.
+   */
+  private async runGoogleComputerUseLoop(
+    ai: GoogleGenAI,
+    model: string,
+    input: WorkerPromptInput,
+  ): Promise<{ text: string; stepsExecuted: number }> {
+    const maxSteps = Math.min(Math.max(input.maxSteps ?? input.settings.maxSteps ?? 12, 1), 25);
+    let latestSnapshot: DesktopSnapshot | null | undefined = input.snapshot;
+    const tools = buildGoogleComputerUseTools();
+
+    const contents: Array<Record<string, unknown>> = [];
+    for (const turn of (input.history ?? []).slice(-6)) {
+      contents.push({
+        role: turn.role === 'user' ? 'user' : 'model',
+        parts: [{ text: turn.text }],
+      });
+    }
+
+    const firstParts: Array<Record<string, unknown>> = [
+      { text: composeUserPromptWithContext(input.prompt, input.screenContextText) },
+    ];
+    const initialImg = parseScreenshotDataUrl(latestSnapshot?.screenshotDataUrl);
+    if (initialImg) {
+      firstParts.push({
+        inlineData: {
+          mimeType: initialImg.mimeType,
+          data: initialImg.base64,
+        },
+      });
+    }
+    contents.push({ role: 'user', parts: firstParts });
+
+    let stepsExecuted = 0;
+
+    for (let step = 0; step < maxSteps; step += 1) {
+      if (input.signal?.aborted) throw new Error('Task aborted.');
+
+      const response = await ai.models.generateContent({
+        model,
+        contents: contents as any,
+        config: {
+          systemInstruction: input.systemInstruction,
+          tools: tools as any,
+        },
+      });
+
+      const candidate = response.candidates?.[0];
+      const parts = (candidate?.content?.parts ?? []) as Array<Record<string, unknown>>;
+      const functionCalls = parts
+        .map((p) => p.functionCall as { name?: string; args?: Record<string, unknown> } | undefined)
+        .filter((fc): fc is { name: string; args?: Record<string, unknown> } =>
+          Boolean(fc && typeof fc.name === 'string'),
+        );
+
+      const textOut = parts
+        .filter((p) => typeof p.text === 'string' && !p.thought)
+        .map((p) => String(p.text))
+        .join('\n')
+        .trim();
+
+      if (functionCalls.length === 0 || !input.onExecuteTool) {
+        return { text: textOut || 'Done.', stepsExecuted };
+      }
+
+      contents.push({ role: 'model', parts });
+
+      const responseParts: Array<Record<string, unknown>> = [];
+
+      for (const fc of functionCalls) {
+        if (input.signal?.aborted) throw new Error('Task aborted.');
+        stepsExecuted += 1;
+        const callArgs = fc.args && typeof fc.args === 'object' ? fc.args : {};
+        const resolution = latestSnapshot?.resolution ?? { width: 1920, height: 1080 };
+        const mapped = mapComputerUseCallToOmniDeskAction(fc.name, callArgs, resolution);
+
+        let execRes: AgentToolExecutionResult;
+        try {
+          if (mapped) {
+            execRes = await input.onExecuteTool(mapped.toolName, mapped.args);
+            if (execRes.ok && mapped.followUpActions?.length) {
+              for (const nextAct of mapped.followUpActions) {
+                execRes = await input.onExecuteTool(nextAct.toolName, nextAct.args);
+                if (!execRes.ok) break;
+              }
+            }
+          } else {
+            execRes = await input.onExecuteTool(fc.name, callArgs);
+          }
+        } catch (err) {
+          execRes = {
+            ok: false,
+            summary: err instanceof Error ? err.message : String(err),
+            data: { error: err instanceof Error ? err.message : String(err) },
+          };
+        }
+
+        if (execRes.snapshot) {
+          latestSnapshot = execRes.snapshot;
+        }
+
+        const currentUrl =
+          typeof execRes.data?.url === 'string'
+            ? execRes.data.url
+            : latestSnapshot?.activeWindow
+              ? `desktop://${encodeURIComponent(latestSnapshot.activeWindow)}`
+              : 'desktop://windows';
+
+        const fnRespPayload: Record<string, unknown> = {
+          url: currentUrl,
+          activeWindow: latestSnapshot?.activeWindow ?? '',
+          ...buildCompactToolPayload(execRes),
+        };
+
+        const postImg = parseScreenshotDataUrl(latestSnapshot?.screenshotDataUrl);
+        responseParts.push({
+          functionResponse: {
+            name: fc.name,
+            response: fnRespPayload,
+            ...(postImg
+              ? {
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: postImg.mimeType,
+                        data: postImg.base64,
+                      },
+                    },
+                  ],
+                }
+              : {}),
+          },
+        });
+      }
+
+      contents.push({ role: 'user', parts: responseParts });
+    }
+
+    return {
+      text: `Reached the maximum of ${maxSteps} computer-use steps. Let me know if you want me to continue.`,
+      stepsExecuted,
+    };
   }
 
   private async callAnthropic(
@@ -151,51 +479,155 @@ export class WorkerBrain {
 
     if (candidates.length === 0) {
       throw new Error(
-        'No Anthropic Claude API key configured. Add your key in Worker & Settings -> Anthropic Claude.',
+        'No Anthropic Claude API key configured. Add your key in Settings -> Providers & Models.',
       );
     }
+
+    const maxSteps = Math.min(Math.max(input.maxSteps ?? input.settings.maxSteps ?? 12, 1), 25);
+    const tools = input.onExecuteTool ? buildAnthropicTools() : undefined;
 
     let lastErr: unknown = null;
     for (let i = 0; i < candidates.length; i += 1) {
       const candidate = candidates[i];
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': candidate.key,
-          'anthropic-version': '2026-10-21',
-        },
-        body: JSON.stringify({
-          model: model || 'claude-sonnet-4-6',
-          max_tokens: 1024,
-          system: input.systemInstruction,
-          messages: [{ role: 'user', content: input.prompt }],
-        }),
-      });
+      try {
+        const messages: Array<Record<string, unknown>> = [];
+        for (const turn of (input.history ?? []).slice(-10)) {
+          messages.push({ role: turn.role, content: turn.text });
+        }
 
-      if (res.ok) {
-        const data = (await res.json()) as {
-          content?: Array<{ type?: string; text?: string }>;
-        };
-        const text =
-          data.content
-            ?.filter((c) => c.type === 'text' && typeof c.text === 'string')
-            .map((c) => c.text)
-            .join('\n')
-            .trim() || 'No response text returned.';
+        const userBlocks: Array<Record<string, unknown>> = [];
+        const initialImg = parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl);
+        if (initialImg) {
+          userBlocks.push({
+            type: 'image',
+            source: {
+              type: 'base64',
+              media_type: initialImg.mimeType,
+              data: initialImg.base64,
+            },
+          });
+        }
+        userBlocks.push({
+          type: 'text',
+          text: composeUserPromptWithContext(input.prompt, input.screenContextText),
+        });
+        messages.push({ role: 'user', content: userBlocks });
+
+        let stepsExecuted = 0;
+
+        for (let step = 0; step < maxSteps; step += 1) {
+          if (input.signal?.aborted) throw new Error('Task aborted.');
+
+          const res = await fetch('https://api.anthropic.com/v1/messages', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-api-key': candidate.key,
+              'anthropic-version': '2023-06-01',
+            },
+            body: JSON.stringify({
+              model: model || 'claude-sonnet-4-6',
+              max_tokens: 2048,
+              system: input.systemInstruction,
+              ...(tools ? { tools } : {}),
+              messages,
+            }),
+          });
+
+          if (!res.ok) {
+            const body = await res.text().catch(() => '');
+            const err = new Error(`Anthropic returned ${res.status}: ${body.slice(0, 220)}`);
+            if (res.status === 429 && i < candidates.length - 1) throw err;
+            throw err;
+          }
+
+          const data = (await res.json()) as {
+            content?: Array<{
+              type?: string;
+              text?: string;
+              id?: string;
+              name?: string;
+              input?: Record<string, unknown>;
+            }>;
+          };
+
+          const contentBlocks = data.content ?? [];
+          const toolUses = contentBlocks.filter(
+            (b) => b.type === 'tool_use' && typeof b.id === 'string' && typeof b.name === 'string',
+          );
+
+          if (toolUses.length === 0 || !input.onExecuteTool) {
+            const text =
+              contentBlocks
+                .filter((c) => c.type === 'text' && typeof c.text === 'string')
+                .map((c) => c.text)
+                .join('\n')
+                .trim() || 'Done.';
+            return {
+              text,
+              providerUsed: 'anthropic',
+              modelUsed: model,
+              tierUsed: candidate.slot,
+              fallbackUsed: i > 0,
+              stepsExecuted,
+            };
+          }
+
+          messages.push({ role: 'assistant', content: contentBlocks });
+
+          const toolResultBlocks: Array<Record<string, unknown>> = [];
+          for (const use of toolUses) {
+            if (input.signal?.aborted) throw new Error('Task aborted.');
+            stepsExecuted += 1;
+            let execRes: AgentToolExecutionResult;
+            try {
+              execRes = await input.onExecuteTool(use.name!, use.input ?? {});
+            } catch (err) {
+              execRes = {
+                ok: false,
+                summary: err instanceof Error ? err.message : String(err),
+                data: { error: err instanceof Error ? err.message : String(err) },
+              };
+            }
+
+            const resultContent: Array<Record<string, unknown>> = [
+              { type: 'text', text: JSON.stringify(buildCompactToolPayload(execRes)) },
+            ];
+            const postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
+            if (postImg) {
+              resultContent.push({
+                type: 'image',
+                source: {
+                  type: 'base64',
+                  media_type: postImg.mimeType,
+                  data: postImg.base64,
+                },
+              });
+            }
+            toolResultBlocks.push({
+              type: 'tool_result',
+              tool_use_id: use.id,
+              content: resultContent,
+              is_error: !execRes.ok,
+            });
+          }
+
+          messages.push({ role: 'user', content: toolResultBlocks });
+        }
+
         return {
-          text,
+          text: `Reached the maximum of ${maxSteps} autonomous steps. Let me know if you want me to continue.`,
           providerUsed: 'anthropic',
           modelUsed: model,
           tierUsed: candidate.slot,
           fallbackUsed: i > 0,
+          stepsExecuted,
         };
+      } catch (err) {
+        lastErr = err;
+        if (i < candidates.length - 1 && isRateLimitError(err)) continue;
+        throw err;
       }
-
-      const body = await res.text().catch(() => '');
-      lastErr = new Error(`Anthropic returned ${res.status}: ${body.slice(0, 220)}`);
-      if (res.status === 429 && i < candidates.length - 1) continue;
-      throw lastErr;
     }
 
     throw lastErr instanceof Error ? lastErr : new Error('Anthropic request failed.');
@@ -215,7 +647,7 @@ export class WorkerBrain {
 
     if (candidates.length === 0) {
       throw new Error(
-        `No API key configured for ${PROVIDER_CATALOG[provider].name}. Add your key under Worker & Settings.`,
+        `No API key configured for ${PROVIDER_CATALOG[provider].name}. Add your key under Settings -> Providers & Models.`,
       );
     }
 
@@ -226,44 +658,156 @@ export class WorkerBrain {
           ? 'https://integrate.api.nvidia.com/v1'
           : validateExternalOpenAiUrl(rawBaseUrl || PROVIDER_CATALOG.openai.defaultBaseUrl);
 
+    const maxSteps = Math.min(Math.max(input.maxSteps ?? input.settings.maxSteps ?? 12, 1), 25);
+    const openAiTools = input.onExecuteTool ? buildOpenAiTools() : undefined;
+
     let lastErr: unknown = null;
     for (let i = 0; i < candidates.length; i += 1) {
       const candidate = candidates[i];
-      const res = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${candidate.key}`,
-        },
-        body: JSON.stringify({
-          model: model || 'gpt-4.1-mini',
-          messages: [
+      try {
+        const buildInitialMessages = (includeImage: boolean): Array<Record<string, unknown>> => {
+          const msgs: Array<Record<string, unknown>> = [
             { role: 'system', content: input.systemInstruction },
-            { role: 'user', content: input.prompt },
-          ],
-        }),
-      });
-
-      if (res.ok) {
-        const data = (await res.json()) as {
-          choices?: Array<{ message?: { content?: string } }>;
+          ];
+          for (const turn of (input.history ?? []).slice(-10)) {
+            msgs.push({ role: turn.role, content: turn.text });
+          }
+          const promptWithCtx = composeUserPromptWithContext(input.prompt, input.screenContextText);
+          const img = includeImage ? parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl) : null;
+          if (img) {
+            msgs.push({
+              role: 'user',
+              content: [
+                { type: 'text', text: promptWithCtx },
+                {
+                  type: 'image_url',
+                  image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+                },
+              ],
+            });
+          } else {
+            msgs.push({ role: 'user', content: promptWithCtx });
+          }
+          return msgs;
         };
-        const text = data.choices?.[0]?.message?.content?.trim() || 'No response text returned.';
+
+        let useTools = Boolean(openAiTools);
+        let useImage = Boolean(parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl));
+        let messages = buildInitialMessages(useImage);
+        let stepsExecuted = 0;
+
+        for (let step = 0; step < maxSteps; step += 1) {
+          if (input.signal?.aborted) throw new Error('Task aborted.');
+
+          const res = await fetch(`${baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${candidate.key}`,
+            },
+            body: JSON.stringify({
+              model: model || 'gpt-4.1-mini',
+              messages,
+              ...(useTools && openAiTools ? { tools: openAiTools, tool_choice: 'auto' } : {}),
+            }),
+          });
+
+          if (!res.ok) {
+            const body = await res.text().catch(() => '');
+            // Gracefully downgrade on turn 0 if a custom/free model rejects tool_calls or vision images
+            if (step === 0 && res.status === 400 && (useTools || useImage)) {
+              if (useTools && /tool|function/i.test(body)) {
+                useTools = false;
+                continue;
+              }
+              if (useImage && /image|vision|multimodal|content/i.test(body)) {
+                useImage = false;
+                messages = buildInitialMessages(false);
+                continue;
+              }
+            }
+            throw new Error(
+              `${PROVIDER_CATALOG[provider].name} returned ${res.status}: ${body.slice(0, 220)}`,
+            );
+          }
+
+          const data = (await res.json()) as {
+            choices?: Array<{
+              message?: {
+                role?: string;
+                content?: string | null;
+                tool_calls?: Array<{
+                  id: string;
+                  type?: string;
+                  function?: { name?: string; arguments?: string };
+                }>;
+              };
+            }>;
+          };
+
+          const msg = data.choices?.[0]?.message;
+          const toolCalls = msg?.tool_calls ?? [];
+
+          if (toolCalls.length === 0 || !input.onExecuteTool) {
+            return {
+              text: msg?.content?.trim() || 'Done.',
+              providerUsed: provider,
+              modelUsed: model,
+              tierUsed: candidate.slot,
+              fallbackUsed: i > 0,
+              stepsExecuted,
+            };
+          }
+
+          messages.push({
+            role: 'assistant',
+            content: msg?.content ?? null,
+            tool_calls: toolCalls,
+          });
+
+          for (const tc of toolCalls) {
+            if (input.signal?.aborted) throw new Error('Task aborted.');
+            stepsExecuted += 1;
+            const fnName = tc.function?.name || '';
+            let parsedArgs: Record<string, unknown> = {};
+            try {
+              parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
+            } catch {
+              parsedArgs = {};
+            }
+
+            let execRes: AgentToolExecutionResult;
+            try {
+              execRes = await input.onExecuteTool(fnName, parsedArgs);
+            } catch (err) {
+              execRes = {
+                ok: false,
+                summary: err instanceof Error ? err.message : String(err),
+                data: { error: err instanceof Error ? err.message : String(err) },
+              };
+            }
+
+            messages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              content: JSON.stringify(buildCompactToolPayload(execRes)),
+            });
+          }
+        }
+
         return {
-          text,
+          text: `Reached the maximum of ${maxSteps} autonomous steps. Let me know if you want me to continue.`,
           providerUsed: provider,
           modelUsed: model,
           tierUsed: candidate.slot,
           fallbackUsed: i > 0,
+          stepsExecuted,
         };
+      } catch (err) {
+        lastErr = err;
+        if (i < candidates.length - 1 && isRateLimitError(err)) continue;
+        throw err;
       }
-
-      const body = await res.text().catch(() => '');
-      lastErr = new Error(
-        `${PROVIDER_CATALOG[provider].name} returned ${res.status}: ${body.slice(0, 220)}`,
-      );
-      if (res.status === 429 && i < candidates.length - 1) continue;
-      throw lastErr;
     }
 
     throw lastErr instanceof Error ? lastErr : new Error('Provider request failed.');
@@ -276,31 +820,102 @@ export class WorkerBrain {
   ): Promise<WorkerResponse> {
     const baseUrl = validateOllamaUrl(rawBaseUrl || 'http://127.0.0.1:11434');
     const selectedModel = model || 'qwen3-vl:8b';
+    const maxSteps = Math.min(Math.max(input.maxSteps ?? input.settings.maxSteps ?? 10, 1), 20);
+    const ollamaTools = input.onExecuteTool ? buildOpenAiTools() : undefined;
 
-    const res = await fetch(`${baseUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: selectedModel,
-        stream: false,
-        messages: [
-          { role: 'system', content: input.systemInstruction },
-          { role: 'user', content: input.prompt },
-        ],
-      }),
+    const messages: Array<Record<string, unknown>> = [
+      { role: 'system', content: input.systemInstruction },
+    ];
+    for (const turn of (input.history ?? []).slice(-8)) {
+      messages.push({ role: turn.role, content: turn.text });
+    }
+    const initialImg = parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl);
+    messages.push({
+      role: 'user',
+      content: composeUserPromptWithContext(input.prompt, input.screenContextText),
+      ...(initialImg ? { images: [initialImg.base64] } : {}),
     });
 
-    if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      throw new Error(`Ollama returned ${res.status}: ${body.slice(0, 240)}`);
+    let useTools = Boolean(ollamaTools);
+    let stepsExecuted = 0;
+
+    for (let step = 0; step < maxSteps; step += 1) {
+      if (input.signal?.aborted) throw new Error('Task aborted.');
+
+      const res = await fetch(`${baseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: selectedModel,
+          stream: false,
+          messages,
+          ...(useTools && ollamaTools ? { tools: ollamaTools } : {}),
+        }),
+      });
+
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        if (step === 0 && res.status === 400 && useTools && /tool/i.test(body)) {
+          useTools = false;
+          continue;
+        }
+        throw new Error(`Ollama returned ${res.status}: ${body.slice(0, 240)}`);
+      }
+
+      const data = (await res.json()) as {
+        message?: {
+          content?: string;
+          tool_calls?: Array<{ function?: { name?: string; arguments?: Record<string, unknown> } }>;
+        };
+      };
+
+      const toolCalls = data.message?.tool_calls ?? [];
+      if (toolCalls.length === 0 || !input.onExecuteTool) {
+        return {
+          text: data.message?.content?.trim() || 'Done.',
+          providerUsed: 'ollama',
+          modelUsed: selectedModel,
+          tierUsed: 'local',
+          stepsExecuted,
+        };
+      }
+
+      messages.push({
+        role: 'assistant',
+        content: data.message?.content ?? '',
+        tool_calls: toolCalls,
+      });
+
+      for (const tc of toolCalls) {
+        if (input.signal?.aborted) throw new Error('Task aborted.');
+        stepsExecuted += 1;
+        const fnName = tc.function?.name || '';
+        const fnArgs = tc.function?.arguments ?? {};
+        let execRes: AgentToolExecutionResult;
+        try {
+          execRes = await input.onExecuteTool(fnName, fnArgs);
+        } catch (err) {
+          execRes = {
+            ok: false,
+            summary: err instanceof Error ? err.message : String(err),
+            data: { error: err instanceof Error ? err.message : String(err) },
+          };
+        }
+        const postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
+        messages.push({
+          role: 'tool',
+          content: JSON.stringify(buildCompactToolPayload(execRes)),
+          ...(postImg ? { images: [postImg.base64] } : {}),
+        });
+      }
     }
 
-    const data = (await res.json()) as { message?: { content?: string } };
     return {
-      text: data.message?.content?.trim() || 'Ollama completed with empty output.',
+      text: `Reached the maximum of ${maxSteps} autonomous steps. Let me know if you want me to continue.`,
       providerUsed: 'ollama',
       modelUsed: selectedModel,
       tierUsed: 'local',
+      stepsExecuted,
     };
   }
 }

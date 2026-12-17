@@ -107,35 +107,71 @@ function loadUserAppDataEnv(): void {
   }
 }
 
-function resolveEmbeddedPaths(): { serverEntry: string; webDistDir: string } {
+const FALLBACK_TRAY_ICON_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAADIUlEQVR42s2XS08TURiG+QkNvdJyb8FUXGAhcomJBbzElbTQC3KrgbbMUGhrXIkmxQ2FSIguCIkuhagbE2Ni3EkJbJWELRj2mu415jPvWGTOnDOFRNrQ5M3k9Lz9nqczHchUVJy3VzQmGaIxyRuNSZkzDmYaToDLkWhMzvf7A1SKYDYYuvBAaJgaXW6qNNlLEswGg5OIxmVDNC7nFbjZXtKAARaYagGvzx8ko9leloAF5j+BWHw64xsIkdHsKEvAApMXsDhODE6hnEjRQvYpfc5tK0esWz0dp/o8oitgslTrptF1kV6tv6afv37rBvvoFZuD8AJTiYx/IKz7gWs9N2n/4LAo/Cjff+SVfjEBsMBkBQbDZLLWcHE2tShDTwNXS1xu6xLOQ8BiBOIFAbO1hsv7Dx85wP63Q1pYXKaRsQnliLW2s5nbFs4zFwTivMAQV/S0d/HXeeONcCje13a9vbd0BIY0AtJMZgACtlom2cVl/ltpOupgX91fXXsh7IEFJisQGCKLrZaJduD0zH2uo87o+CQnLOqBJRC4SxZbHROtwB1fkOuog31egO+BxQhMSbN/BarqmGzmdjQCIa6jDvZZgR1hDywwjwXk2cygIlDPZH3jLTMQa21HndW1l8otuLm1Q19293T7YIHJCgSHyVpVz2QsEuV+2f3+ENdDeq7fpuzSClmczWTu6SRzh0fYQ8ASC9gbuBwI7vHFpRVqu3JV2ccR64eP5skUuEGGd3Nk+DSvpPKZRFbXBW6mQCCpK9DvD5/qLx9AavhRTLJPRyB5LCApAiNkszcIM5N8UFQA19zS28XBj86Cdh5YEiMwncwEQiNkczTqZvxeTPd/wtfdPbJ2tgsFjNkJbhZYYKoEUicKIM3uVpp7/IRyW+ztiTX2K59LnIClr1tHIKUVGKUqh/O/Ymtyk0n2KyLG7CRZ+7qFPbDEAtXOsoQTkBMpbzAMAVdZAhaYKoG0QU6k8+4WD9mrXSUNGGCByTwbyIl0ZHh0gtyX2she4ypJMBsMsIRPR9iAXTA8RqVI4ZtHij4fFi6HV06kM2ccL3faz8PrD0PKb9Bc4VgDAAAAAElFTkSuQmCC';
+
+function resolveEmbeddedPaths(): {
+  serverEntry: string;
+  webDistDir: string;
+  windowIconPath: string;
+  trayIconPath: string;
+} {
   if (app.isPackaged) {
     return {
       serverEntry: path.join(process.resourcesPath, 'server', 'server.cjs'),
       webDistDir: path.join(process.resourcesPath, 'web'),
+      windowIconPath: path.join(process.resourcesPath, 'assets', 'icon.ico'),
+      trayIconPath: path.join(process.resourcesPath, 'assets', 'tray-icon.png'),
     };
   }
   const repoRoot = path.resolve(__dirname, '..', '..');
+  const buildDir = path.resolve(__dirname, '..', 'build');
   return {
     serverEntry: path.join(repoRoot, 'dist-server', 'server.cjs'),
     webDistDir: path.join(repoRoot, 'dist'),
+    windowIconPath: path.join(buildDir, 'icon.ico'),
+    trayIconPath: path.join(buildDir, 'tray-icon.png'),
   };
 }
 
+function loadAppIcon(iconPath: string): Electron.NativeImage {
+  if (fs.existsSync(iconPath)) {
+    const loaded = nativeImage.createFromPath(iconPath);
+    if (!loaded.isEmpty()) return loaded;
+  }
+  return nativeImage.createFromDataURL(FALLBACK_TRAY_ICON_DATA_URL);
+}
+
+function showMainConsole(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createMainWindow(false);
+  }
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+}
+
 function createMainWindow(startMinimized = false): void {
+  const { windowIconPath } = resolveEmbeddedPaths();
   mainWindow = new BrowserWindow({
-    width: 1380,
-    height: 860,
-    minWidth: 960,
-    minHeight: 640,
+    width: 1320,
+    height: 840,
+    minWidth: 920,
+    minHeight: 620,
     show: !startMinimized,
     backgroundColor: '#FFFFFF',
-    title: 'OmniDesk MCP Console',
+    autoHideMenuBar: true,
+    icon: loadAppIcon(windowIconPath),
+    title: 'OmniDesk MCP',
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
   });
+  mainWindow.setMenuBarVisibility(false);
 
   mainWindow.loadURL(`http://127.0.0.1:${DESKTOP_PORT}`);
 
@@ -155,23 +191,27 @@ function createMainWindow(startMinimized = false): void {
 
 function buildTrayMenu(checkForUpdates: () => void): Menu {
   const state = embeddedServer?.runtime.arbiter.getState();
+  const pillVisible = overlayController?.isPillVisible() ?? true;
   const statusLabel = state?.hardStopped
-    ? 'Status: Hard Stopped (Persisted)'
+    ? 'Status: Hard Stopped'
     : state?.pauseForUser
       ? 'Status: Waiting for You'
       : state?.activeController === 'mcp_host'
         ? `Status: MCP Host Active (${state.activeHostName ?? 'Host'})`
-        : 'Status: Idle · Text Chat Ready';
+        : 'Status: Ready · 127.0.0.1:3840';
 
   return Menu.buildFromTemplate([
-    { label: 'OmniDesk MCP v1.2.0', enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '1.2.1'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
       label: 'Open Console',
+      click: () => showMainConsole(),
+    },
+    {
+      label: pillVisible ? 'Hide Floating Capsule' : 'Show Floating Capsule',
       click: () => {
-        mainWindow?.show();
-        mainWindow?.focus();
+        overlayController?.setPillVisible(!pillVisible);
       },
     },
     ...(state?.hardStopped
@@ -197,36 +237,67 @@ function buildTrayMenu(checkForUpdates: () => void): Menu {
     { type: 'separator' },
     {
       label: 'Quit OmniDesk MCP',
-      click: async () => {
-        isQuitting = true;
-        overlayController?.destroy();
-        if (embeddedServer) {
-          await embeddedServer.close().catch(() => {});
-        }
-        app.quit();
+      click: () => {
+        void quitApplication();
       },
     },
   ]);
 }
 
+async function quitApplication(): Promise<void> {
+  if (isQuitting) return;
+  isQuitting = true;
+
+  try {
+    globalShortcut.unregisterAll();
+  } catch {
+    // Ignore
+  }
+
+  try {
+    embeddedServer?.runtime.arbiter.abortActive('Application quitting');
+  } catch {
+    // Ignore
+  }
+
+  if (tray && !tray.isDestroyed()) {
+    tray.destroy();
+  }
+  tray = null;
+
+  overlayController?.destroy();
+  overlayController = null;
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.removeAllListeners('close');
+    mainWindow.destroy();
+  }
+  mainWindow = null;
+
+  const srv = embeddedServer;
+  embeddedServer = null;
+  if (srv) {
+    await Promise.race([
+      srv.close().catch(() => {}),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+    ]);
+  }
+
+  app.exit(0);
+}
+
 function createTray(checkForUpdates: () => void): void {
-  const iconDataUrl =
-    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAWElEQVQ4T2NkYGD4z0ABYBw1gGE0DBgZGBj+MzIy/qek5P9Pbsn/n5qa/z85Of8/JSn/Pzk5/z+5Jf8/JSX/f0pK/v9kZPz/5OT8/+SW/P+UlPz/ycn5/6EBACjEGB8r9u8xAAAAAElFTkSuQmCC';
-  tray = new Tray(nativeImage.createFromDataURL(iconDataUrl));
-  tray.setToolTip('OmniDesk MCP v1.2.0 — Windows Computer Use Server (127.0.0.1:3840)');
+  const { trayIconPath } = resolveEmbeddedPaths();
+  const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
+  tray = new Tray(trayIcon);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.2.1'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(checkForUpdates));
-  tray.on('double-click', () => {
-    mainWindow?.show();
-    mainWindow?.focus();
-  });
+  tray.on('click', () => showMainConsole());
+  tray.on('double-click', () => showMainConsole());
 }
 
 app.on('second-instance', () => {
-  if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-  }
+  showMainConsole();
 });
 
 app.whenReady().then(async () => {
@@ -286,14 +357,15 @@ app.whenReady().then(async () => {
   createMainWindow(startMinimized);
   overlayController = createDesktopOverlayController(DESKTOP_PORT, {
     onOpenProviderSettings: () => {
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        createMainWindow();
-      }
-      if (mainWindow) {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.loadURL(`http://127.0.0.1:${DESKTOP_PORT}/?tab=settings`).catch(() => {});
-        mainWindow.show();
-        mainWindow.focus();
+      showMainConsole();
+      mainWindow?.loadURL(`http://127.0.0.1:${DESKTOP_PORT}/?tab=settings`).catch(() => {});
+    },
+    onOpenConsole: () => {
+      showMainConsole();
+    },
+    onPillVisibilityChanged: () => {
+      if (tray) {
+        tray.setContextMenu(buildTrayMenu(() => updater.checkNow().catch(() => {})));
       }
     },
   });
@@ -369,13 +441,16 @@ app.whenReady().then(async () => {
 
 app.on('will-quit', () => {
   globalShortcut.unregisterAll();
+  if (tray && !tray.isDestroyed()) {
+    tray.destroy();
+    tray = null;
+  }
   overlayController?.destroy();
+  overlayController = null;
 });
 
-app.on('before-quit', async () => {
-  isQuitting = true;
-  overlayController?.destroy();
-  if (embeddedServer) {
-    await embeddedServer.close().catch(() => {});
-  }
+app.on('before-quit', (event) => {
+  if (isQuitting) return;
+  event.preventDefault();
+  void quitApplication();
 });

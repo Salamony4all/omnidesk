@@ -18,6 +18,7 @@ export interface LockAcquireRequest {
   taskGoal: string;
   requiresForeground?: boolean;
   allowDuringPauseForUser?: boolean;
+  parentTaskId?: string;
 }
 
 export interface LockHandle {
@@ -203,6 +204,35 @@ export class PriorityArbiter extends EventEmitter {
       throw new Error(
         'External MCP host execution is currently paused by the user ("Force Pause Host"). Resume host access in the OmniDesk Console to continue.',
       );
+    }
+
+    // Allow re-entrant child tool execution within the currently active parent task
+    if (
+      req.parentTaskId &&
+      this.state.activeTaskId === req.parentTaskId &&
+      this.state.activeController === req.source &&
+      this.activeAbortController
+    ) {
+      const previousOverlay = this.state.overlayState;
+      if (req.requiresForeground && !this.state.pauseForUser) {
+        this.state.overlayState = 'foreground';
+        this.touch();
+      }
+      let released = false;
+      return {
+        taskId: req.parentTaskId,
+        signal: this.activeAbortController.signal,
+        release: () => {
+          if (released) return;
+          released = true;
+          if (this.state.activeTaskId === req.parentTaskId && !this.state.pauseForUser) {
+            this.state.overlayState =
+              previousOverlay === 'idle' ? 'background' : previousOverlay;
+            this.state.humanIdleYielding = false;
+            this.touch();
+          }
+        },
+      };
     }
 
     const incomingRank = PRIORITY_RANK[req.source];

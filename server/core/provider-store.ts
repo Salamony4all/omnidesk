@@ -12,6 +12,7 @@ import type {
   ProviderVerificationTelemetry,
 } from '../../shared/types.ts';
 import { ensureDataDir, safeResolveInside } from './env-sanitizer.ts';
+import { pickPreferredGoogleModel } from '../agent/computer-use.ts';
 
 interface EncryptedSecret {
   iv: string;
@@ -345,7 +346,10 @@ export class ProviderStore {
       entry.models = params.models;
       const stillValid = params.models.some((m) => m.id === entry.selectedModel);
       if (!entry.selectedModel || !stillValid) {
-        entry.selectedModel = params.models[0].id;
+        entry.selectedModel =
+          params.provider === 'google'
+            ? pickPreferredGoogleModel(params.models)
+            : params.models[0].id;
       }
     }
 

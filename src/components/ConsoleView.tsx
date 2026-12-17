@@ -8,7 +8,6 @@ import {
   Mic,
   MicOff,
   PanelRight,
-  Plus,
   Radio,
   ShieldAlert,
 } from 'lucide-react';
@@ -45,18 +44,92 @@ interface ConsoleViewProps {
   onToggleLiveVoice: () => void;
   composerValue: string;
   onComposerChange: (val: string) => void;
+  showFloatingPill?: boolean;
 }
 
-const SLASH_COMMANDS = [
-  { cmd: '/compile', label: '/compile', desc: 'Compile stable UI elements' },
-  { cmd: '/click Run Build Task', label: '/click', desc: 'Smart-click element by label' },
-  { cmd: '/expect Deployed', label: '/expect', desc: 'Verify UI state expectation' },
-  { cmd: '/pause', label: '/pause', desc: 'Pause for human handoff' },
-  { cmd: '/inspect', label: '/inspect', desc: 'Capture desktop state' },
-  { cmd: '/server', label: '/server', desc: 'Start background dev server' },
-  { cmd: '/cdp http://127.0.0.1:5173', label: '/cdp', desc: 'Control Chrome via CDP' },
-  { cmd: '/abort', label: '/abort', desc: 'Stop active automation' },
-];
+function renderInlineFormatting(line: string, keyPrefix: string) {
+  const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((token, idx) => {
+    if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+      return (
+        <strong key={`${keyPrefix}-${idx}`} className="font-semibold text-zinc-900 dark:text-zinc-100">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+      return (
+        <code
+          key={`${keyPrefix}-${idx}`}
+          className="font-mono text-[12px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-white/[0.08] text-zinc-800 dark:text-zinc-200"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={`${keyPrefix}-${idx}`}>{token}</span>;
+  });
+}
+
+function FormattedMessageText({ text }: { text: string }) {
+  const blocks = text.split(/(```[\s\S]*?```)/g);
+  return (
+    <div className="space-y-2 text-sm leading-relaxed text-zinc-700 dark:text-zinc-200 break-words">
+      {blocks.map((block, bIdx) => {
+        if (block.startsWith('```') && block.endsWith('```')) {
+          const inner = block.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, '');
+          return (
+            <pre
+              key={`code-${bIdx}`}
+              className="text-xs font-mono bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.08] rounded-xl p-3 overflow-x-auto text-zinc-800 dark:text-zinc-200"
+            >
+              {inner.trim()}
+            </pre>
+          );
+        }
+        const lines = block.split('\n');
+        return (
+          <div key={`txt-${bIdx}`} className="space-y-1">
+            {lines.map((rawLine, lIdx) => {
+              const trimmed = rawLine.trim();
+              if (!trimmed) return <div key={`sp-${lIdx}`} className="h-1" />;
+              if (/^-{3,}$/.test(trimmed)) {
+                return <hr key={`hr-${lIdx}`} className="border-zinc-200 dark:border-white/[0.08] my-2" />;
+              }
+              const headingMatch = trimmed.match(/^#{1,3}\s+(.+)$/);
+              if (headingMatch) {
+                return (
+                  <div
+                    key={`h-${lIdx}`}
+                    className="font-medium text-zinc-900 dark:text-zinc-100 pt-1"
+                  >
+                    {renderInlineFormatting(headingMatch[1], `h-${bIdx}-${lIdx}`)}
+                  </div>
+                );
+              }
+              const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+              if (bulletMatch) {
+                return (
+                  <div key={`li-${lIdx}`} className="flex items-start gap-2 pl-1">
+                    <span className="text-zinc-400 select-none">•</span>
+                    <span className="flex-1">
+                      {renderInlineFormatting(bulletMatch[1], `li-${bIdx}-${lIdx}`)}
+                    </span>
+                  </div>
+                );
+              }
+              return (
+                <p key={`p-${lIdx}`} className="whitespace-pre-wrap">
+                  {renderInlineFormatting(rawLine, `p-${bIdx}-${lIdx}`)}
+                </p>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 export function ConsoleView({
   messages,
@@ -82,33 +155,20 @@ export function ConsoleView({
   onToggleLiveVoice,
   composerValue,
   onComposerChange,
+  showFloatingPill = true,
 }: ConsoleViewProps) {
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
-  const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const slashMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, arbiter.pendingConfirmation?.id, arbiter.pauseForUser?.id]);
 
-  useEffect(() => {
-    if (!slashMenuOpen) return;
-    const onPointerDown = (ev: MouseEvent) => {
-      if (slashMenuRef.current && !slashMenuRef.current.contains(ev.target as Node)) {
-        setSlashMenuOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
-  }, [slashMenuOpen]);
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = composerValue.trim();
     if (!trimmed || sending) return;
-    setSlashMenuOpen(false);
     onComposerChange('');
     await onSendMessage(trimmed);
   };
@@ -139,31 +199,13 @@ export function ConsoleView({
       <div className="relative flex-1 min-h-0 flex flex-col">
         {isFreshWelcome ? (
           <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
-            <div className="max-w-md space-y-4">
+            <div className="max-w-md space-y-2.5">
               <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
                 Ready when you are.
               </h1>
               <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                Type an instruction, run a slash command, or let a connected MCP host take control.
+                Ask anything — OmniDesk can see your screen and act directly on your PC or browser.
               </p>
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
-                {(
-                  [
-                    { label: 'Compile UI', cmd: '/compile' },
-                    { label: 'Inspect Desktop', cmd: '/inspect' },
-                    { label: 'Launch Server', cmd: '/server' },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.cmd}
-                    type="button"
-                    onClick={() => onSendMessage(item.cmd)}
-                    className="px-3.5 py-1.5 rounded-full border border-zinc-200 dark:border-white/[0.1] text-xs font-medium text-zinc-600 dark:text-zinc-300 hover:bg-zinc-50 hover:text-zinc-900 dark:hover:bg-white/[0.06] dark:hover:text-white transition-colors"
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
             </div>
           </div>
         ) : (
@@ -228,15 +270,13 @@ export function ConsoleView({
                       </time>
                     </div>
 
-                    <p
-                      className={`text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                        isUser
-                          ? 'text-zinc-900 dark:text-white bg-zinc-100 dark:bg-white/[0.06] rounded-2xl px-4 py-2 inline-block max-w-full'
-                          : 'text-zinc-700 dark:text-zinc-200'
-                      }`}
-                    >
-                      {item.text}
-                    </p>
+                    {isUser ? (
+                      <p className="text-sm leading-relaxed whitespace-pre-wrap break-words text-zinc-900 dark:text-white bg-zinc-100 dark:bg-white/[0.06] rounded-2xl px-4 py-2 inline-block max-w-full">
+                        {item.text}
+                      </p>
+                    ) : (
+                      <FormattedMessageText text={item.text} />
+                    )}
 
                     {verification && verification.status === 'DEVIATION' && (
                       <div className="mt-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
@@ -306,21 +346,23 @@ export function ConsoleView({
           </div>
         )}
 
-        {/* Whisper-Quiet Collapsed Floating Capsule (bottom-right) */}
-        <div className="pointer-events-none absolute bottom-3 right-5 z-20 flex justify-end">
-          <div className="pointer-events-auto">
-            <FloatingStatusPill
-              arbiter={arbiter}
-              onTogglePauseHost={onTogglePauseHost}
-              onAbortAll={onAbortAll}
-              onHardStop={onHardStop}
-              onResumeHardStop={onResumeHardStop}
-              onToggleHostMode={onToggleHostMode}
-              onChangeSafetyPolicy={onChangeSafetyPolicy}
-              onOpenProviderSettings={onOpenProviderSettings}
-            />
+        {/* Whisper-Quiet Collapsed Floating Capsule (hidden when native OS capsule is active) */}
+        {showFloatingPill && (
+          <div className="pointer-events-none absolute bottom-3 right-5 z-20 flex justify-end">
+            <div className="pointer-events-auto">
+              <FloatingStatusPill
+                arbiter={arbiter}
+                onTogglePauseHost={onTogglePauseHost}
+                onAbortAll={onAbortAll}
+                onHardStop={onHardStop}
+                onResumeHardStop={onResumeHardStop}
+                onToggleHostMode={onToggleHostMode}
+                onChangeSafetyPolicy={onChangeSafetyPolicy}
+                onOpenProviderSettings={onOpenProviderSettings}
+              />
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Interactive Roadblock Handoff Card */}
@@ -373,34 +415,7 @@ export function ConsoleView({
 
       {/* Absolute-Simplicity Single Rounded Composer */}
       <div className="px-5 sm:px-8 pt-2 pb-5 bg-white dark:bg-[#09090B]">
-        <div ref={slashMenuRef} className="relative max-w-2xl mx-auto">
-          {slashMenuOpen && (
-            <div
-              data-testid="slash-command-menu"
-              className="absolute bottom-full left-0 mb-2 w-72 rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#111114] shadow-xl overflow-hidden py-1.5 z-30"
-            >
-              {SLASH_COMMANDS.map((item) => (
-                <button
-                  key={item.cmd}
-                  type="button"
-                  onClick={() => {
-                    onComposerChange(item.cmd);
-                    setSlashMenuOpen(false);
-                    inputRef.current?.focus();
-                  }}
-                  className="w-full px-3.5 py-2 text-left flex items-center justify-between gap-3 hover:bg-zinc-50 dark:hover:bg-white/[0.05] transition-colors"
-                >
-                  <span className="font-mono text-xs text-zinc-900 dark:text-zinc-100">
-                    {item.label}
-                  </span>
-                  <span className="text-[11px] text-zinc-400 dark:text-zinc-500 truncate">
-                    {item.desc}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-
+        <div className="relative max-w-2xl mx-auto">
           {liveStatus && liveActive && (
             <p className="text-[11px] text-sky-600 dark:text-sky-400 px-2 pb-1.5">{liveStatus}</p>
           )}
@@ -409,21 +424,6 @@ export function ConsoleView({
             onSubmit={handleSubmit}
             className="flex items-center gap-1.5 rounded-2xl bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200/90 dark:border-white/[0.09] focus-within:border-zinc-400 dark:focus-within:border-white/[0.22] px-2.5 py-2 shadow-xs transition-colors"
           >
-            <button
-              type="button"
-              onClick={() => setSlashMenuOpen((v) => !v)}
-              aria-label="Slash commands"
-              aria-expanded={slashMenuOpen}
-              title="Insert slash command"
-              className={`w-8 h-8 rounded-full inline-flex items-center justify-center transition-colors shrink-0 ${
-                slashMenuOpen
-                  ? 'bg-zinc-200 text-zinc-900 dark:bg-white/[0.12] dark:text-white'
-                  : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
-              }`}
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-
             <button
               type="button"
               onClick={onToggleInspector}
@@ -440,20 +440,15 @@ export function ConsoleView({
             </button>
 
             <label htmlFor="console-prompt-input" className="sr-only">
-              Type a command or prompt
+              Ask OmniDesk anything
             </label>
             <input
               ref={inputRef}
               id="console-prompt-input"
               type="text"
               value={composerValue}
-              onChange={(e) => {
-                const v = e.target.value;
-                onComposerChange(v);
-                if (v === '/') setSlashMenuOpen(true);
-                else if (slashMenuOpen && !v.startsWith('/')) setSlashMenuOpen(false);
-              }}
-              placeholder="Ask OmniDesk or type / for commands..."
+              onChange={(e) => onComposerChange(e.target.value)}
+              placeholder="Ask OmniDesk anything..."
               className="flex-1 min-w-0 bg-transparent px-1.5 py-1 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
             />
 

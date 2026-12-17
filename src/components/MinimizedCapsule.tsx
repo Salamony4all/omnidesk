@@ -192,14 +192,14 @@ export function MinimizedCapsule({
           {/* Inline Prompt Input */}
           <form onSubmit={handleSubmit} className="flex-1 flex items-center gap-1 min-w-0">
             <label htmlFor="capsule-prompt-input" className="sr-only">
-              Ask OmniDesk or run a command
+              Ask OmniDesk anything
             </label>
             <input
               id="capsule-prompt-input"
               type="text"
               value={composerValue}
               onChange={(e) => onComposerChange(e.target.value)}
-              placeholder="Ask OmniDesk or /cmd..."
+              placeholder="Ask OmniDesk anything..."
               className="flex-1 min-w-0 bg-transparent px-2 py-1.5 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
             />
             {composerValue.trim() && (

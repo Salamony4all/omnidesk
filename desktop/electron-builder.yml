@@ -13,6 +13,10 @@ files:
 extraResources:
   - from: bin/omnidesk-mcp.cmd
     to: bin/omnidesk-mcp.cmd
+  - from: build/icon.ico
+    to: assets/icon.ico
+  - from: build/tray-icon.png
+    to: assets/tray-icon.png
   - from: ../dist
     to: web
   - from: ../dist-server
@@ -23,6 +27,7 @@ extraResources:
 asar: true
 
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch:

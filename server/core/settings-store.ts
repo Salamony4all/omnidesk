@@ -14,6 +14,7 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
   hostMode: 'direct',
   safetyPolicy: 'confirm_risky',
   noVision: false,
+  autoObserveScreen: true,
   hardStopped: false,
   maxSteps: 15,
   allowedLocalhostPorts: [3000, 3840, 4173, 5173, 8000, 8080, 9222],
@@ -44,6 +45,7 @@ export class SettingsStore {
     return {
       ...this.persisted,
       noVision: visionForcedDisabledByEnv || Boolean(this.persisted.noVision),
+      autoObserveScreen: this.persisted.autoObserveScreen !== false,
       hardStopped: Boolean(this.persisted.hardStopped),
       allowedLocalhostPorts: [...this.persisted.allowedLocalhostPorts],
       voice: { ...this.persisted.voice },

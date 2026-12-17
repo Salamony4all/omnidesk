@@ -1,10 +1,18 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('omnideskPill', {
-  setExpanded: (expanded: boolean) => {
-    ipcRenderer.send('omnidesk:pill-resize', Boolean(expanded));
+  setExpanded: (mode: boolean | 'none' | 'models' | 'prompt') => {
+    const normalized =
+      typeof mode === 'string' ? mode : mode ? 'models' : 'none';
+    ipcRenderer.send('omnidesk:pill-resize', normalized);
   },
   openProviderSettings: () => {
     ipcRenderer.send('omnidesk:open-provider-settings');
+  },
+  openConsole: () => {
+    ipcRenderer.send('omnidesk:open-console');
+  },
+  hidePill: () => {
+    ipcRenderer.send('omnidesk:hide-pill');
   },
 });

@@ -41,6 +41,7 @@ export function SettingsView({
   const [voiceName, setVoiceName] = useState(settings.voice.voiceName);
   const [channel, setChannel] = useState(settings.updates.channel);
   const [launchAtStartup, setLaunchAtStartup] = useState(settings.updates.launchAtStartup);
+  const [autoObserveScreen, setAutoObserveScreen] = useState(settings.autoObserveScreen !== false);
   const [noVision, setNoVision] = useState(settings.noVision);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
@@ -53,6 +54,7 @@ export function SettingsView({
 
     await onSaveSettings({
       hostMode,
+      autoObserveScreen,
       noVision,
       maxSteps: Number(maxSteps) || 15,
       allowedLocalhostPorts: parsedPorts.length > 0 ? parsedPorts : [3000, 3840, 5173],
@@ -191,6 +193,27 @@ export function SettingsView({
                         className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-56"
                       />
                     </div>
+
+                    <label
+                      htmlFor="auto-observe-toggle"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Auto-Observe Screen on Chat
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Automatically see your active window, UI elements, and screen whenever you send a chat message on Windows.
+                        </p>
+                      </div>
+                      <input
+                        id="auto-observe-toggle"
+                        type="checkbox"
+                        checked={autoObserveScreen}
+                        onChange={(e) => setAutoObserveScreen(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
 
                     <label
                       htmlFor="no-vision-toggle"

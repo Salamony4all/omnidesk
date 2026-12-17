@@ -12,6 +12,7 @@ import {
   PROVIDER_CATALOG,
   type ProviderStore,
 } from '../core/provider-store.ts';
+import { isDedicatedComputerUseModel, rankGoogleModels } from '../agent/computer-use.ts';
 
 export interface LiveVerificationResponse {
   ok: boolean;
@@ -106,6 +107,9 @@ export function parseGoogleModels(payload: unknown): DiscoveredModel[] {
 
     const tags: ModelCapabilityTag[] = [];
     const lower = id.toLowerCase();
+    if (isDedicatedComputerUseModel(lower)) {
+      tags.push('Computer Use');
+    }
     if (methods.includes('bidiGenerateContent') || lower.includes('live')) {
       tags.push('Live');
     }
@@ -117,7 +121,8 @@ export function parseGoogleModels(payload: unknown): DiscoveredModel[] {
       lower.includes('vision') ||
       lower.includes('gemma-3') ||
       lower.includes('gemma4') ||
-      lower.includes('gemma-4')
+      lower.includes('gemma-4') ||
+      isDedicatedComputerUseModel(lower)
     ) {
       tags.push('Vision');
     }
@@ -129,7 +134,7 @@ export function parseGoogleModels(payload: unknown): DiscoveredModel[] {
 
     result.push({ id, label, provider: 'google', tags, contextWindow });
   }
-  return result.sort((a, b) => a.id.localeCompare(b.id));
+  return rankGoogleModels(result);
 }
 
 export function parseAnthropicModels(payload: unknown): DiscoveredModel[] {

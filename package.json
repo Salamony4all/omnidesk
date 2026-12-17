@@ -1,7 +1,7 @@
 {
   "name": "omnidesk-mcp",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Local-first, text-first Windows Computer Use & Browser Control MCP Server + Desktop Console",
   "type": "module",
   "repository": {
@@ -15,7 +15,7 @@
     "build": "vite build && npm run build:server",
     "build:server": "esbuild server.ts --bundle --platform=node --format=cjs --outfile=dist-server/server.cjs --external:vite && esbuild server/mcp/stdio.ts --bundle --platform=node --format=cjs --outfile=dist-server/mcp-stdio.cjs",
     "preview": "vite preview",
-    "test": "tsx --test server/core/arbiter.test.ts server/core/config-generator.test.ts server/core/safety.test.ts server/core/updater-utils.test.ts server/drivers/ui-compiler.test.ts server/drivers/windows-driver.test.ts server/api/providers.test.ts",
+    "test": "tsx --test server/core/arbiter.test.ts server/core/config-generator.test.ts server/core/safety.test.ts server/core/updater-utils.test.ts server/drivers/ui-compiler.test.ts server/drivers/windows-driver.test.ts server/api/providers.test.ts server/agent/computer-use.test.ts",
     "clean": "rm -rf dist dist-server",
     "lint": "tsc --noEmit"
   },

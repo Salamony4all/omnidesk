@@ -20,7 +20,14 @@ export type KeySlotId = 'free' | 'billed' | 'primary' | 'fallback';
 
 export type GoogleTierPreference = 'free' | 'billed' | 'auto';
 
-export type ModelCapabilityTag = 'Vision' | 'Live' | 'Gemma' | 'Free' | 'Reasoning' | 'Local';
+export type ModelCapabilityTag =
+  | 'Vision'
+  | 'Computer Use'
+  | 'Live'
+  | 'Gemma'
+  | 'Free'
+  | 'Reasoning'
+  | 'Local';
 
 export type ProviderVerificationStatus =
   | 'untested'
@@ -282,6 +289,7 @@ export interface WorkerSettings {
   hostMode: HostOperatingMode;
   safetyPolicy: SafetyPolicy;
   noVision: boolean;
+  autoObserveScreen: boolean;
   hardStopped: boolean;
   maxSteps: number;
   allowedLocalhostPorts: number[];
