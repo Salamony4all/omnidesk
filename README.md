@@ -2,6 +2,16 @@
 
 Local-first, **text-first (with optional opt-in voice)** Windows 11 Computer Use & Browser Control MCP Server + Desktop Console, packaged with an isolated Electron `.exe` installer, system tray shell, click-through screen-edge glow overlay, floating status pill with live model quick-switcher, and GitHub Releases auto-updater wired to `https://github.com/Salamony4all/omnidesk.git`.
 
+## Download for Windows 10 / 11
+
+| Package | Best For | Direct Download |
+| --- | --- | --- |
+| **Windows Installer (NSIS)** | Recommended — installs Start Menu/Desktop shortcuts, system tray, and automatic in-app updates | [**Download `OmniDesk-MCP-Setup-1.2.0.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.2.0/OmniDesk-MCP-Setup-1.2.0.exe) |
+| **Windows Portable** | Run immediately from any folder with zero installation | [**Download `OmniDesk-MCP-Portable-1.2.0.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.2.0/OmniDesk-MCP-Portable-1.2.0.exe) |
+| **All Releases** | Always grab the newest version & release notes | [**Latest Release Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
+
+> **First-Launch Note (Windows SmartScreen):** Because personal GitHub Releases are unsigned by default, Windows Defender SmartScreen may prompt on first run—click **More info → Run anyway** to continue.
+
 ## Priority Model
 
 1. **Priority 1 (Highest) — External MCP Hosts**: Any connected MCP host (ChatGPT / Codex Desktop, Claude Desktop, Google Antigravity IDE/CLI, or any standard MCP client via `stdio` or `Streamable HTTP`) automatically acquires exclusive desktop, dev-server, and Chrome CDP control, pausing lower-priority local chat turns and auto-muting any active Live Voice session unless you click **Force Pause Host**.
