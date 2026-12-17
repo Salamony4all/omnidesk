@@ -43,7 +43,7 @@ export function initDesktopAutoUpdater(bridge: UpdaterRuntimeBridge): {
   autoUpdater.autoInstallOnAppQuit = true;
 
   const owner = process.env.GH_OWNER || 'Salamony4all';
-  const repo = process.env.GH_REPO || 'omnidesk-mcp';
+  const repo = process.env.GH_REPO || 'omnidesk';
   const releaseUrl = `https://github.com/${owner}/${repo}/releases`;
 
   let checking = false;

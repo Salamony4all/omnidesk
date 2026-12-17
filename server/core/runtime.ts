@@ -46,7 +46,7 @@ export interface DesktopUpdateHandlers {
 
 export const OMNIDESK_VERSION = '1.2.0';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
-export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk-mcp';
+export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
 
 const FOREGROUND_DESKTOP_ACTIONS = new Set([

@@ -110865,7 +110865,7 @@ function formatReleaseNotes(rawNotes, fallback) {
 // server/core/runtime.ts
 var OMNIDESK_VERSION = "1.2.0";
 var OMNIDESK_REPO_OWNER = process.env.GH_OWNER || "Salamony4all";
-var OMNIDESK_REPO_NAME = process.env.GH_REPO || "omnidesk-mcp";
+var OMNIDESK_REPO_NAME = process.env.GH_REPO || "omnidesk";
 var OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
 var FOREGROUND_DESKTOP_ACTIONS = /* @__PURE__ */ new Set([
   "click",

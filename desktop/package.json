@@ -6,7 +6,7 @@
   "main": "dist-electron/main.js",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Salamony4all/omnidesk-mcp.git"
+    "url": "https://github.com/Salamony4all/omnidesk.git"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

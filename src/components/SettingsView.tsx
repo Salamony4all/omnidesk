@@ -366,7 +366,7 @@ export function SettingsView({
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
                         >
-                          Salamony4all/omnidesk-mcp
+                          {repoUrl.replace(/^https?:\/\/github\.com\//i, '')}
                           <ExternalLink className="w-3 h-3" />
                         </a>
                       </div>

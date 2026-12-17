@@ -1,6 +1,6 @@
 # OmniDesk MCP (v1.2.0)
 
-Local-first, **text-first (with optional opt-in voice)** Windows 11 Computer Use & Browser Control MCP Server + Desktop Console, packaged with an isolated Electron `.exe` installer, system tray shell, click-through screen-edge glow overlay, floating status pill with live model quick-switcher, and GitHub Releases auto-updater wired to `https://github.com/Salamony4all/omnidesk-mcp.git`.
+Local-first, **text-first (with optional opt-in voice)** Windows 11 Computer Use & Browser Control MCP Server + Desktop Console, packaged with an isolated Electron `.exe` installer, system tray shell, click-through screen-edge glow overlay, floating status pill with live model quick-switcher, and GitHub Releases auto-updater wired to `https://github.com/Salamony4all/omnidesk.git`.
 
 ## Priority Model
 
@@ -78,6 +78,6 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Automated GitHub Releases
 
-Push a semantic version tag (`v1.1.0`, etc.) to `https://github.com/Salamony4all/omnidesk-mcp.git` to trigger `.github/workflows/release-windows.yml` on `windows-latest`, publishing `OmniDesk-MCP-Setup-*.exe`, `OmniDesk-MCP-Portable-*.exe`, `.blockmap`, and `latest.yml` for in-place `electron-updater` upgrades.
+Push a semantic version tag (`v1.2.0`, etc.) or manually run **Release Windows Installer (.exe)** in GitHub Actions on `https://github.com/Salamony4all/omnidesk.git` to build on `windows-latest` and publish `OmniDesk-MCP-Setup-*.exe`, `OmniDesk-MCP-Portable-*.exe`, `.blockmap`, and `latest.yml` for in-place `electron-updater` upgrades.
 
 > **Code Signing Note**: `desktop/electron-builder.yml` sets `verifyUpdateCodeSignature: false` by default so unsigned personal GitHub Releases install cleanly. Flip it to `true` once an Authenticode certificate (`CSC_LINK` / `CSC_KEY_PASSWORD`) is configured.

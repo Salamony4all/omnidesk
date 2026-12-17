@@ -50,6 +50,6 @@ portable:
 publish:
   - provider: github
     owner: ${env.GH_OWNER:-Salamony4all}
-    repo: ${env.GH_REPO:-omnidesk-mcp}
+    repo: ${env.GH_REPO:-omnidesk}
     releaseType: release
     vPrefixedTagName: true
