@@ -1,20 +1,29 @@
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import type {
+  AiCursorEvent,
+  ChatSessionSummary,
   ChatStreamItem,
   ConsoleBootstrapState,
   ControllerSource,
   ExpectationSpec,
   HostOperatingMode,
+  LiveActionStep,
   SafetyPolicy,
   UpdateState,
   VerificationOutcome,
   WorkerSettings,
 } from '../../shared/types.ts';
+import {
+  formatLiveActionLabel,
+  shouldRestoreUserCursor,
+  upsertLiveAction,
+} from '../../shared/action-stream.ts';
 import { PriorityArbiter } from './arbiter.ts';
 import { AuditLogger } from './audit-log.ts';
 import { SettingsStore } from './settings-store.ts';
 import { ProviderStore } from './provider-store.ts';
+import { SessionStore } from './session-store.ts';
 import {
   checkAiAssistantWindowGuard,
   checkSelfPauseInteractionGuard,
@@ -40,6 +49,7 @@ import {
   buildBackendSystemInstruction,
   isDedicatedComputerUseModel,
 } from '../agent/computer-use.ts';
+import { resolveEffectiveMaxSteps } from '../agent/loop-guard.ts';
 import {
   formatReleaseNotes,
   isVersionNewer,
@@ -55,7 +65,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.2.2';
+export const OMNIDESK_VERSION = '1.2.3';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -79,12 +89,14 @@ export interface ToolExecutionContext {
   mode?: HostOperatingMode;
   parentTaskId?: string;
   policyOverride?: SafetyPolicy;
+  userPrompt?: string;
 }
 
 export class OmniDeskRuntime extends EventEmitter {
   readonly arbiter: PriorityArbiter;
   readonly settingsStore: SettingsStore;
   readonly providerStore: ProviderStore;
+  readonly sessionStore: SessionStore;
   readonly auditLogger: AuditLogger;
   readonly windowsDriver: WindowsDesktopDriver;
   readonly uiCompiler: UiCompiler;
@@ -93,7 +105,7 @@ export class OmniDeskRuntime extends EventEmitter {
   readonly workerBrain: WorkerBrain;
 
   private readonly httpPort: number;
-  private readonly messages: ChatStreamItem[] = [];
+  private liveActions: LiveActionStep[] = [];
   private lastVerification: VerificationOutcome | null = null;
   private updateState: UpdateState;
   private desktopUpdateHandlers: DesktopUpdateHandlers | null = null;
@@ -103,6 +115,7 @@ export class OmniDeskRuntime extends EventEmitter {
     this.httpPort = httpPort;
     this.settingsStore = new SettingsStore();
     this.providerStore = new ProviderStore();
+    this.sessionStore = new SessionStore();
     const initial = this.settingsStore.get();
 
     this.arbiter = new PriorityArbiter(
@@ -123,7 +136,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.2.2 — Native Electron screen capture (no Defender script blocks), true minimize-to-capsule, interactive hover chat preview, clean tray quit, and reliable free-tier chat.',
+        'OmniDesk MCP v1.2.3 — Smart auto-compacting sessions with multi-step screenshot pruning, collapsible thinking/tool steps, live capsule action stream, separate virtual AI cursor co-support, dynamic infinite-loop guard, and WinRT OCR + focus reliability upgrades.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -140,7 +153,18 @@ export class OmniDeskRuntime extends EventEmitter {
     });
 
     this.arbiter.on('aborted', ({ reason }) => {
-      if (reason && !/switched model|aborted by console user/i.test(String(reason))) {
+      let changed = false;
+      this.liveActions = this.liveActions.map((step) => {
+        if (step.status === 'running') {
+          changed = true;
+          return { ...step, status: 'aborted' };
+        }
+        return step;
+      });
+      if (changed) {
+        this.broadcast('actions', this.getRecentActions(12));
+      }
+      if (reason && !/switched model|switched session|aborted by console user/i.test(String(reason))) {
         this.pushSystemMessage(`Stopped: ${reason}`);
       }
     });
@@ -157,6 +181,12 @@ export class OmniDeskRuntime extends EventEmitter {
     this.processManager.setAllowedPorts(updated.allowedLocalhostPorts);
     this.broadcast('settings', updated);
     this.emit('settings_changed', updated);
+    if (updated.autoCompactSessions) {
+      const auto = this.sessionStore.autoCompactIfNeeded(undefined, true);
+      if (auto.compacted) {
+        this.broadcastSessionsState(false);
+      }
+    }
     return updated;
   }
 
@@ -195,13 +225,120 @@ export class OmniDeskRuntime extends EventEmitter {
     this.broadcast('navigate', { tab });
   }
 
+  listSessions(): { activeSessionId: string; sessions: ChatSessionSummary[] } {
+    return {
+      activeSessionId: this.sessionStore.getActiveSessionId(),
+      sessions: this.sessionStore.listSummaries(),
+    };
+  }
+
+  private broadcastSessionsState(includeMessages = false): void {
+    const payload = this.listSessions();
+    this.broadcast('sessions', payload);
+    if (includeMessages) {
+      this.broadcast('messages_replaced', this.sessionStore.getActiveMessages(160));
+    }
+  }
+
+  createSession(title?: string): {
+    session: ChatSessionSummary;
+    activeSessionId: string;
+    sessions: ChatSessionSummary[];
+    messages: ChatStreamItem[];
+  } {
+    if (this.arbiter.getState().activeController === 'text_chat') {
+      this.arbiter.abortActive('Switched session');
+    }
+    const session = this.sessionStore.createSession(title);
+    this.liveActions = [];
+    this.broadcast('actions', []);
+    this.broadcastSessionsState(true);
+    return {
+      session,
+      ...this.listSessions(),
+      messages: this.sessionStore.getActiveMessages(160),
+    };
+  }
+
+  switchSession(sessionId: string): {
+    activeSessionId: string;
+    sessions: ChatSessionSummary[];
+    messages: ChatStreamItem[];
+  } | null {
+    if (this.arbiter.getState().activeController === 'text_chat') {
+      this.arbiter.abortActive('Switched session');
+    }
+    const target = this.sessionStore.switchSession(sessionId);
+    if (!target) return null;
+    this.liveActions = [];
+    this.broadcast('actions', []);
+    this.broadcastSessionsState(true);
+    return {
+      ...this.listSessions(),
+      messages: this.sessionStore.getActiveMessages(160),
+    };
+  }
+
+  renameSession(
+    sessionId: string,
+    title: string,
+  ): { session: ChatSessionSummary; activeSessionId: string; sessions: ChatSessionSummary[] } | null {
+    const renamed = this.sessionStore.renameSession(sessionId, title);
+    if (!renamed) return null;
+    this.broadcastSessionsState(false);
+    return {
+      session: renamed,
+      ...this.listSessions(),
+    };
+  }
+
+  compactSession(
+    sessionId?: string,
+    force = true,
+  ): {
+    compacted: boolean;
+    savedNow: number;
+    session: ChatSessionSummary;
+    activeSessionId: string;
+    sessions: ChatSessionSummary[];
+  } {
+    const res = this.sessionStore.compactSession(sessionId, { force });
+    this.broadcastSessionsState(false);
+    return {
+      compacted: res.compacted,
+      savedNow: res.savedNow,
+      session: res.summary,
+      ...this.listSessions(),
+    };
+  }
+
+  deleteSession(sessionId: string): {
+    deleted: boolean;
+    activeSessionId: string;
+    sessions: ChatSessionSummary[];
+    messages: ChatStreamItem[];
+  } {
+    const deletingActive = this.sessionStore.getActiveSessionId() === sessionId;
+    if (deletingActive && this.arbiter.getState().activeController === 'text_chat') {
+      this.arbiter.abortActive('Switched session');
+    }
+    const res = this.sessionStore.deleteSession(sessionId);
+    this.broadcastSessionsState(deletingActive);
+    return {
+      deleted: res.deleted,
+      ...this.listSessions(),
+      messages: this.sessionStore.getActiveMessages(160),
+    };
+  }
+
   getRecentMessages(limit = 6): Array<{
     id: string;
     role: ChatStreamItem['role'];
     text: string;
     timestamp: string;
   }> {
-    return this.messages
+    return this.sessionStore
+      .getActiveMessages(200)
       .filter((m) => Boolean(m.text && m.text.trim()) && !m.toolCall)
       .slice(-limit)
       .map((m) => ({
@@ -210,6 +347,21 @@ export class OmniDeskRuntime extends EventEmitter {
         text: m.text,
         timestamp: m.timestamp,
       }));
+  }
+
+  getRecentActions(limit = 8): LiveActionStep[] {
+    return this.liveActions.slice(-limit).map((a) => ({ ...a }));
+  }
+
+  private recordLiveAction(step: LiveActionStep): void {
+    this.liveActions = upsertLiveAction(this.liveActions, step, 12);
+    this.broadcast('action_event', step);
+  }
+
+  private emitAiCursor(event: AiCursorEvent): void {
+    if (!this.getSettings().coSupportCursor) return;
+    this.emit('ai_cursor', event);
+    this.broadcast('ai_cursor', event);
   }
 
   registerDesktopUpdateHandlers(handlers: DesktopUpdateHandlers): void {
@@ -384,7 +536,10 @@ export class OmniDeskRuntime extends EventEmitter {
       lastCompiledUi: this.uiCompiler.getLastCompiled(),
       lastVerification: this.lastVerification,
       auditLogs: this.auditLogger.list(80),
-      messages: this.messages.slice(-100),
+      activeSessionId: this.sessionStore.getActiveSessionId(),
+      sessions: this.sessionStore.listSummaries(),
+      messages: this.sessionStore.getActiveMessages(160),
+      recentActions: this.getRecentActions(12),
       updateState: this.getUpdateState(),
     };
   }
@@ -395,11 +550,12 @@ export class OmniDeskRuntime extends EventEmitter {
       timestamp: new Date().toISOString(),
       ...item,
     };
-    this.messages.push(full);
-    if (this.messages.length > 200) {
-      this.messages.shift();
+    this.sessionStore.appendMessage(full);
+    if (full.role === 'assistant' && !full.toolCall && this.getSettings().autoCompactSessions) {
+      this.sessionStore.autoCompactIfNeeded(undefined, true);
     }
     this.broadcast('message', full);
+    this.broadcastSessionsState(false);
     return full;
   }
 
@@ -512,6 +668,7 @@ export class OmniDeskRuntime extends EventEmitter {
         explicitlyTargetedWindow:
           (typeof args.window_title === 'string' ? args.window_title : null) ??
           this.windowsDriver.getExplicitlyFocusedWindow(),
+        userPrompt: ctx.userPrompt,
       });
       if (aiGuard.blocked) {
         lock.release();
@@ -554,6 +711,17 @@ export class OmniDeskRuntime extends EventEmitter {
         );
       }
     }
+
+    const liveActionId = `act_${crypto.randomUUID().slice(0, 8)}`;
+    const liveActionStartedAt = new Date().toISOString();
+    const liveActionLabel = formatLiveActionLabel(toolName, args);
+    this.recordLiveAction({
+      id: liveActionId,
+      toolName,
+      label: liveActionLabel,
+      status: 'running',
+      startedAt: liveActionStartedAt,
+    });
 
     try {
       // 1-second Human-Idle Yield for foreground mouse/keyboard input only
@@ -643,11 +811,19 @@ export class OmniDeskRuntime extends EventEmitter {
           const el = found.bestMatch;
           const cx = Math.round(el.bounds.x + el.bounds.width / 2);
           const cy = Math.round(el.bounds.y + el.bounds.height / 2);
+          this.emitAiCursor({
+            x: cx,
+            y: cy,
+            action: 'click',
+            label: `Click "${el.rawName || label}"`,
+            timestamp: new Date().toISOString(),
+          });
           const clickRes = await this.windowsDriver.performAction({
             action: 'click',
             x: cx,
             y: cy,
             element_id: el.element_id,
+            restore_cursor: shouldRestoreUserCursor('click', settings.coSupportCursor),
           });
 
           if (expectSpec) {
@@ -675,7 +851,7 @@ export class OmniDeskRuntime extends EventEmitter {
           break;
         }
         case 'desktop_action': {
-          const actionArgs = { ...(args as unknown as DesktopActionArgs) };
+          const actionArgs: DesktopActionArgs = { ...(args as unknown as DesktopActionArgs) };
           const compiledId = actionArgs.element_id || actionArgs.element_ref;
           if (compiledId && this.uiCompiler.getLastCompiled()) {
             const matched = this.uiCompiler
@@ -685,6 +861,34 @@ export class OmniDeskRuntime extends EventEmitter {
               actionArgs.x = Math.round(matched.bounds.x + matched.bounds.width / 2);
               actionArgs.y = Math.round(matched.bounds.y + matched.bounds.height / 2);
             }
+          }
+
+          actionArgs.restore_cursor = shouldRestoreUserCursor(
+            actionArgs.action,
+            settings.coSupportCursor,
+          );
+
+          if (
+            typeof actionArgs.x === 'number' &&
+            typeof actionArgs.y === 'number' &&
+            (actionArgs.action === 'click' ||
+              actionArgs.action === 'double_click' ||
+              actionArgs.action === 'right_click' ||
+              actionArgs.action === 'middle_click' ||
+              actionArgs.action === 'move' ||
+              actionArgs.action === 'hover' ||
+              actionArgs.action === 'drag' ||
+              actionArgs.action === 'scroll')
+          ) {
+            this.emitAiCursor({
+              x: Math.round(actionArgs.x),
+              y: Math.round(actionArgs.y),
+              toX: typeof actionArgs.to_x === 'number' ? Math.round(actionArgs.to_x) : undefined,
+              toY: typeof actionArgs.to_y === 'number' ? Math.round(actionArgs.to_y) : undefined,
+              action: actionArgs.action,
+              label: liveActionLabel,
+              timestamp: new Date().toISOString(),
+            });
           }
 
           const actRes = await this.windowsDriver.performAction(actionArgs);
@@ -869,6 +1073,15 @@ export class OmniDeskRuntime extends EventEmitter {
       const summary = summarizeResult(toolName, result, verification);
       const status = verification && !verification.verified ? 'deviation' : 'completed';
 
+      this.recordLiveAction({
+        id: liveActionId,
+        toolName,
+        label: summary.length <= 72 ? summary : liveActionLabel,
+        status,
+        startedAt: liveActionStartedAt,
+        durationMs,
+      });
+
       this.auditLogger.record({
         source: ctx.source,
         hostName: ctx.hostName,
@@ -901,12 +1114,23 @@ export class OmniDeskRuntime extends EventEmitter {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const durationMs = Date.now() - startMs;
+      const failStatus = lock.signal.aborted ? 'aborted' : 'error';
+
+      this.recordLiveAction({
+        id: liveActionId,
+        toolName,
+        label: liveActionLabel,
+        status: failStatus,
+        startedAt: liveActionStartedAt,
+        durationMs,
+      });
+
       this.auditLogger.record({
         source: ctx.source,
         hostName: ctx.hostName,
         toolName,
         mode: ctx.mode,
-        status: lock.signal.aborted ? 'aborted' : 'error',
+        status: failStatus,
         durationMs,
         argsSummary: JSON.stringify(args).slice(0, 240),
         resultSummary: msg,
@@ -921,7 +1145,7 @@ export class OmniDeskRuntime extends EventEmitter {
           name: toolName,
           args,
           result: { error: msg },
-          status: lock.signal.aborted ? 'aborted' : 'error',
+          status: failStatus,
           durationMs,
           mode: ctx.mode,
         },
@@ -977,7 +1201,7 @@ export class OmniDeskRuntime extends EventEmitter {
     parentCtx: ToolExecutionContext,
     policyOverride?: SafetyPolicy,
   ): Promise<Record<string, unknown>> {
-    const stepsLimit = Math.min(Math.max(maxSteps, 1), 25);
+    const { limit: stepsLimit } = resolveEffectiveMaxSteps(maxSteps, this.getSettings().maxSteps);
     const settings = this.getSettings();
     const noVision = isVisionDisabled(settings.noVision);
     const stepsLog: string[] = [];
@@ -1116,7 +1340,7 @@ export class OmniDeskRuntime extends EventEmitter {
     parentTaskId: string,
     parentCtx: ToolExecutionContext,
   ): Promise<Record<string, unknown>> {
-    const stepsLimit = Math.min(Math.max(maxSteps, 1), 25);
+    const { limit: stepsLimit } = resolveEffectiveMaxSteps(maxSteps, this.getSettings().maxSteps);
     const settings = this.getSettings();
     const noVision = isVisionDisabled(settings.noVision);
     const stepsLog: string[] = [];
@@ -1246,14 +1470,13 @@ export class OmniDeskRuntime extends EventEmitter {
       throw new Error('Prompt cannot be empty.');
     }
 
-    // Collect prior conversation turns before appending the current message
-    const history: ConversationTurn[] = this.messages
-      .filter(
-        (m): m is ChatStreamItem & { role: 'user' | 'assistant' } =>
-          (m.role === 'user' || m.role === 'assistant') && !m.toolCall && Boolean(m.text.trim()),
-      )
-      .slice(-10)
-      .map((m) => ({ role: m.role, text: m.text }));
+    // Prepare token-budgeted conversation history + rolling memory (auto-compacting if needed)
+    // before appending the new user message.
+    const sessionCtx = this.sessionStore.prepareModelContext({
+      autoCompact: this.getSettings().autoCompactSessions,
+    });
+    const history: ConversationTurn[] = sessionCtx.history;
+    const sessionMemory = sessionCtx.memoryBlock;
 
     this.pushMessage({ role: 'user', text: prompt });
 
@@ -1315,6 +1538,7 @@ export class OmniDeskRuntime extends EventEmitter {
         providerStore: this.providerStore,
         snapshot,
         history,
+        sessionMemory,
         screenContextText,
         systemInstruction,
         prompt,
@@ -1356,6 +1580,7 @@ export class OmniDeskRuntime extends EventEmitter {
             source: 'text_chat',
             mode: this.arbiter.getState().hostMode,
             parentTaskId: lock.taskId,
+            userPrompt: prompt,
           });
           const freshSnap = noVision ? null : this.windowsDriver.getLastSnapshot();
           const dataObj =
@@ -1363,7 +1588,7 @@ export class OmniDeskRuntime extends EventEmitter {
               ? (rawResult as Record<string, unknown>)
               : { value: rawResult };
           return {
-            ok: true,
+            ok: dataObj.ok !== false,
             summary: summarizeResult(toolName, rawResult),
             data: dataObj,
             snapshot: freshSnap,

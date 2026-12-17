@@ -19,6 +19,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -28,6 +29,15 @@ public static class OmniDeskWin32Input {
 
     [DllImport("user32.dll")]
     public static extern bool SetProcessDPIAware();
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct POINT {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern bool GetCursorPos(out POINT lpPoint);
 
     [DllImport("user32.dll")]
     public static extern bool SetCursorPos(int X, int Y);
@@ -63,6 +73,21 @@ public static class OmniDeskWin32Input {
 
     [DllImport("user32.dll")]
     public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    public static extern bool AllowSetForegroundWindow(int dwProcessId);
 
     [DllImport("user32.dll")]
     public static extern short VkKeyScanW(char ch);
@@ -145,14 +170,30 @@ public static class OmniDeskWin32Input {
     public class WindowMatch {
         public IntPtr Handle;
         public string Title;
+        public string ProcessName;
+        public bool Minimized;
     }
 
-    public static WindowMatch FindWindowByTitle(string query) {
-        if (string.IsNullOrWhiteSpace(query)) return null;
-        string needle = query.Trim();
-        WindowMatch best = null;
-        int bestScore = int.MaxValue;
+    private static string ResolveProcessAlias(string query) {
+        string q = query.Trim().ToLowerInvariant();
+        if (q == "google chrome" || q == "chrome") return "chrome";
+        if (q == "microsoft edge" || q == "edge") return "msedge";
+        if (q == "firefox" || q == "mozilla firefox") return "firefox";
+        if (q == "brave" || q == "brave browser") return "brave";
+        if (q == "claude" || q == "claude desktop") return "claude";
+        if (q == "chatgpt" || q == "chatgpt desktop") return "chatgpt";
+        if (q == "antigravity") return "antigravity";
+        if (q == "vs code" || q == "vscode" || q == "visual studio code") return "code";
+        if (q == "terminal" || q == "windows terminal") return "windowsterminal";
+        if (q == "file explorer" || q == "explorer") return "explorer";
+        if (q == "notepad") return "notepad";
+        if (q == "calculator" || q == "calc") return "calculatorapp";
+        return "";
+    }
 
+    public static List<WindowMatch> ListVisibleWindows() {
+        var list = new List<WindowMatch>();
+        var procCache = new Dictionary<int, string>();
         EnumWindows(delegate (IntPtr hWnd, IntPtr lParam) {
             if (!IsWindowVisible(hWnd)) return true;
             int len = GetWindowTextLength(hWnd);
@@ -161,20 +202,111 @@ public static class OmniDeskWin32Input {
             GetWindowText(hWnd, sb, sb.Capacity);
             string title = sb.ToString();
             if (string.IsNullOrWhiteSpace(title)) return true;
-            if (title == "OmniDesk Capsule" || title == "OmniDesk Edge Glow") return true;
+            if (title == "OmniDesk Capsule" || title == "OmniDesk Edge Glow" || title == "Program Manager") return true;
 
-            int idx = title.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
-            if (idx >= 0) {
-                int score = (string.Equals(title, needle, StringComparison.OrdinalIgnoreCase) ? 0 : 1000) + idx * 10 + title.Length;
-                if (score < bestScore) {
-                    bestScore = score;
-                    best = new WindowMatch { Handle = hWnd, Title = title };
-                }
+            uint pidUint = 0;
+            GetWindowThreadProcessId(hWnd, out pidUint);
+            int pid = (int)pidUint;
+            string procName;
+            if (!procCache.TryGetValue(pid, out procName)) {
+                try { procName = Process.GetProcessById(pid).ProcessName; } catch { procName = ""; }
+                procCache[pid] = procName;
             }
+            list.Add(new WindowMatch {
+                Handle = hWnd,
+                Title = title,
+                ProcessName = procName,
+                Minimized = IsIconic(hWnd)
+            });
             return true;
         }, IntPtr.Zero);
+        return list;
+    }
+
+    public static WindowMatch FindWindowByTitle(string query) {
+        if (string.IsNullOrWhiteSpace(query)) return null;
+        string needle = query.Trim();
+        string lowerNeedle = needle.ToLowerInvariant();
+        string aliasProc = ResolveProcessAlias(needle);
+        bool wantsOmniDeskConsole = lowerNeedle.Contains("omnidesk") && (lowerNeedle.Contains("console") || lowerNeedle.Contains("control") || lowerNeedle == "omnidesk" || lowerNeedle == "omnidesk mcp");
+        string[] tokens = lowerNeedle.Split(new char[] { ' ', '-', '|', '_' }, StringSplitOptions.RemoveEmptyEntries);
+
+        var windows = ListVisibleWindows();
+        WindowMatch best = null;
+        int bestScore = int.MaxValue;
+
+        foreach (var w in windows) {
+            bool isOwnConsole = w.Title.IndexOf("OmniDesk MCP", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                w.Title.IndexOf("Windows Computer Use", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (isOwnConsole && !wantsOmniDeskConsole) continue;
+
+            int score = int.MaxValue;
+            int titleIdx = w.Title.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
+            if (titleIdx >= 0) {
+                score = (string.Equals(w.Title, needle, StringComparison.OrdinalIgnoreCase) ? 0 : 1000) + titleIdx * 10 + w.Title.Length;
+            } else if (!string.IsNullOrEmpty(aliasProc) && string.Equals(w.ProcessName, aliasProc, StringComparison.OrdinalIgnoreCase)) {
+                score = 2500 + w.Title.Length;
+            } else if (!string.IsNullOrEmpty(w.ProcessName) &&
+                (string.Equals(w.ProcessName, needle, StringComparison.OrdinalIgnoreCase) ||
+                 w.ProcessName.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)) {
+                score = 3000 + w.Title.Length;
+            } else if (tokens.Length >= 2) {
+                bool allMatched = true;
+                string haystack = (w.Title + " " + w.ProcessName).ToLowerInvariant();
+                foreach (string tok in tokens) {
+                    if (tok.Length < 2) continue;
+                    if (!haystack.Contains(tok)) { allMatched = false; break; }
+                }
+                if (allMatched) {
+                    score = 3500 + w.Title.Length;
+                }
+            }
+
+            if (score < bestScore) {
+                if (w.Minimized) score += 200; // Prefer non-minimized window when tied
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = w;
+                }
+            }
+        }
 
         return best;
+    }
+
+    public static bool ActivateWindowReliably(IntPtr hWnd) {
+        if (hWnd == IntPtr.Zero) return false;
+        if (IsIconic(hWnd)) {
+            ShowWindow(hWnd, 9); // SW_RESTORE
+        } else {
+            ShowWindow(hWnd, 5); // SW_SHOW
+        }
+
+        IntPtr fg = GetForegroundWindow();
+        uint unusedPid;
+        uint fgThread = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out unusedPid) : 0;
+        uint curThread = GetCurrentThreadId();
+        bool attached = false;
+
+        try {
+            AllowSetForegroundWindow(-1);
+            if (fgThread != 0 && fgThread != curThread) {
+                attached = AttachThreadInput(curThread, fgThread, true);
+            }
+            BringWindowToTop(hWnd);
+            SwitchToThisWindow(hWnd, true);
+            SetForegroundWindow(hWnd);
+        } finally {
+            if (attached) {
+                AttachThreadInput(curThread, fgThread, false);
+            }
+        }
+
+        if (GetForegroundWindow() == hWnd) return true;
+        System.Threading.Thread.Sleep(60);
+        SwitchToThisWindow(hWnd, true);
+        SetForegroundWindow(hWnd);
+        return GetForegroundWindow() == hWnd;
     }
 
     private static bool IsExtendedKey(ushort vk) {
@@ -347,7 +479,131 @@ public static class OmniDeskWin32Input {
 $action = [string]$payload.action
 $x = if ($null -ne $payload.x) { [int]$payload.x } else { 0 }
 $y = if ($null -ne $payload.y) { [int]$payload.y } else { 0 }
+$restoreCursor = ($payload.restore_cursor -eq $true)
+$savedPoint = New-Object OmniDeskWin32Input+POINT
+$hasSavedCursor = $false
+if ($restoreCursor) {
+    $hasSavedCursor = [OmniDeskWin32Input]::GetCursorPos([ref]$savedPoint)
+}
 $extraData = $null
+
+function Restore-UserCursorIfNeeded {
+    if ($restoreCursor -and $hasSavedCursor) {
+        Start-Sleep -Milliseconds 12
+        [void][OmniDeskWin32Input]::SetCursorPos($savedPoint.X, $savedPoint.Y)
+    }
+}
+
+function Resolve-AndLaunchNativeApp {
+    param([string]$AppTarget)
+    $clean = $AppTarget.Trim()
+    if ([string]::IsNullOrWhiteSpace($clean)) {
+        return @{ ok = $false; summary = 'Application target is empty.' }
+    }
+
+    # 1. Existing file path or URI
+    if ($clean -match '^[a-zA-Z][a-zA-Z0-9+\-.]*://') {
+        Start-Process -FilePath $clean
+        return @{ ok = $true; summary = "Opened URI '$clean'" }
+    }
+    if (Test-Path -LiteralPath $clean) {
+        Start-Process -FilePath $clean
+        return @{ ok = $true; summary = "Launched '$clean'" }
+    }
+
+    # 2. Quoted executable with arguments
+    if ($clean -match '^"([^"]+)"\s+(.+)$') {
+        Start-Process -FilePath $Matches[1] -ArgumentList $Matches[2]
+        return @{ ok = $true; summary = "Launched '$($Matches[1])' with arguments" }
+    }
+
+    # 3. Native Windows Start Menu / Store / MSIX app lookup via Get-StartApps
+    try {
+        $startApps = Get-StartApps -ErrorAction SilentlyContinue
+        if ($startApps) {
+            $exact = $startApps | Where-Object { $_.Name -ieq $clean } | Select-Object -First 1
+            $matchedApp = if ($exact) {
+                $exact
+            } else {
+                $startApps | Where-Object {
+                    $_.Name -and $_.Name.IndexOf($clean, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+                } | Sort-Object { $_.Name.Length } | Select-Object -First 1
+            }
+            if ($matchedApp -and $matchedApp.AppID) {
+                Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\$($matchedApp.AppID)"
+                return @{ ok = $true; summary = "Launched native Windows app '$($matchedApp.Name)'" }
+            }
+        }
+    } catch {}
+
+    # 4. Start Menu .lnk shortcuts
+    try {
+        $shortcutDirs = @(
+            "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
+            "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"
+        ) | Where-Object { $_ -and (Test-Path $_) }
+        foreach ($dir in $shortcutDirs) {
+            $lnk = Get-ChildItem -Path $dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | Where-Object {
+                $_.BaseName -ieq $clean -or $_.BaseName.IndexOf($clean, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+            } | Sort-Object { $_.BaseName.Length } | Select-Object -First 1
+            if ($lnk) {
+                Start-Process -FilePath $lnk.FullName
+                return @{ ok = $true; summary = "Launched Start Menu shortcut '$($lnk.BaseName)'" }
+            }
+        }
+    } catch {}
+
+    # 5. Friendly alias & Windows Registry App Paths
+    $aliasExe = switch ($clean.ToLowerInvariant()) {
+        'google chrome' { 'chrome.exe' }
+        'chrome' { 'chrome.exe' }
+        'microsoft edge' { 'msedge.exe' }
+        'edge' { 'msedge.exe' }
+        'firefox' { 'firefox.exe' }
+        'mozilla firefox' { 'firefox.exe' }
+        'vs code' { 'Code.exe' }
+        'visual studio code' { 'Code.exe' }
+        'notepad' { 'notepad.exe' }
+        'calculator' { 'calc.exe' }
+        'windows terminal' { 'wt.exe' }
+        'terminal' { 'wt.exe' }
+        default { if ($clean -match '\.exe$') { $clean } else { "$clean.exe" } }
+    }
+    foreach ($hive in @('HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths')) {
+        $regKey = Join-Path $hive $aliasExe
+        if (Test-Path $regKey) {
+            try {
+                $exePath = (Get-ItemProperty -Path $regKey -ErrorAction SilentlyContinue).'(default)'
+                if ($exePath -and (Test-Path -LiteralPath $exePath.Trim('"'))) {
+                    Start-Process -FilePath $exePath.Trim('"')
+                    return @{ ok = $true; summary = "Launched '$clean' via App Paths ($exePath)" }
+                }
+            } catch {}
+        }
+    }
+
+    # 6. Fallback direct Start-Process (executable with or without args)
+    try {
+        if ($clean -match '^(\S+\.(?:exe|cmd|bat|lnk))\s+(.+)$') {
+            Start-Process -FilePath $Matches[1] -ArgumentList $Matches[2]
+            return @{ ok = $true; summary = "Launched '$($Matches[1])' with arguments" }
+        }
+        Start-Process -FilePath $aliasExe
+        return @{ ok = $true; summary = "Launched application '$clean'" }
+    } catch {
+        try {
+            Start-Process -FilePath $clean
+            return @{ ok = $true; summary = "Launched application '$clean'" }
+        } catch {
+            return @{ ok = $false; summary = "Could not find installed app matching '$clean'." }
+        }
+    }
+}
+
+$actionOk = $true
+$resolvedWindowTitle = $null
+$notFoundFlag = $false
+$availableWindowTitles = $null
 
 switch ($action) {
     'move' {
@@ -360,33 +616,37 @@ switch ($action) {
     }
     'click' {
         [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
-        Start-Sleep -Milliseconds 35
+        Start-Sleep -Milliseconds 25
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+        Restore-UserCursorIfNeeded
         $summary = "Clicked at ($x, $y)"
     }
     'double_click' {
         [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
-        Start-Sleep -Milliseconds 35
+        Start-Sleep -Milliseconds 25
         for ($i = 0; $i -lt 2; $i++) {
             [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
             [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
-            Start-Sleep -Milliseconds 65
+            Start-Sleep -Milliseconds 60
         }
+        Restore-UserCursorIfNeeded
         $summary = "Double-clicked at ($x, $y)"
     }
     'right_click' {
         [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
-        Start-Sleep -Milliseconds 35
+        Start-Sleep -Milliseconds 25
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, [UIntPtr]::Zero)
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_RIGHTUP, 0, 0, 0, [UIntPtr]::Zero)
+        Restore-UserCursorIfNeeded
         $summary = "Right-clicked at ($x, $y)"
     }
     'middle_click' {
         [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
-        Start-Sleep -Milliseconds 35
+        Start-Sleep -Milliseconds 25
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0, [UIntPtr]::Zero)
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_MIDDLEUP, 0, 0, 0, [UIntPtr]::Zero)
+        Restore-UserCursorIfNeeded
         $summary = "Middle-clicked at ($x, $y)"
     }
     'drag' {
@@ -416,6 +676,7 @@ switch ($action) {
             [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_HWHEEL, 0, 0, $deltaX, [UIntPtr]::Zero)
             $parts += "horizontal $deltaX"
         }
+        Restore-UserCursorIfNeeded
         $summary = "Scrolled $($parts -join ', ')"
     }
     'type' {
@@ -431,29 +692,61 @@ switch ($action) {
     'focus_window' {
         $title = [string]$payload.window_title
         $win = [OmniDeskWin32Input]::FindWindowByTitle($title)
-        if ($null -eq $win) { throw "Window matching '$title' not found." }
-        if ([OmniDeskWin32Input]::IsIconic($win.Handle)) {
-            [void][OmniDeskWin32Input]::ShowWindow($win.Handle, 9)
+        if ($null -ne $win) {
+            [void][OmniDeskWin32Input]::ActivateWindowReliably($win.Handle)
+            $resolvedWindowTitle = $win.Title
+            $summary = "Focused window '$($win.Title)'"
         } else {
-            [void][OmniDeskWin32Input]::ShowWindow($win.Handle, 5)
+            # Fail-safe Tier 3: try launching matching native app if window isn't open yet
+            $launched = Resolve-AndLaunchNativeApp -AppTarget $title
+            if ($launched.ok) {
+                Start-Sleep -Milliseconds 900
+                $winAfter = [OmniDeskWin32Input]::FindWindowByTitle($title)
+                if ($null -ne $winAfter) {
+                    [void][OmniDeskWin32Input]::ActivateWindowReliably($winAfter.Handle)
+                    $resolvedWindowTitle = $winAfter.Title
+                    $summary = "$($launched.summary) and focused '$($winAfter.Title)'"
+                } else {
+                    $summary = "$($launched.summary) (window initializing)"
+                }
+            } else {
+                $actionOk = $false
+                $notFoundFlag = $true
+                $openList = [OmniDeskWin32Input]::ListVisibleWindows() | Select-Object -First 10 | ForEach-Object { $_.Title }
+                $availableWindowTitles = @($openList)
+                $summary = "No open window matched '$title'. Open windows: $($openList -join '; ')"
+            }
         }
-        [void][OmniDeskWin32Input]::BringWindowToTop($win.Handle)
-        [void][OmniDeskWin32Input]::SetForegroundWindow($win.Handle)
-        $summary = "Focused window '$($win.Title)'"
     }
     'minimize_window' {
         $title = [string]$payload.window_title
         $win = [OmniDeskWin32Input]::FindWindowByTitle($title)
-        if ($null -eq $win) { throw "Window matching '$title' not found." }
-        [void][OmniDeskWin32Input]::ShowWindow($win.Handle, 6)
-        $summary = "Minimized window '$($win.Title)'"
+        if ($null -eq $win) {
+            $actionOk = $false
+            $notFoundFlag = $true
+            $openList = [OmniDeskWin32Input]::ListVisibleWindows() | Select-Object -First 10 | ForEach-Object { $_.Title }
+            $availableWindowTitles = @($openList)
+            $summary = "No open window matched '$title' to minimize."
+        } else {
+            [void][OmniDeskWin32Input]::ShowWindow($win.Handle, 6)
+            $resolvedWindowTitle = $win.Title
+            $summary = "Minimized window '$($win.Title)'"
+        }
     }
     'maximize_window' {
         $title = [string]$payload.window_title
         $win = [OmniDeskWin32Input]::FindWindowByTitle($title)
-        if ($null -eq $win) { throw "Window matching '$title' not found." }
-        [void][OmniDeskWin32Input]::ShowWindow($win.Handle, 3)
-        $summary = "Maximized window '$($win.Title)'"
+        if ($null -eq $win) {
+            $actionOk = $false
+            $notFoundFlag = $true
+            $openList = [OmniDeskWin32Input]::ListVisibleWindows() | Select-Object -First 10 | ForEach-Object { $_.Title }
+            $availableWindowTitles = @($openList)
+            $summary = "No open window matched '$title' to maximize."
+        } else {
+            [void][OmniDeskWin32Input]::ShowWindow($win.Handle, 3)
+            $resolvedWindowTitle = $win.Title
+            $summary = "Maximized window '$($win.Title)'"
+        }
     }
     'launch_app' {
         $appTarget = [string]$payload.text
@@ -462,20 +755,12 @@ switch ($action) {
         }
         $appTarget = $appTarget.Trim()
         if ([string]::IsNullOrWhiteSpace($appTarget)) {
-            throw "Application target is required for launch_app."
-        }
-        if (Test-Path -LiteralPath $appTarget) {
-            Start-Process -FilePath $appTarget
-            $summary = "Launched '$appTarget'"
-        } elseif ($appTarget -match '^"([^"]+)"\s+(.+)$') {
-            Start-Process -FilePath $Matches[1] -ArgumentList $Matches[2]
-            $summary = "Launched '$($Matches[1])' with arguments"
-        } elseif ($appTarget -match '^(\S+)\s+(.+)$') {
-            Start-Process -FilePath $Matches[1] -ArgumentList $Matches[2]
-            $summary = "Launched '$($Matches[1])' with arguments"
+            $actionOk = $false
+            $summary = "Application target is required for launch_app."
         } else {
-            Start-Process -FilePath $appTarget
-            $summary = "Launched application '$appTarget'"
+            $launched = Resolve-AndLaunchNativeApp -AppTarget $appTarget
+            $actionOk = [bool]$launched.ok
+            $summary = [string]$launched.summary
         }
     }
     'get_foreground' {
@@ -500,11 +785,20 @@ switch ($action) {
 }
 
 $output = [ordered]@{
-    ok      = $true
+    ok      = $actionOk
     action  = $action
     summary = $summary
 }
 if ($null -ne $extraData) {
     $output.data = $extraData
+}
+if ($null -ne $resolvedWindowTitle) {
+    $output.windowTitle = $resolvedWindowTitle
+}
+if ($notFoundFlag) {
+    $output.notFound = $true
+}
+if ($null -ne $availableWindowTitles) {
+    $output.availableWindows = $availableWindowTitles
 }
 $output | ConvertTo-Json -Compress

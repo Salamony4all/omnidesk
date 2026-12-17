@@ -3,21 +3,25 @@ import type {
   ArbiterState,
   AuditLogEntry,
   BackgroundServerInfo,
+  ChatSessionSummary,
   ChatStreamItem,
   CompiledUiSnapshot,
   ConsoleBootstrapState,
   DesktopSnapshot,
   HostOperatingMode,
+  LiveActionStep,
   ProvidersPublicState,
   SafetyPolicy,
   UpdateState,
   VerificationOutcome,
   WorkerSettings,
 } from '../shared/types.ts';
+import { upsertLiveAction } from '../shared/action-stream.ts';
 import { TopBar, type ConsoleTab, type ThemeMode } from './components/TopBar.tsx';
 import { ConsoleView } from './components/ConsoleView.tsx';
 import { MinimizedCapsule } from './components/MinimizedCapsule.tsx';
 import { InspectorDrawer } from './components/InspectorDrawer.tsx';
+import { SessionsDrawer } from './components/SessionsDrawer.tsx';
 import { ConnectModelsView } from './components/ConnectModelsView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
 import { ProviderStoreProvider } from './context/ProviderContext.tsx';
@@ -49,6 +53,8 @@ export default function App() {
     return false;
   });
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const [compactingSession, setCompactingSession] = useState(false);
   const [sending, setSending] = useState(false);
   const [composerValue, setComposerValue] = useState('');
   const lastEscPressRef = useRef<number>(0);
@@ -138,9 +144,14 @@ export default function App() {
     setCapsuleMode((c) => !c);
   }, [bootstrap?.environment]);
 
-  // Double-press Esc emergency abort + Ctrl/Cmd+I inspector + Ctrl/Cmd+M capsule toggle
+  // Double-press Esc emergency abort + Ctrl/Cmd+B sessions + Ctrl/Cmd+I inspector + Ctrl/Cmd+M capsule toggle
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setSessionsOpen((o) => !o);
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') {
         e.preventDefault();
         setInspectorOpen((o) => !o);
@@ -235,6 +246,41 @@ export default function App() {
     sse.addEventListener('update', (ev) => {
       const updateState = JSON.parse((ev as MessageEvent).data) as UpdateState;
       setBootstrap((prev) => (prev ? { ...prev, updateState } : prev));
+    });
+
+    sse.addEventListener('action_event', (ev) => {
+      const step = JSON.parse((ev as MessageEvent).data) as LiveActionStep;
+      setBootstrap((prev) =>
+        prev
+          ? { ...prev, recentActions: upsertLiveAction(prev.recentActions ?? [], step, 12) }
+          : prev,
+      );
+    });
+
+    sse.addEventListener('actions', (ev) => {
+      const recentActions = JSON.parse((ev as MessageEvent).data) as LiveActionStep[];
+      setBootstrap((prev) => (prev ? { ...prev, recentActions } : prev));
+    });
+
+    sse.addEventListener('sessions', (ev) => {
+      const payload = JSON.parse((ev as MessageEvent).data) as {
+        activeSessionId: string;
+        sessions: ChatSessionSummary[];
+      };
+      setBootstrap((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeSessionId: payload.activeSessionId,
+              sessions: payload.sessions,
+            }
+          : prev,
+      );
+    });
+
+    sse.addEventListener('messages_replaced', (ev) => {
+      const messages = JSON.parse((ev as MessageEvent).data) as ChatStreamItem[];
+      setBootstrap((prev) => (prev ? { ...prev, messages } : prev));
     });
 
     sse.addEventListener('navigate', (ev) => {
@@ -403,6 +449,114 @@ export default function App() {
     }
   };
 
+  const handleCreateSession = async (title?: string) => {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    setSending(false);
+    const res = await fetch('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(title ? { title } : {}),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setActiveTab('console');
+      setBootstrap((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeSessionId: data.activeSessionId,
+              sessions: data.sessions,
+              messages: data.messages ?? [],
+              recentActions: [],
+            }
+          : prev,
+      );
+    }
+  };
+
+  const handleSwitchSession = async (sessionId: string) => {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    setSending(false);
+    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/activate`, {
+      method: 'POST',
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setActiveTab('console');
+      setBootstrap((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeSessionId: data.activeSessionId,
+              sessions: data.sessions,
+              messages: data.messages ?? [],
+              recentActions: [],
+            }
+          : prev,
+      );
+    }
+  };
+
+  const handleRenameSession = async (sessionId: string, title: string) => {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setBootstrap((prev) =>
+        prev
+          ? { ...prev, activeSessionId: data.activeSessionId, sessions: data.sessions }
+          : prev,
+      );
+    }
+  };
+
+  const handleCompactSession = async (sessionId?: string) => {
+    const targetId = sessionId || bootstrap?.activeSessionId;
+    if (!targetId) return;
+    setCompactingSession(true);
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(targetId)}/compact`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setBootstrap((prev) =>
+          prev
+            ? { ...prev, activeSessionId: data.activeSessionId, sessions: data.sessions }
+            : prev,
+        );
+      }
+    } finally {
+      setCompactingSession(false);
+    }
+  };
+
+  const handleDeleteSession = async (sessionId: string) => {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setBootstrap((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeSessionId: data.activeSessionId,
+              sessions: data.sessions,
+              messages: data.messages ?? prev.messages,
+            }
+          : prev,
+      );
+    }
+  };
+
   if (loadError) {
     return (
       <div className="min-h-screen bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-200 flex items-center justify-center p-6">
@@ -435,6 +589,11 @@ export default function App() {
     await handleSaveSettings({ hostMode });
   };
 
+  const activeSession =
+    (bootstrap.sessions ?? []).find((s) => s.id === bootstrap.activeSessionId) ??
+    bootstrap.sessions?.[0] ??
+    null;
+
   return (
     <ProviderStoreProvider
       initialState={bootstrap.providers}
@@ -445,6 +604,7 @@ export default function App() {
         <MinimizedCapsule
           arbiter={bootstrap.arbiter}
           messages={bootstrap.messages.slice(-8)}
+          recentActions={bootstrap.recentActions ?? []}
           sending={sending}
           theme={theme}
           composerValue={composerValue}
@@ -475,6 +635,9 @@ export default function App() {
             theme={theme}
             onToggleTheme={handleToggleTheme}
             onEnterCapsuleMode={handleMinimizeToCapsule}
+            sessionsOpen={sessionsOpen}
+            onToggleSessions={() => setSessionsOpen((o) => !o)}
+            onNewSession={() => handleCreateSession()}
             environment={bootstrap.environment}
             version={bootstrap.version}
             arbiter={bootstrap.arbiter}
@@ -483,11 +646,27 @@ export default function App() {
             onAbortAll={handleAbortAll}
           />
 
+          <SessionsDrawer
+            open={sessionsOpen}
+            onClose={() => setSessionsOpen(false)}
+            sessions={bootstrap.sessions ?? []}
+            activeSessionId={bootstrap.activeSessionId}
+            compacting={compactingSession}
+            autoCompact={bootstrap.settings.autoCompactSessions !== false}
+            onToggleAutoCompact={(enabled) => handleSaveSettings({ autoCompactSessions: enabled })}
+            onCreateSession={handleCreateSession}
+            onSwitchSession={handleSwitchSession}
+            onRenameSession={handleRenameSession}
+            onCompactSession={handleCompactSession}
+            onDeleteSession={handleDeleteSession}
+          />
+
           <main className="flex-1 flex min-h-0 overflow-hidden">
             {activeTab === 'console' && (
               <>
                 <ConsoleView
                   messages={bootstrap.messages}
+                  recentActions={bootstrap.recentActions ?? []}
                   arbiter={bootstrap.arbiter}
                   sending={sending}
                   activeModel={bootstrap.providers.activeModel}
@@ -512,6 +691,12 @@ export default function App() {
                   composerValue={composerValue}
                   onComposerChange={setComposerValue}
                   showFloatingPill={bootstrap.environment !== 'packaged-exe'}
+                  activeSession={activeSession}
+                  compactingSession={compactingSession}
+                  autoCompactSessions={bootstrap.settings.autoCompactSessions !== false}
+                  onOpenSessions={() => setSessionsOpen(true)}
+                  onNewSession={() => handleCreateSession()}
+                  onCompactSession={() => handleCompactSession()}
                 />
               <InspectorDrawer
                 open={inspectorOpen}

@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUp,
   Check,
   ChevronDown,
+  ChevronRight,
+  Loader2,
   Maximize2,
   MessageSquare,
   Mic,
@@ -17,15 +20,18 @@ import {
   Settings,
   Square,
   Sun,
+  XCircle,
 } from 'lucide-react';
 import type {
   ArbiterState,
   ChatStreamItem,
   GoogleTierPreference,
   HostOperatingMode,
+  LiveActionStep,
   ProviderId,
   SafetyPolicy,
 } from '../../shared/types.ts';
+import { formatDurationCompact } from '../../shared/action-stream.ts';
 import { useProviders } from '../context/ProviderContext.tsx';
 import type { ThemeMode } from './TopBar.tsx';
 import { PauseForUserCard } from './PauseForUserCard.tsx';
@@ -51,6 +57,7 @@ const BADGE_TEXT_TONES: Record<ProviderId, string> = {
 interface MinimizedCapsuleProps {
   arbiter: ArbiterState;
   messages: ChatStreamItem[];
+  recentActions: LiveActionStep[];
   sending: boolean;
   theme: ThemeMode;
   composerValue: string;
@@ -74,6 +81,7 @@ interface MinimizedCapsuleProps {
 export function MinimizedCapsule({
   arbiter,
   messages,
+  recentActions,
   sending,
   theme,
   composerValue,
@@ -106,17 +114,33 @@ export function MinimizedCapsule({
   const [search, setSearch] = useState('');
   const [hoverInRange, setHoverInRange] = useState(false);
   const [previewPinned, setPreviewPinned] = useState(false);
+  const [actionsExpanded, setActionsExpanded] = useState(true);
   const [inputFocused, setInputFocused] = useState(false);
   const capsuleRef = useRef<HTMLDivElement | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const actionsScrollRef = useRef<HTMLDivElement | null>(null);
   const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const visibleMessages = messages.filter((m) => Boolean(m.text && m.text.trim()) && !m.toolCall);
+  const streamedActions = recentActions.slice(-6);
+  const hasRunningAction = streamedActions.some((a) => a.status === 'running');
+  const isControlling =
+    !arbiter.hardStopped &&
+    (sending ||
+      arbiter.activeController !== 'idle' ||
+      hasRunningAction);
+  const showActionStream = !menuOpen && isControlling && streamedActions.length > 0;
   const previewOpen =
     !menuOpen &&
+    !showActionStream &&
     (previewPinned ||
       sending ||
       ((hoverInRange || inputFocused) && visibleMessages.length > 0));
+
+  useEffect(() => {
+    if (!showActionStream || !actionsScrollRef.current) return;
+    actionsScrollRef.current.scrollTop = actionsScrollRef.current.scrollHeight;
+  }, [showActionStream, streamedActions.length]);
 
   useEffect(() => {
     if (!previewOpen || !chatScrollRef.current) return;
@@ -512,6 +536,77 @@ export function MinimizedCapsule({
                 Keys
               </button>
             </div>
+          </div>
+        )}
+
+        {/* Live Sequential Action Stream while controlling the computer */}
+        {showActionStream && (
+          <div
+            data-testid="capsule-action-stream"
+            className="w-full rounded-2xl bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] shadow-[0_12px_36px_rgba(0,0,0,0.08)] dark:shadow-[0_14px_42px_rgba(0,0,0,0.5)] overflow-hidden"
+          >
+            <button
+              type="button"
+              onClick={() => setActionsExpanded((v) => !v)}
+              aria-expanded={actionsExpanded}
+              className="w-full px-3.5 py-2 border-b border-zinc-100 dark:border-white/[0.07] flex items-center justify-between text-[11px] hover:bg-zinc-50 dark:hover:bg-white/[0.03] transition-colors"
+            >
+              <span className="inline-flex items-center gap-1.5 font-medium text-zinc-700 dark:text-zinc-200 min-w-0">
+                {actionsExpanded ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                )}
+                <Loader2 className="w-3 h-3 text-amber-500 animate-spin shrink-0" />
+                <span className="truncate">
+                  {arbiter.humanIdleYielding
+                    ? 'Yielding to your mouse'
+                    : streamedActions[streamedActions.length - 1]?.label || 'Running actions'}
+                </span>
+              </span>
+              <span className="font-mono text-[10.5px] text-zinc-400 tabular-nums shrink-0 ml-2">
+                {streamedActions.length} {streamedActions.length === 1 ? 'step' : 'steps'}
+              </span>
+            </button>
+
+            {actionsExpanded && (
+              <div
+                ref={actionsScrollRef}
+                className="max-h-40 overflow-y-auto px-2.5 py-2 space-y-1 text-xs"
+              >
+                {streamedActions.map((act, idx) => (
+                  <div
+                    key={act.id}
+                    className={`flex items-center gap-2 px-2 py-1 rounded-lg transition-colors ${
+                      act.status === 'running'
+                        ? 'bg-zinc-100/90 dark:bg-white/[0.06] text-zinc-900 dark:text-zinc-100 font-medium'
+                        : 'text-zinc-500 dark:text-zinc-400'
+                    }`}
+                  >
+                    <span className="font-mono text-[10px] text-zinc-400 dark:text-zinc-600 tabular-nums w-4 shrink-0">
+                      {String(idx + 1).padStart(2, '0')}
+                    </span>
+                    {act.status === 'running' ? (
+                      <Loader2 className="w-3 h-3 text-amber-500 animate-spin shrink-0" />
+                    ) : act.status === 'error' || act.status === 'blocked' || act.status === 'aborted' ? (
+                      <XCircle className="w-3 h-3 text-red-500 shrink-0" />
+                    ) : act.status === 'deviation' ? (
+                      <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
+                    ) : (
+                      <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    )}
+                    <span className="flex-1 min-w-0 truncate">{act.label}</span>
+                    <span className="font-mono text-[10px] text-zinc-400 tabular-nums shrink-0">
+                      {act.status === 'running'
+                        ? 'live'
+                        : typeof act.durationMs === 'number'
+                          ? formatDurationCompact(act.durationMs)
+                          : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

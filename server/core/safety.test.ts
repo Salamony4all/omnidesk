@@ -93,6 +93,21 @@ test('AI Assistant Window Guard blocks typing into assistant windows unless expl
     explicitlyTargetedWindow: null,
   });
   assert.equal(allowedNormalApp.blocked, false);
+
+  const allowedAiStudioTabWithOmniDeskTitle = checkAiAssistantWindowGuard({
+    action: 'hotkey',
+    activeWindow: 'OmniDesk MCP | Google AI Studio - Google Chrome',
+    explicitlyTargetedWindow: null,
+  });
+  assert.equal(allowedAiStudioTabWithOmniDeskTitle.blocked, false);
+
+  const allowedExternalAiMentionedByUser = checkAiAssistantWindowGuard({
+    action: 'type',
+    activeWindow: 'Claude Desktop — Workspace',
+    explicitlyTargetedWindow: null,
+    userPrompt: 'Open Claude and paste this summary',
+  });
+  assert.equal(allowedExternalAiMentionedByUser.blocked, false);
 });
 
 test('Self-pause interaction guard blocks AI from clicking its own pause card or status pill', () => {

@@ -170,6 +170,51 @@ export async function startOmniDeskServer(options?: {
     }
   });
 
+  // Smart Session Management (list, create, switch, rename, compact, delete)
+  app.get('/api/sessions', (_req: Request, res: Response) => {
+    res.json({ ok: true, ...runtime.listSessions() });
+  });
+
+  app.post('/api/sessions', (req: Request, res: Response) => {
+    const title = typeof req.body?.title === 'string' ? req.body.title : undefined;
+    const created = runtime.createSession(title);
+    res.json({ ok: true, ...created });
+  });
+
+  app.post('/api/sessions/:id/activate', (req: Request, res: Response) => {
+    const switched = runtime.switchSession(String(req.params.id || ''));
+    if (!switched) {
+      res.status(404).json({ ok: false, error: 'Session not found.' });
+      return;
+    }
+    res.json({ ok: true, ...switched });
+  });
+
+  app.patch('/api/sessions/:id', (req: Request, res: Response) => {
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    if (!title) {
+      res.status(400).json({ ok: false, error: 'Session title is required.' });
+      return;
+    }
+    const renamed = runtime.renameSession(String(req.params.id || ''), title);
+    if (!renamed) {
+      res.status(404).json({ ok: false, error: 'Session not found.' });
+      return;
+    }
+    res.json({ ok: true, ...renamed });
+  });
+
+  app.post('/api/sessions/:id/compact', (req: Request, res: Response) => {
+    const force = req.body?.force !== false;
+    const result = runtime.compactSession(String(req.params.id || ''), force);
+    res.json({ ok: true, ...result });
+  });
+
+  app.delete('/api/sessions/:id', (req: Request, res: Response) => {
+    const result = runtime.deleteSession(String(req.params.id || ''));
+    res.json({ ok: true, ...result });
+  });
+
   // Direct backend tool trigger for Inspector Drawer controls (keeps chat 100% free of slash commands)
   const INSPECTOR_ALLOWED_TOOLS = new Set([
     'get_desktop_state',

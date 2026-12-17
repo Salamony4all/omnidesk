@@ -15,8 +15,10 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
   safetyPolicy: 'confirm_risky',
   noVision: false,
   autoObserveScreen: true,
+  coSupportCursor: true,
+  autoCompactSessions: true,
   hardStopped: false,
-  maxSteps: 15,
+  maxSteps: 50,
   allowedLocalhostPorts: [3000, 3840, 4173, 5173, 8000, 8080, 9222],
   voice: {
     defaultMode: 'ptt',
@@ -46,6 +48,8 @@ export class SettingsStore {
       ...this.persisted,
       noVision: visionForcedDisabledByEnv || Boolean(this.persisted.noVision),
       autoObserveScreen: this.persisted.autoObserveScreen !== false,
+      coSupportCursor: this.persisted.coSupportCursor !== false,
+      autoCompactSessions: this.persisted.autoCompactSessions !== false,
       hardStopped: Boolean(this.persisted.hardStopped),
       allowedLocalhostPorts: [...this.persisted.allowedLocalhostPorts],
       voice: { ...this.persisted.voice },
@@ -75,8 +79,12 @@ export class SettingsStore {
       },
     };
 
-    // Validate bounds
-    next.maxSteps = Math.min(Math.max(Number(next.maxSteps) || 15, 1), 50);
+    // Validate bounds (0 = Unlimited, guarded by infinite-loop detector up to 200)
+    const parsedMaxSteps = Number(next.maxSteps);
+    next.maxSteps =
+      Number.isFinite(parsedMaxSteps) && parsedMaxSteps === 0
+        ? 0
+        : Math.min(Math.max(Math.round(parsedMaxSteps) || 50, 1), 200);
     next.voice.idleTimeoutSec = Math.min(
       Math.max(Number(next.voice.idleTimeoutSec) || 60, 15),
       600,

@@ -42,6 +42,10 @@ export function SettingsView({
   const [channel, setChannel] = useState(settings.updates.channel);
   const [launchAtStartup, setLaunchAtStartup] = useState(settings.updates.launchAtStartup);
   const [autoObserveScreen, setAutoObserveScreen] = useState(settings.autoObserveScreen !== false);
+  const [coSupportCursor, setCoSupportCursor] = useState(settings.coSupportCursor !== false);
+  const [autoCompactSessions, setAutoCompactSessions] = useState(
+    settings.autoCompactSessions !== false,
+  );
   const [noVision, setNoVision] = useState(settings.noVision);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
@@ -56,6 +60,8 @@ export function SettingsView({
     setChannel(settings.updates.channel);
     setLaunchAtStartup(settings.updates.launchAtStartup);
     setAutoObserveScreen(settings.autoObserveScreen !== false);
+    setCoSupportCursor(settings.coSupportCursor !== false);
+    setAutoCompactSessions(settings.autoCompactSessions !== false);
     setNoVision(settings.noVision);
   }, [settings]);
 
@@ -69,8 +75,13 @@ export function SettingsView({
     await onSaveSettings({
       hostMode,
       autoObserveScreen,
+      coSupportCursor,
+      autoCompactSessions,
       noVision,
-      maxSteps: Number(maxSteps) || 15,
+      maxSteps:
+        maxSteps.trim() === '0'
+          ? 0
+          : Math.min(Math.max(Number(maxSteps) || 50, 1), 200),
       allowedLocalhostPorts: parsedPorts.length > 0 ? parsedPorts : [3000, 3840, 5173],
       voice: {
         defaultMode: voiceDefaultMode,
@@ -170,17 +181,17 @@ export function SettingsView({
                           htmlFor="max-steps"
                           className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
                         >
-                          Delegated Max Steps
+                          Autonomous Max Steps
                         </label>
                         <p className="text-xs text-zinc-500 mt-0.5">
-                          Step ceiling per delegated worker loop (1–50).
+                          Step budget per autonomous run (1–200, or 0 for unlimited with dynamic infinite-loop protection).
                         </p>
                       </div>
                       <input
                         id="max-steps"
                         type="number"
-                        min={1}
-                        max={50}
+                        min={0}
+                        max={200}
                         value={maxSteps}
                         onChange={(e) => setMaxSteps(e.target.value)}
                         className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-28"
@@ -225,6 +236,48 @@ export function SettingsView({
                         type="checkbox"
                         checked={autoObserveScreen}
                         onChange={(e) => setAutoObserveScreen(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+
+                    <label
+                      htmlFor="co-support-cursor-toggle"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Separate AI Controller Mouse (Co-Support)
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Shows a distinct virtual AI pointer overlay on Windows and immediately restores your real mouse cursor after AI clicks and scrolls so your cursor stays where you left it.
+                        </p>
+                      </div>
+                      <input
+                        id="co-support-cursor-toggle"
+                        type="checkbox"
+                        checked={coSupportCursor}
+                        onChange={(e) => setCoSupportCursor(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+
+                    <label
+                      htmlFor="auto-compact-sessions-toggle"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Auto-Compact Long Sessions
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Automatically folds older chat turns and tool logs into compact rolling memory whenever a session passes 70% token budget or 8 turns, keeping the latest 4 turns verbatim.
+                        </p>
+                      </div>
+                      <input
+                        id="auto-compact-sessions-toggle"
+                        type="checkbox"
+                        checked={autoCompactSessions}
+                        onChange={(e) => setAutoCompactSessions(e.target.checked)}
                         className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
                       />
                     </label>

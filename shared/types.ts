@@ -268,6 +268,25 @@ export interface ChatStreamItem {
   toolCall?: ToolCallEvent;
 }
 
+export interface LiveActionStep {
+  id: string;
+  toolName: string;
+  label: string;
+  status: 'running' | 'completed' | 'blocked' | 'aborted' | 'error' | 'deviation';
+  startedAt: string;
+  durationMs?: number;
+}
+
+export interface AiCursorEvent {
+  x: number;
+  y: number;
+  toX?: number;
+  toY?: number;
+  action: string;
+  label: string;
+  timestamp: string;
+}
+
 export interface VoiceSettings {
   defaultMode: 'ptt' | 'live';
   liveModel: 'gemini-4-live' | 'gemini-3.8-live';
@@ -291,6 +310,8 @@ export interface WorkerSettings {
   safetyPolicy: SafetyPolicy;
   noVision: boolean;
   autoObserveScreen: boolean;
+  coSupportCursor: boolean;
+  autoCompactSessions: boolean;
   hardStopped: boolean;
   maxSteps: number;
   allowedLocalhostPorts: number[];
@@ -323,6 +344,28 @@ export interface UpdateState {
   error: string | null;
 }
 
+export interface SessionContextStats {
+  estimatedTokens: number;
+  budgetTokens: number;
+  utilizationPercent: number;
+  compactedTurns: number;
+  activeTurns: number;
+  savedTokens: number;
+  hasSummary: boolean;
+  lastAutoCompactedAt?: string | null;
+}
+
+export interface ChatSessionSummary {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+  preview: string;
+  rollingSummary: string;
+  contextStats: SessionContextStats;
+}
+
 export interface ConsoleBootstrapState {
   version: string;
   environment: RuntimeMode;
@@ -339,5 +382,8 @@ export interface ConsoleBootstrapState {
   lastVerification: VerificationOutcome | null;
   auditLogs: AuditLogEntry[];
   messages: ChatStreamItem[];
+  activeSessionId: string;
+  sessions: ChatSessionSummary[];
+  recentActions: LiveActionStep[];
   updateState: UpdateState;
 }

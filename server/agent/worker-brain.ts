@@ -15,6 +15,7 @@ import {
   mapComputerUseCallToOmniDeskAction,
   supportsGoogleLowThinking,
 } from './computer-use.ts';
+import { StepLoopGuard, resolveEffectiveMaxSteps } from './loop-guard.ts';
 
 export interface ConversationTurn {
   role: 'user' | 'assistant';
@@ -40,6 +41,7 @@ export interface WorkerPromptInput {
   providerStore?: ProviderStore;
   snapshot?: DesktopSnapshot | null;
   history?: ConversationTurn[];
+  sessionMemory?: string;
   screenContextText?: string;
   onExecuteTool?: AgentToolExecutor;
   signal?: AbortSignal;
@@ -132,7 +134,147 @@ function composeUserPromptWithContext(prompt: string, screenContextText?: string
   return `${screenContextText.trim()}\n\nUser request:\n${prompt}`;
 }
 
-function buildCompactToolPayload(res: AgentToolExecutionResult): Record<string, unknown> {
+function composeSystemInstruction(base: string, sessionMemory?: string): string {
+  if (!sessionMemory?.trim()) return base;
+  return `${base}\n\n${sessionMemory.trim()}`;
+}
+
+/**
+ * Keeps only the most recent `maxImages` base64 screenshots in Google Interactions
+ * transcript steps so multi-step desktop runs do not re-upload 15+ stale images per call.
+ */
+export function pruneGoogleInteractionImages(
+  steps: Array<Record<string, unknown>>,
+  maxImages = 2,
+): void {
+  const refs: Array<{ container: Array<Record<string, unknown>>; index: number }> = [];
+  for (const step of steps) {
+    const arr = Array.isArray(step.content)
+      ? (step.content as Array<Record<string, unknown>>)
+      : Array.isArray(step.result)
+        ? (step.result as Array<Record<string, unknown>>)
+        : null;
+    if (!arr) continue;
+    for (let i = 0; i < arr.length; i += 1) {
+      if (arr[i] && arr[i].type === 'image') {
+        refs.push({ container: arr, index: i });
+      }
+    }
+  }
+  const toDrop = refs.length - Math.max(0, maxImages);
+  if (toDrop <= 0) return;
+  for (let i = toDrop - 1; i >= 0; i -= 1) {
+    const ref = refs[i];
+    ref.container.splice(ref.index, 1);
+  }
+}
+
+export function pruneGoogleComputerUseImages(
+  contents: Array<Record<string, unknown>>,
+  maxImages = 2,
+): void {
+  const refs: Array<{ container: Array<Record<string, unknown>>; index: number }> = [];
+  for (const item of contents) {
+    const parts = Array.isArray(item.parts) ? (item.parts as Array<Record<string, unknown>>) : null;
+    if (!parts) continue;
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (!part) continue;
+      if (part.inlineData) {
+        refs.push({ container: parts, index: i });
+      } else if (
+        part.functionResponse &&
+        typeof part.functionResponse === 'object' &&
+        Array.isArray((part.functionResponse as Record<string, unknown>).parts)
+      ) {
+        const fnParts = (part.functionResponse as Record<string, unknown>).parts as Array<
+          Record<string, unknown>
+        >;
+        for (let j = 0; j < fnParts.length; j += 1) {
+          if (fnParts[j]?.inlineData) {
+            refs.push({ container: fnParts, index: j });
+          }
+        }
+      }
+    }
+  }
+  const toDrop = refs.length - Math.max(0, maxImages);
+  if (toDrop <= 0) return;
+  for (let i = toDrop - 1; i >= 0; i -= 1) {
+    const ref = refs[i];
+    ref.container.splice(ref.index, 1);
+  }
+}
+
+export function pruneAnthropicImages(
+  messages: Array<Record<string, unknown>>,
+  maxImages = 2,
+): void {
+  const refs: Array<{ container: Array<Record<string, unknown>>; index: number }> = [];
+  for (const msg of messages) {
+    if (!Array.isArray(msg.content)) continue;
+    const blocks = msg.content as Array<Record<string, unknown>>;
+    for (let i = 0; i < blocks.length; i += 1) {
+      const block = blocks[i];
+      if (!block) continue;
+      if (block.type === 'image') {
+        refs.push({ container: blocks, index: i });
+      } else if (block.type === 'tool_result' && Array.isArray(block.content)) {
+        const nested = block.content as Array<Record<string, unknown>>;
+        for (let j = 0; j < nested.length; j += 1) {
+          if (nested[j]?.type === 'image') {
+            refs.push({ container: nested, index: j });
+          }
+        }
+      }
+    }
+  }
+  const toDrop = refs.length - Math.max(0, maxImages);
+  if (toDrop <= 0) return;
+  for (let i = toDrop - 1; i >= 0; i -= 1) {
+    const ref = refs[i];
+    ref.container.splice(ref.index, 1);
+  }
+}
+
+export function pruneOpenAiImages(
+  messages: Array<Record<string, unknown>>,
+  maxImages = 2,
+): void {
+  const refs: Array<{ container: Array<Record<string, unknown>>; index: number }> = [];
+  for (const msg of messages) {
+    if (!Array.isArray(msg.content)) continue;
+    const parts = msg.content as Array<Record<string, unknown>>;
+    for (let i = 0; i < parts.length; i += 1) {
+      if (parts[i]?.type === 'image_url') {
+        refs.push({ container: parts, index: i });
+      }
+    }
+  }
+  const toDrop = refs.length - Math.max(0, maxImages);
+  if (toDrop <= 0) return;
+  for (let i = toDrop - 1; i >= 0; i -= 1) {
+    const ref = refs[i];
+    ref.container.splice(ref.index, 1);
+  }
+}
+
+export function pruneOllamaImages(
+  messages: Array<Record<string, unknown>>,
+  maxImages = 2,
+): void {
+  const imgMsgs = messages.filter((m) => Array.isArray(m.images) && m.images.length > 0);
+  const toDrop = imgMsgs.length - Math.max(0, maxImages);
+  if (toDrop <= 0) return;
+  for (let i = 0; i < toDrop; i += 1) {
+    delete imgMsgs[i].images;
+  }
+}
+
+function buildCompactToolPayload(
+  res: AgentToolExecutionResult,
+  loopHint?: string,
+): Record<string, unknown> {
   const safeData: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(res.data ?? {})) {
     if (k === 'screenshotDataUrl') continue;
@@ -142,6 +284,7 @@ function buildCompactToolPayload(res: AgentToolExecutionResult): Record<string, 
     ok: res.ok,
     summary: res.summary,
     ...safeData,
+    ...(loopHint ? { _loopWarning: loopHint } : {}),
   };
 }
 
@@ -233,7 +376,7 @@ export class WorkerBrain {
         const ai = new GoogleGenAI({
           apiKey: candidate.key,
           httpOptions: {
-            headers: { 'User-Agent': 'OmniDesk-MCP/1.2.2' },
+            headers: { 'User-Agent': 'OmniDesk-MCP/1.2.3' },
             timeout: CLOUD_STEP_TIMEOUT_MS,
           },
         });
@@ -274,7 +417,11 @@ export class WorkerBrain {
     input: WorkerPromptInput,
   ): Promise<{ text: string; stepsExecuted: number }> {
     const tools = input.onExecuteTool ? buildGoogleInteractionTools() : undefined;
-    const maxSteps = Math.min(Math.max(input.maxSteps ?? input.settings.maxSteps ?? 12, 1), 25);
+    const { limit: maxSteps, unlimited } = resolveEffectiveMaxSteps(
+      input.maxSteps,
+      input.settings.maxSteps,
+    );
+    const loopGuard = new StepLoopGuard();
 
     const historySteps: Array<Record<string, unknown>> = [];
     for (const turn of (input.history ?? []).slice(-10)) {
@@ -319,10 +466,17 @@ export class WorkerBrain {
 
     let stepsExecuted = 0;
 
+    const effectiveSystemInstruction = composeSystemInstruction(
+      input.systemInstruction,
+      input.sessionMemory,
+    );
+
     for (let step = 0; step < maxSteps; step += 1) {
       if (input.signal?.aborted) {
         throw new Error('Task aborted.');
       }
+
+      pruneGoogleInteractionImages(transcriptSteps, 2);
 
       let interaction: any;
       try {
@@ -334,7 +488,7 @@ export class WorkerBrain {
               {
                 model: model || 'gemini-4-hydrogen',
                 input: transcriptSteps as any,
-                system_instruction: input.systemInstruction,
+                system_instruction: effectiveSystemInstruction,
                 ...(useTools && tools ? { tools: tools as any } : {}),
                 ...(useLowThinking ? { generation_config: { thinking_level: 'low' as const } } : {}),
                 store: false,
@@ -386,13 +540,12 @@ export class WorkerBrain {
       for (const call of functionCalls) {
         if (input.signal?.aborted) throw new Error('Task aborted.');
         stepsExecuted += 1;
+        const callArgs =
+          call.arguments && typeof call.arguments === 'object' ? call.arguments : {};
 
         let execRes: AgentToolExecutionResult;
         try {
-          execRes = await input.onExecuteTool(
-            call.name,
-            call.arguments && typeof call.arguments === 'object' ? call.arguments : {},
-          );
+          execRes = await input.onExecuteTool(call.name, callArgs);
         } catch (err) {
           execRes = {
             ok: false,
@@ -401,7 +554,26 @@ export class WorkerBrain {
           };
         }
 
-        const resultJson = JSON.stringify(buildCompactToolPayload(execRes));
+        const verdict = loopGuard.record({
+          toolName: call.name,
+          args: callArgs,
+          ok: execRes.ok,
+          error: typeof execRes.data?.error === 'string' ? execRes.data.error : undefined,
+          exitCode: typeof execRes.data?.exitCode === 'number' ? execRes.data.exitCode : undefined,
+        });
+        if (verdict.action === 'break') {
+          return {
+            text: `Stopped automatically to prevent an infinite loop: ${verdict.reason} ${verdict.hint ?? ''}`.trim(),
+            stepsExecuted,
+          };
+        }
+
+        const resultJson = JSON.stringify(
+          buildCompactToolPayload(
+            execRes,
+            verdict.action === 'warn' ? `${verdict.reason} ${verdict.hint ?? ''}`.trim() : undefined,
+          ),
+        );
         const postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
 
         if (postImg) {
@@ -426,7 +598,9 @@ export class WorkerBrain {
     }
 
     return {
-      text: `Reached the maximum of ${maxSteps} autonomous steps for this request. Let me know if you want me to continue.`,
+      text: unlimited
+        ? `Paused after ${maxSteps} autonomous steps (safety ceiling reached). Let me know if you want me to continue.`
+        : `Reached the maximum of ${maxSteps} autonomous steps for this request. Let me know if you want me to continue.`,
       stepsExecuted,
     };
   }
@@ -441,7 +615,11 @@ export class WorkerBrain {
     model: string,
     input: WorkerPromptInput,
   ): Promise<{ text: string; stepsExecuted: number }> {
-    const maxSteps = Math.min(Math.max(input.maxSteps ?? input.settings.maxSteps ?? 12, 1), 25);
+    const { limit: maxSteps } = resolveEffectiveMaxSteps(
+      input.maxSteps,
+      input.settings.maxSteps,
+    );
+    const loopGuard = new StepLoopGuard();
     let latestSnapshot: DesktopSnapshot | null | undefined = input.snapshot;
     const tools = buildGoogleComputerUseTools();
 
@@ -469,8 +647,15 @@ export class WorkerBrain {
 
     let stepsExecuted = 0;
 
+    const effectiveSystemInstruction = composeSystemInstruction(
+      input.systemInstruction,
+      input.sessionMemory,
+    );
+
     for (let step = 0; step < maxSteps; step += 1) {
       if (input.signal?.aborted) throw new Error('Task aborted.');
+
+      pruneGoogleComputerUseImages(contents, 2);
 
       const response = await runWithAbortAndTimeout(
         input.signal,
@@ -480,7 +665,7 @@ export class WorkerBrain {
             model,
             contents: contents as any,
             config: {
-              systemInstruction: input.systemInstruction,
+              systemInstruction: effectiveSystemInstruction,
               tools: tools as any,
               abortSignal: sig,
             },
@@ -553,10 +738,27 @@ export class WorkerBrain {
               ? `desktop://${encodeURIComponent(latestSnapshot.activeWindow)}`
               : 'desktop://windows';
 
+        const verdict = loopGuard.record({
+          toolName: mapped ? mapped.toolName : fc.name,
+          args: mapped ? mapped.args : callArgs,
+          ok: execRes.ok,
+          error: typeof execRes.data?.error === 'string' ? execRes.data.error : undefined,
+          exitCode: typeof execRes.data?.exitCode === 'number' ? execRes.data.exitCode : undefined,
+        });
+        if (verdict.action === 'break') {
+          return {
+            text: `Stopped automatically to prevent an infinite loop: ${verdict.reason} ${verdict.hint ?? ''}`.trim(),
+            stepsExecuted,
+          };
+        }
+
         const fnRespPayload: Record<string, unknown> = {
           url: currentUrl,
           activeWindow: latestSnapshot?.activeWindow ?? '',
-          ...buildCompactToolPayload(execRes),
+          ...buildCompactToolPayload(
+            execRes,
+            verdict.action === 'warn' ? `${verdict.reason} ${verdict.hint ?? ''}`.trim() : undefined,
+          ),
         };
 
         const postImg = parseScreenshotDataUrl(latestSnapshot?.screenshotDataUrl);
@@ -603,7 +805,10 @@ export class WorkerBrain {
       );
     }
 
-    const maxSteps = Math.min(Math.max(input.maxSteps ?? input.settings.maxSteps ?? 12, 1), 25);
+    const { limit: maxSteps } = resolveEffectiveMaxSteps(
+      input.maxSteps,
+      input.settings.maxSteps,
+    );
     const tools = input.onExecuteTool ? buildAnthropicTools() : undefined;
 
     let lastErr: unknown = null;
@@ -634,9 +839,17 @@ export class WorkerBrain {
         messages.push({ role: 'user', content: userBlocks });
 
         let stepsExecuted = 0;
+        const loopGuard = new StepLoopGuard();
+
+        const effectiveSystemInstruction = composeSystemInstruction(
+          input.systemInstruction,
+          input.sessionMemory,
+        );
 
         for (let step = 0; step < maxSteps; step += 1) {
           if (input.signal?.aborted) throw new Error('Task aborted.');
+
+          pruneAnthropicImages(messages, 2);
 
           const res = await runWithAbortAndTimeout(input.signal, CLOUD_STEP_TIMEOUT_MS, (sig) =>
             fetch('https://api.anthropic.com/v1/messages', {
@@ -649,7 +862,7 @@ export class WorkerBrain {
               body: JSON.stringify({
                 model: model || 'claude-sonnet-4-6',
                 max_tokens: 2048,
-                system: input.systemInstruction,
+                system: effectiveSystemInstruction,
                 ...(tools ? { tools } : {}),
                 messages,
               }),
@@ -702,9 +915,10 @@ export class WorkerBrain {
           for (const use of toolUses) {
             if (input.signal?.aborted) throw new Error('Task aborted.');
             stepsExecuted += 1;
+            const useArgs = use.input ?? {};
             let execRes: AgentToolExecutionResult;
             try {
-              execRes = await input.onExecuteTool(use.name!, use.input ?? {});
+              execRes = await input.onExecuteTool(use.name!, useArgs);
             } catch (err) {
               execRes = {
                 ok: false,
@@ -713,8 +927,37 @@ export class WorkerBrain {
               };
             }
 
+            const verdict = loopGuard.record({
+              toolName: use.name!,
+              args: useArgs,
+              ok: execRes.ok,
+              error: typeof execRes.data?.error === 'string' ? execRes.data.error : undefined,
+              exitCode:
+                typeof execRes.data?.exitCode === 'number' ? execRes.data.exitCode : undefined,
+            });
+            if (verdict.action === 'break') {
+              return {
+                text: `Stopped automatically to prevent an infinite loop: ${verdict.reason} ${verdict.hint ?? ''}`.trim(),
+                providerUsed: 'anthropic',
+                modelUsed: model,
+                tierUsed: candidate.slot,
+                fallbackUsed: i > 0,
+                stepsExecuted,
+              };
+            }
+
             const resultContent: Array<Record<string, unknown>> = [
-              { type: 'text', text: JSON.stringify(buildCompactToolPayload(execRes)) },
+              {
+                type: 'text',
+                text: JSON.stringify(
+                  buildCompactToolPayload(
+                    execRes,
+                    verdict.action === 'warn'
+                      ? `${verdict.reason} ${verdict.hint ?? ''}`.trim()
+                      : undefined,
+                  ),
+                ),
+              },
             ];
             const postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
             if (postImg) {
@@ -785,16 +1028,24 @@ export class WorkerBrain {
       await assertExternalUrlDnsSafe(baseUrl);
     }
 
-    const maxSteps = Math.min(Math.max(input.maxSteps ?? input.settings.maxSteps ?? 12, 1), 25);
+    const { limit: maxSteps } = resolveEffectiveMaxSteps(
+      input.maxSteps,
+      input.settings.maxSteps,
+    );
     const openAiTools = input.onExecuteTool ? buildOpenAiTools() : undefined;
 
     let lastErr: unknown = null;
     for (let i = 0; i < candidates.length; i += 1) {
       const candidate = candidates[i];
       try {
+        const effectiveSystemInstruction = composeSystemInstruction(
+          input.systemInstruction,
+          input.sessionMemory,
+        );
+
         const buildInitialMessages = (includeImage: boolean): Array<Record<string, unknown>> => {
           const msgs: Array<Record<string, unknown>> = [
-            { role: 'system', content: input.systemInstruction },
+            { role: 'system', content: effectiveSystemInstruction },
           ];
           for (const turn of (input.history ?? []).slice(-10)) {
             msgs.push({ role: turn.role, content: turn.text });
@@ -822,9 +1073,12 @@ export class WorkerBrain {
         let useImage = Boolean(parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl));
         let messages = buildInitialMessages(useImage);
         let stepsExecuted = 0;
+        const loopGuard = new StepLoopGuard();
 
         for (let step = 0; step < maxSteps; step += 1) {
           if (input.signal?.aborted) throw new Error('Task aborted.');
+
+          pruneOpenAiImages(messages, 2);
 
           const res = await runWithAbortAndTimeout(input.signal, CLOUD_STEP_TIMEOUT_MS, (sig) =>
             fetch(`${baseUrl}/chat/completions`, {
@@ -918,6 +1172,25 @@ export class WorkerBrain {
               };
             }
 
+            const verdict = loopGuard.record({
+              toolName: fnName,
+              args: parsedArgs,
+              ok: execRes.ok,
+              error: typeof execRes.data?.error === 'string' ? execRes.data.error : undefined,
+              exitCode:
+                typeof execRes.data?.exitCode === 'number' ? execRes.data.exitCode : undefined,
+            });
+            if (verdict.action === 'break') {
+              return {
+                text: `Stopped automatically to prevent an infinite loop: ${verdict.reason} ${verdict.hint ?? ''}`.trim(),
+                providerUsed: provider,
+                modelUsed: model,
+                tierUsed: candidate.slot,
+                fallbackUsed: i > 0,
+                stepsExecuted,
+              };
+            }
+
             const postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
             if (postImg) {
               latestStepImg = postImg;
@@ -926,7 +1199,14 @@ export class WorkerBrain {
             messages.push({
               role: 'tool',
               tool_call_id: tc.id,
-              content: JSON.stringify(buildCompactToolPayload(execRes)),
+              content: JSON.stringify(
+                buildCompactToolPayload(
+                  execRes,
+                  verdict.action === 'warn'
+                    ? `${verdict.reason} ${verdict.hint ?? ''}`.trim()
+                    : undefined,
+                ),
+              ),
             });
           }
 
@@ -973,11 +1253,19 @@ export class WorkerBrain {
   ): Promise<WorkerResponse> {
     const baseUrl = validateOllamaUrl(rawBaseUrl || 'http://127.0.0.1:11434');
     const selectedModel = model || 'qwen3-vl:8b';
-    const maxSteps = Math.min(Math.max(input.maxSteps ?? input.settings.maxSteps ?? 10, 1), 20);
+    const { limit: maxSteps } = resolveEffectiveMaxSteps(
+      input.maxSteps,
+      input.settings.maxSteps,
+    );
     const ollamaTools = input.onExecuteTool ? buildOpenAiTools() : undefined;
 
+    const effectiveSystemInstruction = composeSystemInstruction(
+      input.systemInstruction,
+      input.sessionMemory,
+    );
+
     const messages: Array<Record<string, unknown>> = [
-      { role: 'system', content: input.systemInstruction },
+      { role: 'system', content: effectiveSystemInstruction },
     ];
     for (const turn of (input.history ?? []).slice(-8)) {
       messages.push({ role: turn.role, content: turn.text });
@@ -991,9 +1279,12 @@ export class WorkerBrain {
 
     let useTools = Boolean(ollamaTools);
     let stepsExecuted = 0;
+    const loopGuard = new StepLoopGuard();
 
     for (let step = 0; step < maxSteps; step += 1) {
       if (input.signal?.aborted) throw new Error('Task aborted.');
+
+      pruneOllamaImages(messages, 2);
 
       const res = await runWithAbortAndTimeout(input.signal, LOCAL_STEP_TIMEOUT_MS, (sig) =>
         fetch(`${baseUrl}/api/chat`, {
@@ -1057,10 +1348,33 @@ export class WorkerBrain {
             data: { error: err instanceof Error ? err.message : String(err) },
           };
         }
+        const verdict = loopGuard.record({
+          toolName: fnName,
+          args: fnArgs,
+          ok: execRes.ok,
+          error: typeof execRes.data?.error === 'string' ? execRes.data.error : undefined,
+          exitCode: typeof execRes.data?.exitCode === 'number' ? execRes.data.exitCode : undefined,
+        });
+        if (verdict.action === 'break') {
+          return {
+            text: `Stopped automatically to prevent an infinite loop: ${verdict.reason} ${verdict.hint ?? ''}`.trim(),
+            providerUsed: 'ollama',
+            modelUsed: selectedModel,
+            tierUsed: 'local',
+            stepsExecuted,
+          };
+        }
         const postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
         messages.push({
           role: 'tool',
-          content: JSON.stringify(buildCompactToolPayload(execRes)),
+          content: JSON.stringify(
+            buildCompactToolPayload(
+              execRes,
+              verdict.action === 'warn'
+                ? `${verdict.reason} ${verdict.hint ?? ''}`.trim()
+                : undefined,
+            ),
+          ),
           ...(postImg ? { images: [postImg.base64] } : {}),
         });
       }

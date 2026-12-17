@@ -76,6 +76,14 @@ let embeddedServer: {
       text: string;
       timestamp: string;
     }>;
+    getRecentActions?: (limit?: number) => Array<{
+      id: string;
+      toolName: string;
+      label: string;
+      status: string;
+      startedAt: string;
+      durationMs?: number;
+    }>;
     windowsDriver?: {
       setNativeCaptureProvider?: (
         provider: (options: {
@@ -254,7 +262,7 @@ function buildTrayMenu(checkForUpdates: () => void): Menu {
         : 'Status: Ready · 127.0.0.1:3840';
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '1.2.2'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '1.2.3'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -343,7 +351,7 @@ function createTray(checkForUpdates: () => void): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.2.2'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.2.3'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(checkForUpdates));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
@@ -647,6 +655,7 @@ app.whenReady().then(async () => {
         hostMode: settings?.hostMode ?? 'direct',
         chatBusy: state.activeController === 'text_chat',
         recentMessages: embeddedServer?.runtime.getRecentMessages?.(6) ?? [],
+        recentActions: embeddedServer?.runtime.getRecentActions?.(6) ?? [],
         providers: publicProviders
           ? {
               activeProvider: publicProviders.activeProvider,
@@ -687,9 +696,23 @@ app.whenReady().then(async () => {
   syncOverlayAndTray();
   embeddedServer?.runtime.arbiter.on('state', syncOverlayAndTray);
   embeddedServer?.runtime.on('providers_changed', syncOverlayAndTray);
+  embeddedServer?.runtime.on('ai_cursor', (payload: unknown) => {
+    const ev = payload as {
+      x: number;
+      y: number;
+      toX?: number;
+      toY?: number;
+      action: string;
+      label: string;
+      timestamp: string;
+    } | null;
+    if (ev && typeof ev.x === 'number' && typeof ev.y === 'number') {
+      overlayController?.showAiCursor(ev);
+    }
+  });
   embeddedServer?.runtime.on('sse', (payload: unknown) => {
     const ev = payload as { type?: string } | null;
-    if (ev?.type === 'message') {
+    if (ev?.type === 'message' || ev?.type === 'action_event' || ev?.type === 'actions') {
       syncOverlayAndTray();
     }
   });

@@ -1,0 +1,247 @@
+import type { ChatStreamItem, LiveActionStep } from './types.ts';
+
+export type TimelineBlock =
+  | {
+      kind: 'message';
+      id: string;
+      item: ChatStreamItem;
+    }
+  | {
+      kind: 'step_group';
+      id: string;
+      items: ChatStreamItem[];
+      totalDurationMs: number;
+      hasError: boolean;
+      hasDeviation: boolean;
+      startedAt: string;
+      endedAt: string;
+      latestSummary: string;
+    };
+
+/**
+ * Formats a tool invocation into a clean, human-readable active phrase
+ * suitable for the collapsed thinking bar and floating capsule live stream.
+ */
+export function formatLiveActionLabel(
+  toolName: string,
+  args: Record<string, unknown> = {},
+): string {
+  switch (toolName) {
+    case 'observe_screen':
+    case 'get_desktop_state': {
+      const win = typeof args.window_title === 'string' && args.window_title.trim();
+      return win ? `Inspecting "${truncate(String(args.window_title), 28)}"` : 'Inspecting screen';
+    }
+    case 'compile_ui': {
+      const win = typeof args.window_title === 'string' && args.window_title.trim();
+      return win ? `Scanning UI in "${truncate(String(args.window_title), 24)}"` : 'Scanning UI elements';
+    }
+    case 'find_element': {
+      const q = typeof args.query === 'string' ? args.query.trim() : '';
+      return q ? `Finding "${truncate(q, 28)}"` : 'Finding UI element';
+    }
+    case 'smart_click': {
+      const lbl = typeof args.label === 'string' ? args.label.trim() : '';
+      return lbl ? `Clicking "${truncate(lbl, 28)}"` : 'Smart clicking element';
+    }
+    case 'desktop_action': {
+      const action = String(args.action || '');
+      const coords =
+        typeof args.x === 'number' && typeof args.y === 'number'
+          ? `(${Math.round(args.x)}, ${Math.round(args.y)})`
+          : '';
+      switch (action) {
+        case 'click':
+          return coords ? `Clicking ${coords}` : 'Clicking';
+        case 'double_click':
+          return coords ? `Double-clicking ${coords}` : 'Double-clicking';
+        case 'right_click':
+          return coords ? `Right-clicking ${coords}` : 'Right-clicking';
+        case 'middle_click':
+          return coords ? `Middle-clicking ${coords}` : 'Middle-clicking';
+        case 'move':
+          return coords ? `Moving pointer to ${coords}` : 'Moving pointer';
+        case 'hover':
+          return coords ? `Hovering ${coords}` : 'Hovering';
+        case 'drag':
+          return coords ? `Dragging from ${coords}` : 'Dragging';
+        case 'scroll': {
+          const delta = typeof args.delta === 'number' ? args.delta : typeof args.delta_y === 'number' ? args.delta_y : -360;
+          return delta > 0 ? 'Scrolling up' : 'Scrolling down';
+        }
+        case 'type': {
+          const txt = typeof args.text === 'string' ? args.text : '';
+          return txt ? `Typing "${truncate(txt, 24)}"` : 'Typing text';
+        }
+        case 'hotkey': {
+          const keys = typeof args.keys === 'string' ? args.keys : '';
+          return keys ? `Pressing ${keys}` : 'Sending hotkey';
+        }
+        case 'focus_window': {
+          const wt = typeof args.window_title === 'string' ? args.window_title : '';
+          return wt ? `Focusing "${truncate(wt, 26)}"` : 'Focusing window';
+        }
+        case 'minimize_window': {
+          const wt = typeof args.window_title === 'string' ? args.window_title : '';
+          return wt ? `Minimizing "${truncate(wt, 24)}"` : 'Minimizing window';
+        }
+        case 'maximize_window': {
+          const wt = typeof args.window_title === 'string' ? args.window_title : '';
+          return wt ? `Maximizing "${truncate(wt, 24)}"` : 'Maximizing window';
+        }
+        case 'launch_app': {
+          const target = String(args.text || args.window_title || '').trim();
+          return target ? `Launching "${truncate(target, 26)}"` : 'Launching app';
+        }
+        case 'wait': {
+          const ms = Number(args.wait_ms) || 1000;
+          return ms >= 1000 ? `Waiting ${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)}s` : `Waiting ${ms}ms`;
+        }
+        default:
+          return action ? `Desktop ${action}` : 'Desktop action';
+      }
+    }
+    case 'browser_cdp_control': {
+      const action = String(args.action || 'control');
+      if (action === 'navigate' && typeof args.url === 'string') {
+        return `Navigating to ${truncate(args.url.replace(/^https?:\/\//i, ''), 28)}`;
+      }
+      return `Browser ${action.replace(/_/g, ' ')}`;
+    }
+    case 'run_command': {
+      const cmd = typeof args.command === 'string' ? args.command.trim() : '';
+      return cmd ? `Running ${truncate(cmd, 28)}` : 'Running shell command';
+    }
+    case 'clipboard_control':
+      return args.action === 'write' ? 'Writing clipboard' : 'Reading clipboard';
+    case 'file_system': {
+      const fsAct = String(args.action || 'access');
+      return `File ${fsAct}`;
+    }
+    case 'start_background_server':
+      return 'Starting background server';
+    case 'stop_background_server':
+      return 'Stopping background server';
+    case 'pause_for_user':
+      return 'Waiting for your input';
+    case 'delegate_desktop_task':
+      return 'Delegating desktop task';
+    case 'delegate_browser_task':
+      return 'Delegating browser task';
+    default:
+      return toolName.replace(/_/g, ' ');
+  }
+}
+
+/**
+ * Formats a duration in ms into a compact human string (e.g. "420ms", "3.4s").
+ */
+export function formatDurationCompact(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '0ms';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const sec = ms / 1000;
+  return sec >= 10 ? `${sec.toFixed(1)}s` : `${sec.toFixed(1)}s`;
+}
+
+/**
+ * Determines whether a desktop pointer action should save the user's current
+ * OS mouse position before acting and restore it immediately after, keeping
+ * the user's real cursor undisturbed during co-support mode.
+ */
+export function shouldRestoreUserCursor(action: string, coSupportEnabled: boolean): boolean {
+  if (!coSupportEnabled) return false;
+  return (
+    action === 'click' ||
+    action === 'double_click' ||
+    action === 'right_click' ||
+    action === 'middle_click' ||
+    action === 'scroll'
+  );
+}
+
+/**
+ * Groups consecutive intermediate tool/step entries into compact collapsible
+ * step_group blocks while keeping user messages and final assistant replies crisp.
+ */
+export function groupTimelineMessages(messages: ChatStreamItem[]): TimelineBlock[] {
+  const blocks: TimelineBlock[] = [];
+  let pendingSteps: ChatStreamItem[] = [];
+
+  const flushSteps = () => {
+    if (pendingSteps.length === 0) return;
+    const first = pendingSteps[0];
+    const last = pendingSteps[pendingSteps.length - 1];
+    let totalDurationMs = 0;
+    let hasError = false;
+    let hasDeviation = false;
+
+    for (const step of pendingSteps) {
+      if (typeof step.toolCall?.durationMs === 'number') {
+        totalDurationMs += step.toolCall.durationMs;
+      }
+      if (step.toolCall?.status === 'error' || step.toolCall?.status === 'blocked') {
+        hasError = true;
+      }
+      if (step.toolCall?.status === 'deviation') {
+        hasDeviation = true;
+      }
+    }
+
+    blocks.push({
+      kind: 'step_group',
+      id: `steps_${first.id}`,
+      items: pendingSteps,
+      totalDurationMs,
+      hasError,
+      hasDeviation,
+      startedAt: first.timestamp,
+      endedAt: last.timestamp,
+      latestSummary: last.text || (last.toolCall ? formatLiveActionLabel(last.toolCall.name, last.toolCall.args) : 'Step completed'),
+    });
+    pendingSteps = [];
+  };
+
+  for (const item of messages) {
+    const isToolStep = Boolean(item.toolCall);
+    const isYieldNotice =
+      item.role === 'system' && /Human mouse\/keyboard activity detected/i.test(item.text);
+
+    if (isToolStep || (isYieldNotice && pendingSteps.length > 0)) {
+      pendingSteps.push(item);
+      continue;
+    }
+
+    flushSteps();
+    blocks.push({
+      kind: 'message',
+      id: item.id,
+      item,
+    });
+  }
+
+  flushSteps();
+  return blocks;
+}
+
+/**
+ * Upserts a live action step in a bounded sequential history buffer.
+ */
+export function upsertLiveAction(
+  existing: LiveActionStep[],
+  next: LiveActionStep,
+  maxItems = 12,
+): LiveActionStep[] {
+  const idx = existing.findIndex((a) => a.id === next.id);
+  const copy = [...existing];
+  if (idx >= 0) {
+    copy[idx] = { ...copy[idx], ...next };
+  } else {
+    copy.push(next);
+  }
+  return copy.length > maxItems ? copy.slice(copy.length - maxItems) : copy;
+}
+
+function truncate(val: string, maxLen: number): string {
+  if (val.length <= maxLen) return val;
+  return `${val.slice(0, maxLen - 1)}…`;
+}

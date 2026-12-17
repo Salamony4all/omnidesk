@@ -75,6 +75,7 @@ export interface DesktopActionArgs {
   text?: string;
   keys?: string;
   window_title?: string;
+  restore_cursor?: boolean;
 }
 
 export function formatPowershellError(err: unknown, scriptName: string): Error {
@@ -131,6 +132,7 @@ export class WindowsDesktopDriver {
   private nativeCaptureProvider: NativeDesktopCaptureProvider | null = null;
   private nativeClipboardProvider: NativeClipboardProvider | null = null;
   private nativeAppLaunchProvider: NativeAppLaunchProvider | null = null;
+  private lastAiInputAtMs = 0;
 
   constructor() {
     this.runtimeMode = detectRuntimeMode();
@@ -313,7 +315,14 @@ export class WindowsDesktopDriver {
         },
       );
       const parsed = JSON.parse(stdout.trim());
-      return typeof parsed.idleMs === 'number' ? parsed.idleMs : 1500;
+      const idleMs = typeof parsed.idleMs === 'number' ? parsed.idleMs : 1500;
+      // If GetLastInputInfo only ticked because OmniDesk itself injected an AI click/key/restore
+      // in the last 350ms, treat it as AI-initiated rather than human interruption.
+      const msSinceAiInput = Date.now() - this.lastAiInputAtMs;
+      if (this.lastAiInputAtMs > 0 && msSinceAiInput >= 0 && msSinceAiInput < 1200 && Math.abs(idleMs - msSinceAiInput) < 320) {
+        return 1500;
+      }
+      return idleMs;
     } catch {
       return 1500;
     }
@@ -493,12 +502,28 @@ export class WindowsDesktopDriver {
       if (!target || target.includes('\0')) {
         throw new Error('Application name or executable path is required for launch_app.');
       }
-      const launched = await this.nativeAppLaunchProvider(target);
-      return {
-        ok: Boolean(launched.ok),
-        action: 'launch_app',
-        summary: launched.summary || `Launched application '${target}'`,
-      };
+      try {
+        const launched = await this.nativeAppLaunchProvider(target);
+        if (launched.ok) {
+          return {
+            ok: true,
+            action: 'launch_app',
+            summary: launched.summary || `Launched application '${target}'`,
+          };
+        }
+        if (this.runtimeMode === 'unix-host') {
+          return {
+            ok: false,
+            action: 'launch_app',
+            summary: launched.summary || `Could not launch '${target}'`,
+          };
+        }
+      } catch (err) {
+        if (this.runtimeMode === 'unix-host') {
+          throw err;
+        }
+        // On Windows, fall through to desktop-action.ps1 Get-StartApps / Start Menu / App Paths resolver
+      }
     }
 
     this.assertWindowsHost(`Desktop action "${args.action}"`);
@@ -555,10 +580,17 @@ export class WindowsDesktopDriver {
     }
 
     const parsed = JSON.parse(stdout.trim());
+    if (args.action === 'focus_window' && typeof parsed.windowTitle === 'string' && parsed.windowTitle.trim()) {
+      this.explicitlyFocusedWindow = parsed.windowTitle.trim();
+    }
+    this.lastAiInputAtMs = Date.now();
     return {
       ok: Boolean(parsed.ok),
       action: args.action,
       summary: parsed.summary ?? `Executed ${args.action}`,
+      ...(typeof parsed.windowTitle === 'string' ? { windowTitle: parsed.windowTitle } : {}),
+      ...(parsed.notFound ? { notFound: true } : {}),
+      ...(Array.isArray(parsed.availableWindows) ? { availableWindows: parsed.availableWindows } : {}),
       resolvedCoordinates: typeof x === 'number' && typeof y === 'number' ? { x, y } : undefined,
     };
   }

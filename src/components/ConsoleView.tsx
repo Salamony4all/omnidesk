@@ -1,28 +1,40 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Loader2,
   Mic,
   MicOff,
+  Minimize2,
   PanelRight,
+  Plus,
   Radio,
   ShieldAlert,
   Square,
+  XCircle,
 } from 'lucide-react';
 import type {
   ArbiterState,
+  ChatSessionSummary,
   ChatStreamItem,
   HostOperatingMode,
+  LiveActionStep,
   SafetyPolicy,
 } from '../../shared/types.ts';
+import {
+  formatDurationCompact,
+  groupTimelineMessages,
+} from '../../shared/action-stream.ts';
 import { FloatingStatusPill } from './FloatingStatusPill.tsx';
 import { PauseForUserCard } from './PauseForUserCard.tsx';
 
 interface ConsoleViewProps {
   messages: ChatStreamItem[];
+  recentActions: LiveActionStep[];
   arbiter: ArbiterState;
   sending: boolean;
   activeModel?: string;
@@ -47,6 +59,12 @@ interface ConsoleViewProps {
   composerValue: string;
   onComposerChange: (val: string) => void;
   showFloatingPill?: boolean;
+  activeSession?: ChatSessionSummary | null;
+  compactingSession?: boolean;
+  autoCompactSessions?: boolean;
+  onOpenSessions?: () => void;
+  onNewSession?: () => void;
+  onCompactSession?: () => void;
 }
 
 function renderInlineFormatting(line: string, keyPrefix: string) {
@@ -135,6 +153,7 @@ function FormattedMessageText({ text }: { text: string }) {
 
 export function ConsoleView({
   messages,
+  recentActions,
   arbiter,
   sending,
   activeModel,
@@ -159,15 +178,32 @@ export function ConsoleView({
   composerValue,
   onComposerChange,
   showFloatingPill = true,
+  activeSession = null,
+  compactingSession = false,
+  autoCompactSessions = true,
+  onOpenSessions,
+  onNewSession,
+  onCompactSession,
 }: ConsoleViewProps) {
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const [liveExpanded, setLiveExpanded] = useState(false);
   const [thinkingSec, setThinkingSec] = useState(0);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  const timelineBlocks = useMemo(() => groupTimelineMessages(messages), [messages]);
+  const runningActions = useMemo(
+    () => recentActions.filter((a) => a.status === 'running'),
+    [recentActions],
+  );
+  const activeAction = runningActions[runningActions.length - 1] ?? null;
+  const isActivelyWorking = sending || arbiter.activeController !== 'idle';
+
   useEffect(() => {
-    if (!sending) {
+    if (!isActivelyWorking) {
       setThinkingSec(0);
+      setLiveExpanded(false);
       return;
     }
     const started = Date.now();
@@ -175,11 +211,17 @@ export function ConsoleView({
       setThinkingSec(Math.floor((Date.now() - started) / 1000));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [sending]);
+  }, [isActivelyWorking]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, sending, arbiter.pendingConfirmation?.id, arbiter.pauseForUser?.id]);
+  }, [
+    messages.length,
+    recentActions.length,
+    sending,
+    arbiter.pendingConfirmation?.id,
+    arbiter.pauseForUser?.id,
+  ]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -189,9 +231,17 @@ export function ConsoleView({
     await onSendMessage(trimmed);
   };
 
+  const toggleGroup = (id: string) => {
+    setExpandedGroups((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
   const toggleExpand = (id: string) => {
     setExpandedTools((prev) => ({ ...prev, [id]: !prev[id] }));
   };
+
+  const lastBlock = timelineBlocks[timelineBlocks.length - 1];
+  const trailingLiveStepGroupId =
+    isActivelyWorking && lastBlock?.kind === 'step_group' ? lastBlock.id : null;
 
   const isFreshWelcome = messages.length === 0 && !sending;
 
@@ -224,14 +274,262 @@ export function ConsoleView({
             </div>
           </div>
         ) : (
-          <div className="flex-1 overflow-y-auto px-5 sm:px-8 py-6 pb-16">
-            <div className="max-w-2xl mx-auto divide-y divide-zinc-100 dark:divide-white/[0.06]">
-              {messages.map((item) => {
+          <>
+            {activeSession && (
+              <div
+                data-testid="session-context-strip"
+                className="shrink-0 border-b border-zinc-100 dark:border-white/[0.06] px-5 sm:px-8 py-1.5"
+              >
+                <div className="max-w-2xl mx-auto flex items-center justify-between gap-3 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={onOpenSessions}
+                    className="truncate text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100 font-medium transition-colors text-left"
+                    title="Switch or manage sessions (Ctrl+B)"
+                  >
+                    {activeSession.title}
+                  </button>
+
+                  <div className="flex items-center gap-2.5 shrink-0 text-zinc-400 dark:text-zinc-500">
+                    <span
+                      className={`font-mono tabular-nums ${
+                        activeSession.contextStats.utilizationPercent >= 75
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : ''
+                      }`}
+                      title={`Estimated active model context (~${activeSession.contextStats.estimatedTokens} / ${activeSession.contextStats.budgetTokens} tokens)`}
+                    >
+                      ~
+                      {activeSession.contextStats.estimatedTokens >= 1000
+                        ? `${(activeSession.contextStats.estimatedTokens / 1000).toFixed(1).replace(/\.0$/, '')}k`
+                        : activeSession.contextStats.estimatedTokens}{' '}
+                      tok
+                      {activeSession.contextStats.savedTokens > 0
+                        ? ` · saved ~${
+                            activeSession.contextStats.savedTokens >= 1000
+                              ? `${(activeSession.contextStats.savedTokens / 1000).toFixed(1).replace(/\.0$/, '')}k`
+                              : activeSession.contextStats.savedTokens
+                          }`
+                        : autoCompactSessions
+                          ? ' · auto'
+                          : ''}
+                    </span>
+
+                    {onCompactSession && activeSession.contextStats.activeTurns >= 2 && (
+                      <button
+                        type="button"
+                        data-testid="inline-compact-btn"
+                        disabled={compactingSession}
+                        onClick={onCompactSession}
+                        title="Compact older turns into rolling memory to reduce token usage"
+                        className="inline-flex items-center gap-1 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 disabled:opacity-40 transition-colors"
+                      >
+                        <Minimize2 className="w-3 h-3" />
+                        <span>{compactingSession ? 'Compacting' : 'Compact'}</span>
+                      </button>
+                    )}
+
+                    {onNewSession && (
+                      <button
+                        type="button"
+                        onClick={onNewSession}
+                        title="Start a fresh session"
+                        className="inline-flex items-center gap-0.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>New</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+            <div className="flex-1 overflow-y-auto px-5 sm:px-8 py-6 pb-16">
+              <div className="max-w-2xl mx-auto divide-y divide-zinc-100 dark:divide-white/[0.06]">
+              {timelineBlocks.map((block) => {
+                if (block.kind === 'step_group') {
+                  const isGroupExpanded = Boolean(expandedGroups[block.id]);
+                  const isLiveGroup = block.id === trailingLiveStepGroupId;
+                  const stepCount = block.items.length + (isLiveGroup && activeAction ? 1 : 0);
+
+                  return (
+                    <div
+                      key={block.id}
+                      data-testid="collapsed-step-group"
+                      className="py-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleGroup(block.id)}
+                          aria-expanded={isGroupExpanded}
+                          data-testid="step-group-toggle"
+                          className="group inline-flex items-center gap-2 text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors py-1 min-w-0 text-left"
+                        >
+                          {isGroupExpanded ? (
+                            <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200" />
+                          ) : (
+                            <ChevronRight className="w-3.5 h-3.5 shrink-0 text-zinc-400 group-hover:text-zinc-700 dark:group-hover:text-zinc-200" />
+                          )}
+
+                          {isLiveGroup ? (
+                            <Loader2 className="w-3.5 h-3.5 shrink-0 text-amber-500 animate-spin" />
+                          ) : block.hasError ? (
+                            <XCircle className="w-3.5 h-3.5 shrink-0 text-red-500" />
+                          ) : block.hasDeviation ? (
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                          )}
+
+                          <span className="font-medium text-zinc-700 dark:text-zinc-200 truncate">
+                            {isLiveGroup
+                              ? activeAction?.label || 'Working...'
+                              : `Completed ${stepCount} ${stepCount === 1 ? 'step' : 'steps'}`}
+                          </span>
+
+                          <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
+                            ·
+                          </span>
+
+                          <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
+                            {isLiveGroup
+                              ? `${stepCount} ${stepCount === 1 ? 'step' : 'steps'}${thinkingSec >= 1 ? ` · ${thinkingSec}s` : ''}`
+                              : formatDurationCompact(block.totalDurationMs)}
+                          </span>
+
+                          {!isLiveGroup && !isGroupExpanded && block.latestSummary && (
+                            <span className="hidden sm:inline text-[11px] text-zinc-400 dark:text-zinc-500 truncate max-w-[230px]">
+                              — {block.latestSummary}
+                            </span>
+                          )}
+                        </button>
+
+                        {isLiveGroup ? (
+                          <button
+                            type="button"
+                            onClick={onAbortAll}
+                            className="text-[11px] text-zinc-400 hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
+                          >
+                            Cancel
+                          </button>
+                        ) : (
+                          <time className="font-mono text-[11px] text-zinc-400 dark:text-zinc-600 tabular-nums shrink-0">
+                            {block.endedAt.slice(11, 19)}
+                          </time>
+                        )}
+                      </div>
+
+                      {isGroupExpanded && (
+                        <div
+                          data-testid="step-group-details"
+                          className="mt-2 ml-2 pl-4 border-l border-zinc-200/80 dark:border-white/[0.08] space-y-1.5"
+                        >
+                          {block.items.map((step, idx) => {
+                            const expanded = Boolean(expandedTools[step.id]);
+                            const status = step.toolCall?.status;
+                            const verification = step.toolCall?.verification;
+
+                            return (
+                              <div key={step.id} className="text-xs py-0.5">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="flex items-start gap-2 min-w-0">
+                                    <span className="font-mono text-[10.5px] text-zinc-400 dark:text-zinc-600 tabular-nums pt-0.5 shrink-0">
+                                      {String(idx + 1).padStart(2, '0')}
+                                    </span>
+                                    <div className="min-w-0 space-y-0.5">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        {status === 'error' || status === 'blocked' ? (
+                                          <XCircle className="w-3 h-3 text-red-500 shrink-0" />
+                                        ) : status === 'deviation' ? (
+                                          <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
+                                        ) : (
+                                          <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                        )}
+                                        <span className="text-zinc-700 dark:text-zinc-200 break-words">
+                                          {step.text}
+                                        </span>
+                                      </div>
+
+                                      {step.toolCall && (
+                                        <button
+                                          type="button"
+                                          onClick={() => toggleExpand(step.id)}
+                                          aria-expanded={expanded}
+                                          className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-200 transition-colors"
+                                        >
+                                          {expanded ? (
+                                            <ChevronDown className="w-3 h-3" />
+                                          ) : (
+                                            <ChevronRight className="w-3 h-3" />
+                                          )}
+                                          <span className="font-mono">{step.toolCall.name}</span>
+                                          {typeof step.toolCall.durationMs === 'number' && (
+                                            <span className="font-mono tabular-nums">
+                                              · {formatDurationCompact(step.toolCall.durationMs)}
+                                            </span>
+                                          )}
+                                          {verification && verification.status !== 'SKIPPED' && (
+                                            <span
+                                              className={`font-mono ${
+                                                verification.status === 'VERIFIED'
+                                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                                  : 'text-amber-600 dark:text-amber-400'
+                                              }`}
+                                            >
+                                              · {verification.status}
+                                            </span>
+                                          )}
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <time className="font-mono text-[10.5px] text-zinc-400 dark:text-zinc-600 tabular-nums shrink-0 pt-0.5">
+                                    {step.timestamp.slice(11, 19)}
+                                  </time>
+                                </div>
+
+                                {step.toolCall && expanded && (
+                                  <div className="mt-1.5 ml-6 space-y-2">
+                                    <div>
+                                      <div className="text-[10.5px] text-zinc-400 mb-0.5">Arguments</div>
+                                      <pre className="text-[11px] font-mono bg-zinc-50 dark:bg-white/[0.03] border border-zinc-200/70 dark:border-white/[0.06] rounded-lg p-2.5 overflow-x-auto text-zinc-700 dark:text-zinc-300">
+                                        {JSON.stringify(step.toolCall.args, null, 2)}
+                                      </pre>
+                                    </div>
+                                    {step.toolCall.result !== undefined && (
+                                      <div>
+                                        <div className="text-[10.5px] text-zinc-400 mb-0.5">Result</div>
+                                        <pre className="text-[11px] font-mono bg-zinc-50 dark:bg-white/[0.03] border border-zinc-200/70 dark:border-white/[0.06] rounded-lg p-2.5 overflow-x-auto text-zinc-700 dark:text-zinc-300">
+                                          {JSON.stringify(step.toolCall.result, null, 2)}
+                                        </pre>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+
+                          {isLiveGroup && activeAction && (
+                            <div className="flex items-center gap-2 text-xs py-1 text-zinc-600 dark:text-zinc-300">
+                              <span className="font-mono text-[10.5px] text-zinc-400 tabular-nums">
+                                {String(block.items.length + 1).padStart(2, '0')}
+                              </span>
+                              <Loader2 className="w-3 h-3 text-amber-500 animate-spin shrink-0" />
+                              <span className="truncate">{activeAction.label}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                const item = block.item;
                 const isUser = item.role === 'user';
                 const isMcpHost = item.role === 'mcp_host';
                 const isVoice = item.role === 'voice_transcript';
-                const expanded = Boolean(expandedTools[item.id]);
-                const verification = item.toolCall?.verification;
 
                 const speakerLabel = isUser
                   ? 'You'
@@ -244,42 +542,19 @@ export function ConsoleView({
                 return (
                   <article key={item.id} className="py-4 first:pt-1">
                     <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span
-                          className={`font-medium truncate ${
-                            isMcpHost
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : isUser
-                                ? 'text-zinc-900 dark:text-zinc-100'
-                                : isVoice
-                                  ? 'text-sky-600 dark:text-sky-400'
-                                  : 'text-zinc-500 dark:text-zinc-400'
-                          }`}
-                        >
-                          {speakerLabel}
-                        </span>
-                        {verification && verification.status !== 'SKIPPED' && (
-                          <>
-                            <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
-                              ·
-                            </span>
-                            <span
-                              className={`inline-flex items-center gap-1 font-mono text-[11px] font-medium ${
-                                verification.status === 'VERIFIED'
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-amber-600 dark:text-amber-400'
-                              }`}
-                            >
-                              {verification.status === 'VERIFIED' ? (
-                                <CheckCircle2 className="w-3 h-3" />
-                              ) : (
-                                <AlertTriangle className="w-3 h-3" />
-                              )}
-                              {verification.status}
-                            </span>
-                          </>
-                        )}
-                      </div>
+                      <span
+                        className={`font-medium truncate ${
+                          isMcpHost
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : isUser
+                              ? 'text-zinc-900 dark:text-zinc-100'
+                              : isVoice
+                                ? 'text-sky-600 dark:text-sky-400'
+                                : 'text-zinc-500 dark:text-zinc-400'
+                        }`}
+                      >
+                        {speakerLabel}
+                      </span>
                       <time className="font-mono text-[11px] text-zinc-400 dark:text-zinc-600 tabular-nums shrink-0">
                         {item.timestamp.slice(11, 19)}
                       </time>
@@ -292,100 +567,70 @@ export function ConsoleView({
                     ) : (
                       <FormattedMessageText text={item.text} />
                     )}
-
-                    {verification && verification.status === 'DEVIATION' && (
-                      <div className="mt-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
-                        <span className="font-medium">Observed ({verification.checkedVia}): </span>
-                        {verification.observed.summary}
-                      </div>
-                    )}
-
-                    {item.toolCall && (
-                      <div className="mt-2">
-                        <button
-                          type="button"
-                          onClick={() => toggleExpand(item.id)}
-                          aria-expanded={expanded}
-                          className="inline-flex items-center gap-1.5 text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors py-1"
-                        >
-                          {expanded ? (
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          )}
-                          <span className="font-mono text-zinc-700 dark:text-zinc-300">
-                            {item.toolCall.name}
-                          </span>
-                          <span className="text-zinc-300 dark:text-zinc-700">·</span>
-                          <span
-                            className={`font-mono text-[11px] tabular-nums ${
-                              item.toolCall.status === 'deviation'
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : item.toolCall.status === 'error' || item.toolCall.status === 'blocked'
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : 'text-zinc-400 dark:text-zinc-500'
-                            }`}
-                          >
-                            {item.toolCall.status}
-                            {typeof item.toolCall.durationMs === 'number'
-                              ? ` · ${item.toolCall.durationMs}ms`
-                              : ''}
-                          </span>
-                        </button>
-
-                        {expanded && (
-                          <div className="mt-2 space-y-2 pl-4 border-l border-zinc-200 dark:border-white/[0.08]">
-                            <div>
-                              <div className="text-[11px] text-zinc-400 mb-1">Arguments</div>
-                              <pre className="text-[11px] font-mono bg-zinc-50 dark:bg-white/[0.03] rounded-lg p-3 overflow-x-auto text-zinc-700 dark:text-zinc-300">
-                                {JSON.stringify(item.toolCall.args, null, 2)}
-                              </pre>
-                            </div>
-                            {item.toolCall.result !== undefined && (
-                              <div>
-                                <div className="text-[11px] text-zinc-400 mb-1">Result</div>
-                                <pre className="text-[11px] font-mono bg-zinc-50 dark:bg-white/[0.03] rounded-lg p-3 overflow-x-auto text-zinc-700 dark:text-zinc-300">
-                                  {JSON.stringify(item.toolCall.result, null, 2)}
-                                </pre>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
                   </article>
                 );
               })}
-              {sending && (
-                <article className="py-4" aria-live="polite" data-testid="chat-thinking-indicator">
-                  <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
-                    <span className="font-medium text-zinc-500 dark:text-zinc-400">
-                      {activeModel || 'Model'}
-                    </span>
+
+              {isActivelyWorking && !trailingLiveStepGroupId && (
+                <div className="py-2.5" aria-live="polite" data-testid="chat-thinking-indicator">
+                  <div className="flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setLiveExpanded((v) => !v)}
+                      aria-expanded={liveExpanded}
+                      className="inline-flex items-center gap-2 text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors py-1 min-w-0 text-left"
+                    >
+                      {liveExpanded ? (
+                        <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                      )}
+                      <Loader2 className="w-3.5 h-3.5 shrink-0 text-amber-500 animate-spin" />
+                      <span className="font-medium text-zinc-700 dark:text-zinc-200 truncate">
+                        {activeAction ? activeAction.label : 'Thinking...'}
+                      </span>
+                      <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
+                        {activeModel || 'Model'}
+                        {thinkingSec >= 1 ? ` · ${thinkingSec}s` : ''}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       onClick={onAbortAll}
-                      className="text-[11px] text-zinc-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                      className="text-[11px] text-zinc-400 hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
                     >
                       Cancel
                     </button>
                   </div>
-                  <div className="inline-flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
-                    <span className="w-2 h-2 rounded-full bg-zinc-400 dark:bg-zinc-500 animate-pulse" />
-                    <span>
-                      Thinking...
-                      {thinkingSec >= 3 && (
-                        <span className="ml-1.5 font-mono text-xs text-zinc-400 tabular-nums">
-                          {thinkingSec}s
-                        </span>
+
+                  {liveExpanded && (
+                    <div className="mt-2 ml-2 pl-4 border-l border-zinc-200/80 dark:border-white/[0.08] space-y-1 text-xs text-zinc-500 dark:text-zinc-400">
+                      {runningActions.length > 0 ? (
+                        runningActions.map((act) => (
+                          <div key={act.id} className="flex items-center gap-2 py-0.5">
+                            <Loader2 className="w-3 h-3 text-amber-500 animate-spin shrink-0" />
+                            <span>{act.label}</span>
+                            <span className="font-mono text-[11px] text-zinc-400">
+                              {act.toolName}
+                            </span>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="py-0.5">
+                          Planning next step with {activeModel || 'active model'}...
+                        </div>
                       )}
-                    </span>
-                  </div>
-                </article>
+                    </div>
+                  )}
+                </div>
               )}
               <div ref={endRef} />
             </div>
           </div>
+          </>
         )}
 
         {/* Whisper-Quiet Collapsed Floating Capsule (hidden when native OS capsule is active) */}

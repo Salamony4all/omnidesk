@@ -102,13 +102,16 @@ export function isBlockedSystemHotkey(keys: string | undefined): {
 
 /**
  * Refuses keyboard typing when the foreground window is an AI assistant
- * (ChatGPT, Claude, Antigravity, OmniDesk itself) unless the task explicitly
- * targeted and focused that window.
+ * (ChatGPT, Claude, Antigravity, Codex, or OmniDesk's own window) unless the task
+ * explicitly targeted/focused that window or the user's prompt named that app.
+ * Browser tabs whose project title happens to contain "OmniDesk" (e.g. Google AI
+ * Studio or GitHub in Chrome) are NOT treated as OmniDesk's own window.
  */
 export function checkAiAssistantWindowGuard(params: {
   action: string;
   activeWindow: string;
   explicitlyTargetedWindow?: string | null;
+  userPrompt?: string | null;
 }): { blocked: boolean; reason?: string } {
   const keyboardActions = new Set(['type', 'hotkey']);
   if (!keyboardActions.has(params.action)) {
@@ -118,14 +121,34 @@ export function checkAiAssistantWindowGuard(params: {
   const fg = (params.activeWindow || '').trim();
   if (!fg) return { blocked: false };
 
-  const matchedAi = AI_ASSISTANT_WINDOW_PATTERNS.some((pattern) => pattern.test(fg));
-  if (!matchedAi) {
+  const isBrowserTab = /[-—|]\s*(google chrome|microsoft edge|mozilla firefox|brave|opera|arc)\s*$/i.test(
+    fg,
+  );
+
+  const matchedPatterns = AI_ASSISTANT_WINDOW_PATTERNS.filter((pattern) => {
+    if (pattern.source === '\\bomnidesk\\b' && isBrowserTab) {
+      return false;
+    }
+    return pattern.test(fg);
+  });
+
+  if (matchedPatterns.length === 0) {
     return { blocked: false };
   }
 
   const explicit = (params.explicitlyTargetedWindow || '').trim().toLowerCase();
   if (explicit && fg.toLowerCase().includes(explicit)) {
     return { blocked: false };
+  }
+
+  const promptText = (params.userPrompt || '').trim();
+  const isOwnOmniDeskWindow =
+    !isBrowserTab && /\bomnidesk\b/i.test(fg);
+  if (promptText && !isOwnOmniDeskWindow) {
+    // Allow external AI apps when the user's prompt explicitly names that app
+    if (matchedPatterns.every((pattern) => pattern.test(promptText))) {
+      return { blocked: false };
+    }
   }
 
   return {

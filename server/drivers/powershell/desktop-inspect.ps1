@@ -21,6 +21,8 @@ Add-Type -AssemblyName UIAutomationTypes
 
 Add-Type @"
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -37,8 +39,25 @@ public static class OmniDeskWin32Inspect {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
 
+    [DllImport("user32.dll")]
+    public static extern int GetWindowTextLength(IntPtr hWnd);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
     public static void EnablePerMonitorDpi() {
         try {
@@ -49,47 +68,116 @@ public static class OmniDeskWin32Inspect {
             try { SetProcessDPIAware(); } catch { }
         }
     }
+
+    public class TopWindowEntry {
+        public IntPtr Handle;
+        public string Title;
+        public string ClassName;
+        public string ProcessName;
+        public int Pid;
+        public bool Minimized;
+    }
+
+    public static List<TopWindowEntry> ListTopWindows() {
+        var list = new List<TopWindowEntry>();
+        var procCache = new Dictionary<int, string>();
+        EnumWindows(delegate (IntPtr hWnd, IntPtr lParam) {
+            if (!IsWindowVisible(hWnd)) return true;
+            int len = GetWindowTextLength(hWnd);
+            if (len <= 0) return true;
+            var sb = new StringBuilder(len + 1);
+            GetWindowText(hWnd, sb, sb.Capacity);
+            string title = sb.ToString();
+            if (string.IsNullOrWhiteSpace(title)) return true;
+            if (title == "OmniDesk Capsule" || title == "OmniDesk Edge Glow" || title == "Program Manager") return true;
+
+            var clsBuf = new StringBuilder(256);
+            GetClassName(hWnd, clsBuf, clsBuf.Capacity);
+            uint pidUint = 0;
+            GetWindowThreadProcessId(hWnd, out pidUint);
+            int pid = (int)pidUint;
+            string procName;
+            if (!procCache.TryGetValue(pid, out procName)) {
+                try {
+                    procName = Process.GetProcessById(pid).ProcessName;
+                } catch {
+                    procName = "";
+                }
+                procCache[pid] = procName;
+            }
+            list.Add(new TopWindowEntry {
+                Handle = hWnd,
+                Title = title,
+                ClassName = clsBuf.ToString(),
+                ProcessName = procName,
+                Pid = pid,
+                Minimized = IsIconic(hWnd)
+            });
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
 }
 "@
 
 [OmniDeskWin32Inspect]::EnablePerMonitorDpi()
+
+function Test-IsOwnOmniDeskWindow {
+    param([string]$Title, [string]$ProcessName)
+    if ($Title -eq 'OmniDesk Capsule' -or $Title -eq 'OmniDesk Edge Glow') { return $true }
+    if ($Title -match '^OmniDesk MCP\s*[-—]\s*Windows Computer Use') { return $true }
+    if ($ProcessName -ieq 'OmniDesk MCP' -and $Title -notmatch '(Google Chrome|Microsoft Edge|Mozilla Firefox)') { return $true }
+    return $false
+}
 
 $fgHandle = [OmniDeskWin32Inspect]::GetForegroundWindow()
 $fgTitleBuf = New-Object System.Text.StringBuilder 512
 [void][OmniDeskWin32Inspect]::GetWindowText($fgHandle, $fgTitleBuf, $fgTitleBuf.Capacity)
 $activeTitle = $fgTitleBuf.ToString()
 
+$topWindows = [OmniDeskWin32Inspect]::ListTopWindows()
 $windows = @()
-Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -ne '' } | ForEach-Object {
-    $clsBuf = New-Object System.Text.StringBuilder 256
-    [void][OmniDeskWin32Inspect]::GetClassName($_.MainWindowHandle, $clsBuf, $clsBuf.Capacity)
+foreach ($w in $topWindows) {
     $windows += [ordered]@{
-        title       = $_.MainWindowTitle
-        processName = $_.ProcessName
-        pid         = $_.Id
-        handle      = ('0x{0:X}' -f $_.MainWindowHandle.ToInt64())
-        className   = $clsBuf.ToString()
-        focused     = ($_.MainWindowHandle -eq $fgHandle)
+        title       = $w.Title
+        processName = $w.ProcessName
+        pid         = $w.Pid
+        handle      = ('0x{0:X}' -f $w.Handle.ToInt64())
+        className   = $w.ClassName
+        focused     = ($w.Handle -eq $fgHandle)
     }
 }
 
 $uiTree = @()
 if ($payload.include_ui_tree -ne $false) {
     $targetHandle = $fgHandle
+    $fgEntry = $topWindows | Where-Object { $_.Handle -eq $fgHandle } | Select-Object -First 1
+    $fgProcName = if ($fgEntry) { $fgEntry.ProcessName } else { '' }
+
     if ($payload.window_title) {
-        $escapedTitle = [System.Management.Automation.WildcardPattern]::Escape([string]$payload.window_title)
-        $matched = Get-Process | Where-Object {
-            $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*$escapedTitle*"
+        $needle = [string]$payload.window_title
+        $matched = $topWindows | Where-Object {
+            $_.Title.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+            $_.ProcessName.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
         } | Select-Object -First 1
         if ($matched) {
-            $targetHandle = $matched.MainWindowHandle
-            $activeTitle = $matched.MainWindowTitle
+            $targetHandle = $matched.Handle
+            $activeTitle = $matched.Title
+        }
+    } elseif (Test-IsOwnOmniDeskWindow -Title $activeTitle -ProcessName $fgProcName) {
+        # If OmniDesk Console itself is foreground, inspect the top-most non-OmniDesk window behind it
+        $behind = $topWindows | Where-Object {
+            (-not $_.Minimized) -and (-not (Test-IsOwnOmniDeskWindow -Title $_.Title -ProcessName $_.ProcessName))
+        } | Select-Object -First 1
+        if ($behind) {
+            $targetHandle = $behind.Handle
+        } else {
+            $targetHandle = [IntPtr]::Zero
         }
     }
 
-    $skipOwnWindow = (-not $payload.window_title) -and ($activeTitle -like '*OmniDesk*')
     try {
-        $rootEl = if (-not $skipOwnWindow) { [System.Windows.Automation.AutomationElement]::FromHandle($targetHandle) } else { $null }
+        $rootEl = if ($targetHandle -ne [IntPtr]::Zero) { [System.Windows.Automation.AutomationElement]::FromHandle($targetHandle) } else { $null }
         if ($rootEl) {
             $uiaWatch = [System.Diagnostics.Stopwatch]::StartNew()
             $condition = [System.Windows.Automation.Condition]::TrueCondition

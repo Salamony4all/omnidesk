@@ -360,6 +360,128 @@ export function buildFloatingPillHtml(): string {
   }
   .prompt-send:disabled { opacity: 0.4; cursor: default; }
 
+  /* Smooth Sequential Live Action Stream Tray */
+  .actions-tray {
+    display: none;
+    flex-direction: column;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    color: var(--text);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+    -webkit-app-region: no-drag;
+    animation: trayReveal 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .actions-tray.open { display: flex; }
+  @keyframes trayReveal {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .actions-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 11px;
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+  }
+  .actions-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    color: var(--text);
+    min-width: 0;
+  }
+  .actions-count {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+  }
+  .actions-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px 8px;
+    max-height: 126px;
+    overflow-y: auto;
+  }
+  .action-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 6px;
+    border-radius: 8px;
+    font-size: 11px;
+    line-height: 1.3;
+    transition: background 150ms ease, opacity 150ms ease;
+    animation: stepSlide 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .action-row.running {
+    background: var(--surface-subtle);
+    font-weight: 500;
+  }
+  .action-row.done {
+    color: var(--text-muted);
+  }
+  @keyframes stepSlide {
+    from { opacity: 0; transform: translateY(5px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .act-idx {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 9.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    opacity: 0.75;
+    width: 15px;
+    flex-shrink: 0;
+  }
+  .act-icon {
+    width: 12px;
+    height: 12px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    font-size: 10px;
+    font-weight: 700;
+  }
+  .act-icon.ok { color: var(--ok-text); }
+  .act-icon.err { color: var(--danger-text); }
+  .act-icon.warn { color: #D97706; }
+  .act-spinner {
+    width: 10px;
+    height: 10px;
+    border-radius: 9999px;
+    border: 1.5px solid var(--border-strong);
+    border-top-color: #F59E0B;
+    animation: spin 720ms linear infinite;
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+  .act-label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .act-dur {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .actions-tray, .action-row, .act-spinner, .think-dot { animation: none; }
+  }
+
   /* Main Sleek Always-on-Top Capsule */
   .pill {
     display: flex;
@@ -497,7 +619,22 @@ export function buildFloatingPillHtml(): string {
 </style>
 </head>
 <body>
-  <div class="stage">
+  <div id="stage" class="stage">
+    <!-- Live Sequential Action Stream Tray (auto-opens while controlling PC) -->
+    <div id="actionsTray" class="actions-tray" aria-live="polite">
+      <div class="actions-head">
+        <span class="actions-title">
+          <span id="actionsTitleText">Live Actions</span>
+          <span id="actionsCount" class="actions-count"></span>
+        </span>
+        <div class="foot-group">
+          <button id="actionsChatBtn" type="button" class="foot-btn" title="Open chat preview">Chat</button>
+          <button id="actionsHideBtn" type="button" class="foot-btn" title="Collapse action stream">▾</button>
+        </div>
+      </div>
+      <div id="actionsList" class="actions-list"></div>
+    </div>
+
     <!-- Interactive Hover / Pinned Mini Chat Preview -->
     <div id="promptPopover" class="popover">
       <div class="pop-head">
@@ -576,10 +713,13 @@ export function buildFloatingPillHtml(): string {
       hostMode: 'direct',
       chatBusy: false,
       recentMessages: [],
+      recentActions: [],
       providers: null
     };
-    var openPanel = 'none'; // 'none' | 'models' | 'prompt'
+    var openPanel = 'none'; // 'none' | 'models' | 'prompt' | 'actions'
     var promptPinned = false;
+    var actionsDismissedForRun = false;
+    var actionsIdleTimer = null;
     var hoverOpenTimer = null;
     var hoverCloseTimer = null;
     var localSending = false;
@@ -669,10 +809,87 @@ export function buildFloatingPillHtml(): string {
       feed.scrollTop = feed.scrollHeight;
     }
 
+    function formatDur(ms) {
+      if (typeof ms !== 'number' || !isFinite(ms)) return '';
+      if (ms < 1000) return Math.round(ms) + 'ms';
+      return (ms / 1000).toFixed(1) + 's';
+    }
+
+    function renderActionStream() {
+      var list = document.getElementById('actionsList');
+      var titleEl = document.getElementById('actionsTitleText');
+      var countEl = document.getElementById('actionsCount');
+      if (!list) return;
+      clearNode(list);
+
+      var acts = Array.isArray(current.recentActions) ? current.recentActions.slice(-6) : [];
+      var running = null;
+      for (var i = acts.length - 1; i >= 0; i--) {
+        if (acts[i].status === 'running') { running = acts[i]; break; }
+      }
+
+      if (titleEl) {
+        if (current.humanIdleYielding) {
+          titleEl.textContent = 'Yielding to your mouse';
+        } else if (running) {
+          titleEl.textContent = 'Running sequence';
+        } else {
+          titleEl.textContent = 'Completed sequence';
+        }
+      }
+      if (countEl) {
+        countEl.textContent = acts.length > 0 ? '· ' + acts.length + (acts.length === 1 ? ' step' : ' steps') : '';
+      }
+
+      acts.forEach(function(step, idx) {
+        var row = document.createElement('div');
+        row.className = 'action-row ' + (step.status === 'running' ? 'running' : 'done');
+
+        var num = document.createElement('span');
+        num.className = 'act-idx';
+        num.textContent = (idx + 1 < 10 ? '0' : '') + (idx + 1);
+        row.appendChild(num);
+
+        var icon = document.createElement('span');
+        icon.className = 'act-icon';
+        if (step.status === 'running') {
+          var sp = document.createElement('span');
+          sp.className = 'act-spinner';
+          icon.appendChild(sp);
+        } else if (step.status === 'error' || step.status === 'blocked' || step.status === 'aborted') {
+          icon.classList.add('err');
+          icon.textContent = '×';
+        } else if (step.status === 'deviation') {
+          icon.classList.add('warn');
+          icon.textContent = '!';
+        } else {
+          icon.classList.add('ok');
+          icon.textContent = '✓';
+        }
+        row.appendChild(icon);
+
+        var lbl = document.createElement('span');
+        lbl.className = 'act-label';
+        lbl.textContent = step.label || step.toolName || 'Action';
+        lbl.title = lbl.textContent;
+        row.appendChild(lbl);
+
+        var dur = document.createElement('span');
+        dur.className = 'act-dur';
+        dur.textContent = step.status === 'running' ? 'live' : formatDur(step.durationMs);
+        row.appendChild(dur);
+
+        list.appendChild(row);
+      });
+
+      list.scrollTop = list.scrollHeight;
+    }
+
     function setPanel(nextPanel, opts) {
       opts = opts || {};
       if (hoverOpenTimer) { clearTimeout(hoverOpenTimer); hoverOpenTimer = null; }
       if (hoverCloseTimer) { clearTimeout(hoverCloseTimer); hoverCloseTimer = null; }
+      if (actionsIdleTimer) { clearTimeout(actionsIdleTimer); actionsIdleTimer = null; }
 
       openPanel = nextPanel;
       if (nextPanel !== 'prompt') {
@@ -684,11 +901,13 @@ export function buildFloatingPillHtml(): string {
 
       var mPop = document.getElementById('modelsPopover');
       var pPop = document.getElementById('promptPopover');
+      var aTray = document.getElementById('actionsTray');
       var chip = document.getElementById('modelChip');
       var pBtn = document.getElementById('promptBtn');
 
       mPop.classList.toggle('open', openPanel === 'models');
       pPop.classList.toggle('open', openPanel === 'prompt');
+      if (aTray) aTray.classList.toggle('open', openPanel === 'actions');
       chip.classList.toggle('open', openPanel === 'models');
       pBtn.classList.toggle('active', openPanel === 'prompt');
 
@@ -705,6 +924,8 @@ export function buildFloatingPillHtml(): string {
             if (inp) inp.focus();
           }, 40);
         }
+      } else if (openPanel === 'actions') {
+        renderActionStream();
       }
     }
 
@@ -909,13 +1130,47 @@ export function buildFloatingPillHtml(): string {
         renderPopover();
       } else if (openPanel === 'prompt') {
         renderChatFeed();
+      } else if (openPanel === 'actions') {
+        renderActionStream();
+      }
+
+      // Auto-stream live action sequence when OmniDesk is actively controlling the computer
+      var acts = Array.isArray(current.recentActions) ? current.recentActions : [];
+      var hasRunningAction = acts.some(function(a) { return a.status === 'running'; });
+      var isExecuting =
+        !current.hardStopped &&
+        (current.overlayState === 'foreground' ||
+          current.overlayState === 'background' ||
+          Boolean(current.chatBusy) ||
+          hasRunningAction);
+
+      if (isExecuting && acts.length > 0) {
+        if (actionsIdleTimer) { clearTimeout(actionsIdleTimer); actionsIdleTimer = null; }
+        if (openPanel === 'none' && !actionsDismissedForRun) {
+          setPanel('actions');
+        } else if (openPanel === 'actions') {
+          renderActionStream();
+        }
+      } else if (!isExecuting) {
+        actionsDismissedForRun = false;
+        if (openPanel === 'actions') {
+          renderActionStream();
+          if (!actionsIdleTimer) {
+            actionsIdleTimer = setTimeout(function() {
+              actionsIdleTimer = null;
+              if (openPanel === 'actions') {
+                setPanel('none');
+              }
+            }, 2600);
+          }
+        }
       }
     }
 
     window.__setPillState = render;
 
     // Interactive Mouse-in-Range Hover Chat Preview on the always-on-top capsule
-    var stageEl = document.querySelector('.stage');
+    var stageEl = document.getElementById('stage') || document.querySelector('.stage');
     window.__setExpandDirection = function(dir) {
       if (stageEl) {
         stageEl.classList.toggle('expand-down', dir === 'down');
@@ -972,6 +1227,21 @@ export function buildFloatingPillHtml(): string {
     document.getElementById('closePromptBtn').addEventListener('click', function() {
       setPanel('none');
     });
+
+    var actionsChatBtn = document.getElementById('actionsChatBtn');
+    if (actionsChatBtn) {
+      actionsChatBtn.addEventListener('click', function() {
+        setPanel('prompt', { pin: true, focusInput: false });
+      });
+    }
+
+    var actionsHideBtn = document.getElementById('actionsHideBtn');
+    if (actionsHideBtn) {
+      actionsHideBtn.addEventListener('click', function() {
+        actionsDismissedForRun = true;
+        setPanel('none');
+      });
+    }
 
     document.getElementById('promptSendBtn').addEventListener('click', function(ev) {
       if (localSending || current.chatBusy) {

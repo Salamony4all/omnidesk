@@ -29,6 +29,25 @@ export interface OverlayChatMessage {
   timestamp: string;
 }
 
+export interface OverlayActionStep {
+  id: string;
+  toolName: string;
+  label: string;
+  status: string;
+  startedAt: string;
+  durationMs?: number;
+}
+
+export interface OverlayAiCursorEvent {
+  x: number;
+  y: number;
+  toX?: number;
+  toY?: number;
+  action: string;
+  label: string;
+  timestamp: string;
+}
+
 export interface OverlaySyncState {
   overlayState: 'idle' | 'background' | 'foreground' | 'waiting_for_user';
   hardStopped: boolean;
@@ -38,11 +57,13 @@ export interface OverlaySyncState {
   hostMode?: 'direct' | 'delegate';
   chatBusy?: boolean;
   recentMessages?: OverlayChatMessage[];
+  recentActions?: OverlayActionStep[];
   providers?: OverlayProvidersSnapshot;
 }
 
 export interface DesktopOverlayController {
   update: (state: OverlaySyncState) => void;
+  showAiCursor: (event: OverlayAiCursorEvent) => void;
   setPillVisible: (visible: boolean) => void;
   isPillVisible: () => boolean;
   destroy: () => void;
@@ -93,14 +114,104 @@ function buildEdgeGlowHtml(): string {
     border: 3px solid rgba(239, 68, 68, 0.85);
     box-shadow: inset 0 0 24px rgba(239, 68, 68, 0.3);
   }
+  #aiCursor {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 20;
+    opacity: 0;
+    pointer-events: none;
+    will-change: transform, opacity;
+    transition: transform 190ms cubic-bezier(0.16, 1, 0.3, 1), opacity 180ms ease;
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+  }
+  #aiCursor.visible { opacity: 1; }
+  .ai-arrow {
+    width: 22px;
+    height: 22px;
+    filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.45));
+    flex-shrink: 0;
+  }
+  .ai-badge {
+    margin-top: 14px;
+    padding: 3px 8px;
+    border-radius: 9999px;
+    background: rgba(15, 23, 42, 0.92);
+    border: 1px solid rgba(99, 102, 241, 0.65);
+    color: #F8FAFC;
+    font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.35);
+  }
+  #aiRipple {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 28px;
+    height: 28px;
+    margin-left: -14px;
+    margin-top: -14px;
+    border-radius: 9999px;
+    border: 2px solid rgba(99, 102, 241, 0.95);
+    background: rgba(99, 102, 241, 0.16);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 15;
+  }
+  #aiRipple.pulse {
+    animation: aiClickPulse 420ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+  @keyframes aiClickPulse {
+    0% { opacity: 0.95; transform: translate3d(var(--rx, 0px), var(--ry, 0px), 0) scale(0.35); }
+    100% { opacity: 0; transform: translate3d(var(--rx, 0px), var(--ry, 0px), 0) scale(1.65); }
+  }
 </style>
 </head>
 <body>
   <div id="frame"></div>
+  <div id="aiRipple"></div>
+  <div id="aiCursor">
+    <svg class="ai-arrow" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M4.5 3.2L19.4 11.4L12.7 13.4L10.3 20.1L4.5 3.2Z" fill="#4F46E5" stroke="#FFFFFF" stroke-width="1.8" stroke-linejoin="round"/>
+    </svg>
+    <span id="aiBadge" class="ai-badge">AI</span>
+  </div>
   <script>
+    var cursorHideTimer = null;
     window.__setEdgeState = function(cls) {
       var el = document.getElementById('frame');
       if (el) el.className = cls || '';
+    };
+    window.__showAiCursor = function(ev) {
+      var cur = document.getElementById('aiCursor');
+      var badge = document.getElementById('aiBadge');
+      var ripple = document.getElementById('aiRipple');
+      if (!cur || !ev) return;
+      var x = Math.round(Number(ev.x) || 0);
+      var y = Math.round(Number(ev.y) || 0);
+      cur.style.transform = 'translate3d(' + x + 'px, ' + y + 'px, 0)';
+      cur.classList.add('visible');
+      if (badge) {
+        badge.textContent = 'AI · ' + (ev.label || ev.action || 'Acting');
+      }
+      if (ripple && (ev.action === 'click' || ev.action === 'double_click' || ev.action === 'right_click' || ev.action === 'middle_click' || ev.action === 'scroll')) {
+        ripple.style.setProperty('--rx', x + 'px');
+        ripple.style.setProperty('--ry', y + 'px');
+        ripple.classList.remove('pulse');
+        void ripple.offsetWidth;
+        ripple.classList.add('pulse');
+      }
+      if (cursorHideTimer) clearTimeout(cursorHideTimer);
+      cursorHideTimer = setTimeout(function() {
+        cur.classList.remove('visible');
+      }, 1800);
     };
   </script>
 </body>
@@ -151,6 +262,7 @@ export function createDesktopOverlayController(
   // 2) Frameless transparent always-on-top Floating Capsule (Light default + Dark toggle)
   const pillWidth = 486;
   const collapsedHeight = 62;
+  const actionsHeight = 232;
   const promptHeight = 320;
   const modelsHeight = 438;
 
@@ -191,7 +303,7 @@ export function createDesktopOverlayController(
 
   const handlePillResize = (
     event: Electron.IpcMainEvent,
-    mode: 'none' | 'models' | 'prompt' | boolean,
+    mode: 'none' | 'models' | 'prompt' | 'actions' | boolean,
   ) => {
     if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
     const normalized = typeof mode === 'string' ? mode : mode ? 'models' : 'none';
@@ -215,7 +327,12 @@ export function createDesktopOverlayController(
       );
       nextDirection = 'up';
     } else {
-      targetHeight = normalized === 'models' ? modelsHeight : promptHeight;
+      targetHeight =
+        normalized === 'models'
+          ? modelsHeight
+          : normalized === 'actions'
+            ? actionsHeight
+            : promptHeight;
       const upY = pillY + collapsedHeight - targetHeight;
       if (upY >= activeWorkArea.y + 8) {
         nextY = upY;
@@ -278,13 +395,19 @@ export function createDesktopOverlayController(
     hostMode: 'direct',
   };
 
-  const applyToWindows = (state: OverlaySyncState) => {
-    lastState = state;
-    const edgeClass = state.hardStopped
+  let cursorActiveUntil = 0;
+  let edgeHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const getEdgeClass = (state: OverlaySyncState): string =>
+    state.hardStopped
       ? 'hard_stopped'
       : state.overlayState !== 'idle'
         ? state.overlayState
         : '';
+
+  const applyToWindows = (state: OverlaySyncState) => {
+    lastState = state;
+    const edgeClass = getEdgeClass(state);
 
     if (!edgeWindow.isDestroyed()) {
       if (edgeClass) {
@@ -293,7 +416,12 @@ export function createDesktopOverlayController(
           .executeJavaScript(`window.__setEdgeState && window.__setEdgeState(${JSON.stringify(edgeClass)});`)
           .catch(() => {});
       } else {
-        edgeWindow.hide();
+        edgeWindow.webContents
+          .executeJavaScript(`window.__setEdgeState && window.__setEdgeState("");`)
+          .catch(() => {});
+        if (Date.now() >= cursorActiveUntil) {
+          edgeWindow.hide();
+        }
       }
     }
 
@@ -304,11 +432,44 @@ export function createDesktopOverlayController(
     }
   };
 
+  const showAiCursor = (event: OverlayAiCursorEvent) => {
+    if (edgeWindow.isDestroyed()) return;
+    const dipPt =
+      typeof screen.screenToDipPoint === 'function'
+        ? screen.screenToDipPoint({ x: event.x, y: event.y })
+        : { x: event.x, y: event.y };
+    const edgeBounds = edgeWindow.getBounds();
+    const localX = Math.round(dipPt.x - edgeBounds.x);
+    const localY = Math.round(dipPt.y - edgeBounds.y);
+
+    cursorActiveUntil = Date.now() + 1950;
+    if (!edgeWindow.isVisible()) edgeWindow.showInactive();
+    edgeWindow.webContents
+      .executeJavaScript(
+        `window.__showAiCursor && window.__showAiCursor(${JSON.stringify({
+          x: localX,
+          y: localY,
+          action: event.action,
+          label: event.label,
+        })});`,
+      )
+      .catch(() => {});
+
+    if (edgeHideTimer) clearTimeout(edgeHideTimer);
+    edgeHideTimer = setTimeout(() => {
+      edgeHideTimer = null;
+      if (!edgeWindow.isDestroyed() && !getEdgeClass(lastState) && Date.now() >= cursorActiveUntil) {
+        edgeWindow.hide();
+      }
+    }, 2000);
+  };
+
   edgeWindow.webContents.once('did-finish-load', () => applyToWindows(lastState));
   pillWindow.webContents.once('did-finish-load', () => applyToWindows(lastState));
 
   return {
     update: applyToWindows,
+    showAiCursor,
     setPillVisible: (visible: boolean) => {
       if (pillWindow.isDestroyed()) return;
       if (visible) {
@@ -320,6 +481,7 @@ export function createDesktopOverlayController(
     },
     isPillVisible: () => !pillWindow.isDestroyed() && pillWindow.isVisible(),
     destroy: () => {
+      if (edgeHideTimer) clearTimeout(edgeHideTimer);
       ipcMain.removeListener('omnidesk:pill-resize', handlePillResize);
       ipcMain.removeListener('omnidesk:open-provider-settings', handleOpenSettings);
       ipcMain.removeListener('omnidesk:open-console', handleOpenConsole);

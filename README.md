@@ -1,4 +1,4 @@
-# OmniDesk MCP (v1.2.2)
+# OmniDesk MCP (v1.2.3)
 
 Local-first, **text-first (with optional opt-in voice)** Windows 11 Computer Use & Browser Control MCP Server + Desktop Console, packaged with an isolated Electron `.exe` installer, system tray shell, click-through screen-edge glow overlay, floating status capsule with live model quick-switcher, and GitHub Releases auto-updater wired to `https://github.com/Salamony4all/omnidesk.git`.
 
@@ -6,8 +6,8 @@ Local-first, **text-first (with optional opt-in voice)** Windows 11 Computer Use
 
 | Package | Best For | Direct Download |
 | --- | --- | --- |
-| **Windows Installer (NSIS)** | Recommended — installs Start Menu/Desktop shortcuts, system tray, and automatic in-app updates | [**Download `OmniDesk-MCP-Setup-1.2.2.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.2.2/OmniDesk-MCP-Setup-1.2.2.exe) |
-| **Windows Portable** | Run immediately from any folder with zero installation | [**Download `OmniDesk-MCP-Portable-1.2.2.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.2.2/OmniDesk-MCP-Portable-1.2.2.exe) |
+| **Windows Installer (NSIS)** | Recommended — installs Start Menu/Desktop shortcuts, system tray, and automatic in-app updates | [**Download `OmniDesk-MCP-Setup-1.2.3.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.2.3/OmniDesk-MCP-Setup-1.2.3.exe) |
+| **Windows Portable** | Run immediately from any folder with zero installation | [**Download `OmniDesk-MCP-Portable-1.2.3.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.2.3/OmniDesk-MCP-Portable-1.2.3.exe) |
 | **All Releases** | Always grab the newest version & release notes | [**Latest Release Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **First-Launch Note (Windows SmartScreen):** Because personal GitHub Releases are unsigned by default, Windows Defender SmartScreen may prompt on first run—click **More info → Run anyway** to continue. To pin the OmniDesk icon beside the Windows clock permanently, drag it out of the system tray overflow (`^`) onto your taskbar once.

@@ -1,4 +1,4 @@
-import { Minimize2, Moon, OctagonX, Sun } from 'lucide-react';
+import { Minimize2, Moon, OctagonX, PanelLeft, Plus, Sun } from 'lucide-react';
 import type { ArbiterState, RuntimeMode, UpdateState } from '../../shared/types.ts';
 import { HeaderModelDropdown } from './HeaderModelDropdown.tsx';
 
@@ -11,6 +11,9 @@ interface TopBarProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   onEnterCapsuleMode: () => void;
+  sessionsOpen: boolean;
+  onToggleSessions: () => void;
+  onNewSession: () => void;
   environment: RuntimeMode;
   version: string;
   arbiter: ArbiterState;
@@ -25,6 +28,9 @@ export function TopBar({
   theme,
   onToggleTheme,
   onEnterCapsuleMode,
+  sessionsOpen,
+  onToggleSessions,
+  onNewSession,
   environment,
   version,
   arbiter,
@@ -47,13 +53,40 @@ export function TopBar({
   return (
     <header className="sticky top-0 z-30 h-12 shrink-0 border-b border-zinc-200/80 dark:border-white/[0.08] bg-white/95 dark:bg-[#09090B]/95 backdrop-blur-md">
       <div className="h-full flex items-center justify-between gap-4 sm:gap-8 px-4 sm:px-6">
-        {/* Zone 1: Pure wordmark */}
-        <span
-          className="font-display text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 whitespace-nowrap shrink-0"
-          title={envTitle}
-        >
-          OmniDesk
-        </span>
+        {/* Zone 1: Sessions controls + Pure wordmark */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onToggleSessions}
+            data-testid="open-sessions-btn"
+            aria-label="Open sessions"
+            aria-expanded={sessionsOpen}
+            title="Sessions (Ctrl+B)"
+            className={`p-1.5 rounded-md transition-colors shrink-0 ${
+              sessionsOpen
+                ? 'bg-zinc-100 text-zinc-900 dark:bg-white/[0.1] dark:text-white'
+                : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+            }`}
+          >
+            <PanelLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onNewSession}
+            data-testid="new-session-btn"
+            aria-label="New session"
+            title="New session"
+            className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+          <span
+            className="ml-1 font-display text-sm font-semibold tracking-tight text-zinc-900 dark:text-zinc-100 whitespace-nowrap shrink-0"
+            title={envTitle}
+          >
+            OmniDesk
+          </span>
+        </div>
 
         {/* Zone 2: Minimal unboxed text tabs */}
         <nav aria-label="Primary sections" className="flex items-center gap-6 h-full">

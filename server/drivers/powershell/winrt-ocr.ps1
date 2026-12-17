@@ -68,7 +68,10 @@ $bytes = $ms.ToArray()
 $ras = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
 $writer = New-Object Windows.Storage.Streams.DataWriter($ras.GetOutputStreamAt(0))
 $writer.WriteBytes($bytes)
-$writer.StoreAsync().AsTask().Wait() | Out-Null
+[void](Await-WinRtTask ($writer.StoreAsync()) ([UInt32]))
+[void](Await-WinRtTask ($writer.FlushAsync()) ([Boolean]))
+[void]$writer.DetachStream()
+$writer.Dispose()
 $ras.Seek(0)
 
 $decoder = Await-WinRtTask ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)) ([Windows.Graphics.Imaging.BitmapDecoder])

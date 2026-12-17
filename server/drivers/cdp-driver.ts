@@ -101,17 +101,32 @@ export class BrowserCdpDriver {
       };
     }
 
-    const target = await this.ensureCdpTarget();
+    let target = await this.ensureCdpTarget();
     if (!target.webSocketDebuggerUrl) {
       throw new Error('Chrome CDP target did not expose webSocketDebuggerUrl.');
     }
 
-    const result = await this.runCdpOverWs(
-      target.webSocketDebuggerUrl,
-      target.url,
-      target.title,
-      normalizedArgs,
-    );
+    let result: BrowserCdpResult;
+    try {
+      result = await this.runCdpOverWs(
+        target.webSocketDebuggerUrl,
+        target.url,
+        target.title,
+        normalizedArgs,
+      );
+    } catch {
+      // Auto-reconnect once if the active browser tab closed or disconnected mid-task
+      target = await this.ensureCdpTarget();
+      if (!target.webSocketDebuggerUrl) {
+        throw new Error('Chrome CDP target did not expose webSocketDebuggerUrl after reconnect.');
+      }
+      result = await this.runCdpOverWs(
+        target.webSocketDebuggerUrl,
+        target.url,
+        target.title,
+        normalizedArgs,
+      );
+    }
 
     return {
       ...result,
@@ -120,9 +135,9 @@ export class BrowserCdpDriver {
     };
   }
 
-  private resolveDefaultChromeBinary(): string {
+  private resolveChromeBinaryCandidates(): string[] {
     if (process.env.OMNIDESK_CHROME_PATH) {
-      return process.env.OMNIDESK_CHROME_PATH;
+      return [process.env.OMNIDESK_CHROME_PATH];
     }
     if (process.platform === 'win32') {
       const candidates = [
@@ -131,16 +146,15 @@ export class BrowserCdpDriver {
         path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
         'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
         'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+        path.join(process.env.LOCALAPPDATA || '', 'BraveSoftware\\Brave-Browser\\Application\\brave.exe'),
       ].filter(Boolean);
-      for (const candidate of candidates) {
-        if (fs.existsSync(candidate)) return candidate;
-      }
-      return 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+      const existing = candidates.filter((candidate) => fs.existsSync(candidate));
+      return existing.length > 0 ? existing : [candidates[0]];
     }
     if (process.platform === 'darwin') {
-      return '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+      return ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'];
     }
-    return 'google-chrome';
+    return ['google-chrome', 'chromium', 'chromium-browser'];
   }
 
   private getCdpProfileDir(): string {
@@ -149,32 +163,73 @@ export class BrowserCdpDriver {
     return dir;
   }
 
+  private async findOrCreatePageTarget(): Promise<{
+    id: string;
+    title: string;
+    url: string;
+    webSocketDebuggerUrl?: string;
+  } | null> {
+    const listUrl = `http://127.0.0.1:${this.cdpPort}/json/list`;
+    const res = await fetch(listUrl);
+    if (!res.ok) return null;
+    const targets = (await res.json()) as Array<{
+      id: string;
+      type: string;
+      title: string;
+      url: string;
+      webSocketDebuggerUrl?: string;
+    }>;
+    const existingPage = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    if (existingPage) return existingPage;
+
+    // CDP endpoint is alive, but all page tabs were closed — auto-open a fresh tab
+    for (const method of ['PUT', 'GET'] as const) {
+      try {
+        const newRes = await fetch(`http://127.0.0.1:${this.cdpPort}/json/new?about:blank`, {
+          method,
+        });
+        if (newRes.ok) {
+          const created = (await newRes.json()) as {
+            id: string;
+            title?: string;
+            url?: string;
+            webSocketDebuggerUrl?: string;
+          };
+          if (created?.webSocketDebuggerUrl) {
+            return {
+              id: created.id,
+              title: created.title || '',
+              url: created.url || 'about:blank',
+              webSocketDebuggerUrl: created.webSocketDebuggerUrl,
+            };
+          }
+        }
+      } catch {
+        // try next method
+      }
+    }
+    return null;
+  }
+
   private async ensureCdpTarget(): Promise<{
     id: string;
     title: string;
     url: string;
     webSocketDebuggerUrl?: string;
   }> {
-    const listUrl = `http://127.0.0.1:${this.cdpPort}/json/list`;
     try {
-      const res = await fetch(listUrl);
-      if (res.ok) {
-        const targets = (await res.json()) as Array<{
-          id: string;
-          type: string;
-          title: string;
-          url: string;
-          webSocketDebuggerUrl?: string;
-        }>;
-        const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-        if (page) return page;
-      }
+      const existing = await this.findOrCreatePageTarget();
+      if (existing) return existing;
     } catch {
-      // Launch Chrome/Edge with a dedicated --user-data-dir so --remote-debugging-port
-      // always binds even when a regular Chrome window is already open on the default profile.
-      const chromePath = this.resolveDefaultChromeBinary();
+      // CDP port not listening yet — spawn Chrome/Edge with isolated profile below
+    }
+
+    const candidates = this.resolveChromeBinaryCandidates();
+    const profileDir = this.getCdpProfileDir();
+    let spawned = false;
+
+    for (const chromePath of candidates) {
       try {
-        const profileDir = this.getCdpProfileDir();
         const child = spawn(
           chromePath,
           [
@@ -191,33 +246,28 @@ export class BrowserCdpDriver {
           },
         );
         child.on('error', () => {
-          // Handled cleanly below when CDP polling times out
+          // Handled cleanly when polling finishes
         });
         child.unref();
+        spawned = true;
+        break;
       } catch {
-        // Handled cleanly below
+        // Try next candidate browser binary
       }
+    }
 
-      for (let i = 0; i < 10; i++) {
+    if (spawned) {
+      for (let i = 0; i < 20; i++) {
         await new Promise((r) => setTimeout(r, 350));
         try {
-          const res = await fetch(listUrl);
-          if (res.ok) {
-            const targets = (await res.json()) as Array<{
-              id: string;
-              type: string;
-              title: string;
-              url: string;
-              webSocketDebuggerUrl?: string;
-            }>;
-            const page = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-            if (page) return page;
-          }
+          const page = await this.findOrCreatePageTarget();
+          if (page) return page;
         } catch {
-          // keep polling
+          // Keep polling while browser boots
         }
       }
     }
+
     throw new Error(
       `Could not reach Chrome CDP on http://127.0.0.1:${this.cdpPort}. Start Chrome with --remote-debugging-port=${this.cdpPort} or set OMNIDESK_CHROME_PATH.`,
     );

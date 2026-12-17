@@ -1,6 +1,12 @@
 node_modules/
 build/
 dist/
+dist-server/
+release/
+desktop/node_modules/
+desktop/dist-electron/
+.playwright-cli/
+public/assets/aistudio/
 coverage/
 .DS_Store
 *.log
