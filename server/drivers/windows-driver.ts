@@ -21,12 +21,22 @@ export interface NativeDesktopCaptureResult {
   windows: WindowInfo[];
   screenshotDataUrl?: string;
   resolution: { width: number; height: number };
+  virtualBounds?: { x: number; y: number; width: number; height: number };
 }
 
 export type NativeDesktopCaptureProvider = (options: {
   includeScreenshot: boolean;
   windowTitle?: string;
 }) => Promise<NativeDesktopCaptureResult>;
+
+export interface NativeClipboardProvider {
+  readText: () => Promise<string> | string;
+  writeText: (text: string) => Promise<void> | void;
+}
+
+export type NativeAppLaunchProvider = (
+  target: string,
+) => Promise<{ ok: boolean; summary: string }>;
 
 export interface DesktopStateArgs {
   window_title?: string;
@@ -37,9 +47,12 @@ export interface DesktopStateArgs {
 
 export interface DesktopActionArgs {
   action:
+    | 'move'
+    | 'hover'
     | 'click'
     | 'double_click'
     | 'right_click'
+    | 'middle_click'
     | 'drag'
     | 'scroll'
     | 'type'
@@ -47,12 +60,16 @@ export interface DesktopActionArgs {
     | 'focus_window'
     | 'minimize_window'
     | 'maximize_window'
-    | 'launch_app';
+    | 'launch_app'
+    | 'wait';
   x?: number;
   y?: number;
   to_x?: number;
   to_y?: number;
   delta?: number;
+  delta_x?: number;
+  delta_y?: number;
+  wait_ms?: number;
   element_ref?: string;
   element_id?: string;
   text?: string;
@@ -112,6 +129,8 @@ export class WindowsDesktopDriver {
   private lastSnapshot: DesktopSnapshot | null = null;
   private explicitlyFocusedWindow: string | null = null;
   private nativeCaptureProvider: NativeDesktopCaptureProvider | null = null;
+  private nativeClipboardProvider: NativeClipboardProvider | null = null;
+  private nativeAppLaunchProvider: NativeAppLaunchProvider | null = null;
 
   constructor() {
     this.runtimeMode = detectRuntimeMode();
@@ -130,6 +149,22 @@ export class WindowsDesktopDriver {
     return Boolean(this.nativeCaptureProvider);
   }
 
+  /**
+   * Registers Electron's native `clipboard` provider so clipboard reads and writes
+   * run directly in-process without PowerShell.
+   */
+  setNativeClipboardProvider(provider: NativeClipboardProvider | null): void {
+    this.nativeClipboardProvider = provider;
+  }
+
+  /**
+   * Registers Electron/Node native app launcher so `desktop_action(launch_app)`
+   * launches applications cleanly without spawning PowerShell.
+   */
+  setNativeAppLaunchProvider(provider: NativeAppLaunchProvider | null): void {
+    this.nativeAppLaunchProvider = provider;
+  }
+
   getRuntimeMode(): RuntimeMode {
     return this.runtimeMode;
   }
@@ -140,6 +175,110 @@ export class WindowsDesktopDriver {
 
   getActiveWindowTitle(): string {
     return this.lastSnapshot?.activeWindow ?? '';
+  }
+
+  /**
+   * Queries the live OS foreground window title on Windows so safety guards
+   * (such as the AI Assistant Window Guard) never rely solely on stale snapshots.
+   */
+  async getLiveActiveWindowTitle(): Promise<string> {
+    if (this.runtimeMode === 'unix-host') {
+      return this.lastSnapshot?.activeWindow ?? '';
+    }
+    const scriptPath = resolvePowershellScriptPath('desktop-action.ps1');
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+        {
+          env: {
+            ...sanitizeChildEnv(),
+            OMNIDESK_PAYLOAD_JSON: JSON.stringify({ action: 'get_foreground' }),
+          },
+          windowsHide: true,
+          timeout: 3_500,
+        },
+      );
+      const parsed = JSON.parse(stdout.trim());
+      if (typeof parsed.data === 'string' && parsed.data.trim()) {
+        return parsed.data.trim();
+      }
+    } catch {
+      // Fall back to last known active window if PowerShell is unavailable
+    }
+    return this.lastSnapshot?.activeWindow ?? '';
+  }
+
+  async getClipboardText(): Promise<string> {
+    if (this.nativeClipboardProvider) {
+      const value = await this.nativeClipboardProvider.readText();
+      return typeof value === 'string' ? value : '';
+    }
+    if (this.runtimeMode === 'unix-host') {
+      if (process.platform === 'darwin') {
+        const { stdout } = await execFileAsync('pbpaste', [], { timeout: 5_000 });
+        return stdout;
+      }
+      try {
+        const { stdout } = await execFileAsync('xclip', ['-selection', 'clipboard', '-o'], {
+          timeout: 5_000,
+        });
+        return stdout;
+      } catch {
+        throw new Error(
+          'Clipboard read requires Windows or xclip/pbpaste on Unix hosts.',
+        );
+      }
+    }
+    const scriptPath = resolvePowershellScriptPath('desktop-action.ps1');
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+        {
+          env: {
+            ...sanitizeChildEnv(),
+            OMNIDESK_PAYLOAD_JSON: JSON.stringify({ action: 'clipboard_get' }),
+          },
+          windowsHide: true,
+          timeout: 8_000,
+        },
+      );
+      const parsed = JSON.parse(stdout.trim());
+      return typeof parsed.data === 'string' ? parsed.data : '';
+    } catch (err) {
+      throw formatPowershellError(err, 'desktop-action.ps1');
+    }
+  }
+
+  async setClipboardText(text: string): Promise<{ ok: boolean; length: number }> {
+    if (this.nativeClipboardProvider) {
+      await this.nativeClipboardProvider.writeText(text);
+      return { ok: true, length: text.length };
+    }
+    if (this.runtimeMode === 'unix-host') {
+      throw new Error(
+        `Clipboard write requires a native Windows 10/11 host (current platform: ${process.platform}).`,
+      );
+    }
+    const scriptPath = resolvePowershellScriptPath('desktop-action.ps1');
+    try {
+      await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+        {
+          env: {
+            ...sanitizeChildEnv(),
+            OMNIDESK_PAYLOAD_JSON: JSON.stringify({ action: 'clipboard_set', text }),
+          },
+          windowsHide: true,
+          timeout: 8_000,
+        },
+      );
+      return { ok: true, length: text.length };
+    } catch (err) {
+      throw formatPowershellError(err, 'desktop-action.ps1');
+    }
   }
 
   getExplicitlyFocusedWindow(): string | null {
@@ -278,6 +417,7 @@ export class WindowsDesktopDriver {
         uiTree,
         screenshotDataUrl: includeScreenshot ? native.screenshotDataUrl : undefined,
         resolution: native.resolution ?? { width: 1920, height: 1080 },
+        virtualBounds: native.virtualBounds,
       };
       this.lastSnapshot = snapshot;
       return snapshot;
@@ -326,6 +466,7 @@ export class WindowsDesktopDriver {
       uiTree: sanitizedTree,
       screenshotDataUrl: parsed.screenshotDataUrl ?? undefined,
       resolution: parsed.resolution ?? { width: 1920, height: 1080 },
+      virtualBounds: parsed.virtualBounds ?? undefined,
     };
     this.lastSnapshot = snapshot;
     return snapshot;
@@ -337,6 +478,29 @@ export class WindowsDesktopDriver {
     summary: string;
     resolvedCoordinates?: { x: number; y: number };
   }> {
+    if (args.action === 'wait') {
+      const waitMs = Math.min(Math.max(Math.round(Number(args.wait_ms) || 1000), 10), 10_000);
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      return {
+        ok: true,
+        action: 'wait',
+        summary: `Waited ${waitMs}ms`,
+      };
+    }
+
+    if (args.action === 'launch_app' && this.nativeAppLaunchProvider) {
+      const target = String(args.text || args.window_title || '').trim();
+      if (!target || target.includes('\0')) {
+        throw new Error('Application name or executable path is required for launch_app.');
+      }
+      const launched = await this.nativeAppLaunchProvider(target);
+      return {
+        ok: Boolean(launched.ok),
+        action: 'launch_app',
+        summary: launched.summary || `Launched application '${target}'`,
+      };
+    }
+
     this.assertWindowsHost(`Desktop action "${args.action}"`);
 
     let x = args.x;
@@ -356,8 +520,17 @@ export class WindowsDesktopDriver {
     }
 
     const scriptPath = resolvePowershellScriptPath('desktop-action.ps1');
+    const normalizedDelta =
+      typeof args.delta === 'number'
+        ? args.delta
+        : typeof args.delta_y === 'number'
+          ? args.delta_y
+          : undefined;
+    const normalizedDeltaX = typeof args.delta_x === 'number' ? args.delta_x : undefined;
     const payloadJson = JSON.stringify({
       ...args,
+      delta: normalizedDelta,
+      delta_x: normalizedDeltaX,
       x,
       y,
     });

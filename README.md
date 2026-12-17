@@ -27,10 +27,10 @@ Local-first, **text-first (with optional opt-in voice)** Windows 11 Computer Use
   - **Google AI Dual-Tier Keys**: Dedicated **Free Tier API Key** and **Billed Tier API Key** slots with masked previews (`AIza...PSPA`), inline **Change / Test / Clear**, and **Active Tier Preference** (`Free Tier Key`, `Billed Tier Key`, or `Auto-Fallback (Free -> Billed on 429)`).
   - Encrypted server-side persistence to `%APPDATA%\OmniDesk MCP\providers.json` (AES-256-GCM, `0600` permissions) with `.env` fallback; raw API keys are never returned to the browser or connected MCP hosts.
 - **Live Key Verification & Dynamic Model Discovery (`server/api/providers.ts`)**:
-  - Server-side `POST /api/providers/test` and `GET /api/providers/models` endpoints validate keys, measure latency (`ms`), and fetch live models with capability tags (`Vision`, `Live`, `Free`, `Gemma`, `Reasoning`, `Local`), plus a one-click **Simulate Live Models** mode for Cloud Sandbox Preview.
-- **Instant Mirroring & Floating Pill Quick-Switcher**:
-  - Shared `ProviderContext` synced over SSE keeps Settings, the **Header Quick-Model Dropdown** (`SELECT AI MODEL (<PROVIDER>)`), and the **Floating Status Pill** (both React Sandbox Preview and Electron frameless overlay) synchronized in real time.
-  - Click the Floating Pill's `[BADGE · Tier] model ▾` chip to hot-swap providers, Google AI tiers, live models, and `Direct MCP` vs `Delegated Worker` mode on the fly without restarting the MCP server or interrupting Priority 1 host tasks.
+  - Server-side `POST /api/providers/test` and `GET /api/providers/models` endpoints validate keys against real provider APIs, measure latency (`ms`), and fetch live models with capability tags (`Vision`, `Live`, `Free`, `Gemma`, `Reasoning`, `Local`), with SSRF and DNS-rebinding validation on custom endpoints.
+- **Instant Mirroring & Same-Origin Floating Capsule Quick-Switcher**:
+  - Shared `ProviderContext` synced over SSE keeps Settings, the **Header Quick-Model Dropdown**, and the always-on-top **Floating Status Capsule** (`http://127.0.0.1:<port>/capsule-overlay`) synchronized in real time.
+  - Click the Floating Capsule's model chip to hot-swap providers, Google AI tiers, live models, and `Direct MCP` vs `Delegated Worker` mode on the fly without restarting the MCP server or interrupting Priority 1 host tasks.
 
 ## v1.1.0 High-Precision Automation & Safety
 
@@ -56,10 +56,10 @@ Local-first, **text-first (with optional opt-in voice)** Windows 11 Computer Use
 - `server/core/provider-store.ts` & `server/api/providers.ts` — Encrypted multi-provider API key storage, dual-tier Google AI Auto-Fallback (`Free -> Billed` on 429), SSRF-hardened provider testing, and live model discovery.
 - `server/core/safety.ts` — Unconditional OS safety guards and `<untrusted_screen_data>` prompt-injection wrapper.
 - `server/core/env-sanitizer.ts` — Strips `ELECTRON_RUN_AS_NODE`, `ELECTRON_NO_ATTACH_CONSOLE`, and `ELECTRON_FORCE_IS_PACKAGED` before spawning external Windows apps or shells.
-- `server/mcp/` — Dual-transport `@modelcontextprotocol/sdk` server exposing 12 MCP tools over both `stdio` (`npm run mcp:stdio` / `omnidesk-mcp.cmd`) and `Streamable HTTP` (`POST http://127.0.0.1:3840/mcp`).
-- `server/drivers/` — Zero-native-C++ Windows 11 automation via PowerShell/.NET (`UIAutomationClient`, `Windows.Media.Ocr`, `System.Windows.Forms`, `System.Drawing`, `user32.dll` P/Invoke), stable UI compiler, detached background server manager, and Chrome CDP controller. Auto-detects non-Windows platforms and runs in **Cloud Sandbox Preview Mode**.
-- `server/agent/worker-brain.ts` — Multi-provider worker brain supporting Google AI (dual-tier), Anthropic Claude, Local Ollama, OpenRouter, NVIDIA NIM, and OpenAI / Custom HTTPS endpoints.
-- `desktop/` — Isolated Electron wrapper, Windows System Tray, click-through edge glow & floating pill quick-switcher (`overlay.ts` + `pill-preload.ts`), zero-Node `bin/omnidesk-mcp.cmd` stdio shim, `electron-builder.yml` (NSIS + Portable `.exe`), and `electron-updater` GitHub Releases auto-updater.
+- `server/mcp/` — Dual-transport `@modelcontextprotocol/sdk` server exposing **15 MCP tools** (`compile_ui`, `find_element`, `smart_click`, `get_desktop_state`, `desktop_action`, `pause_for_user`, `start_background_server`, `stop_background_server`, `browser_cdp_control`, `delegate_desktop_task`, `delegate_browser_task`, `abort_active_task`, `run_command`, `clipboard_control`, `file_system`) over both `stdio` (`npm run mcp:stdio` / `omnidesk-mcp.cmd`) and `Streamable HTTP` (`POST http://127.0.0.1:3840/mcp`).
+- `server/drivers/` — Full Windows 10/11 control via Electron native providers (multi-monitor `desktopCapturer`, in-process `clipboard`, safe argument-aware `launch_app`), Win32 `SendInput` Unicode + `EnumWindows` + `middle_click` + vertical/horizontal scroll (`desktop-action.ps1`), UI Automation & WinRT OCR, stable UI compiler, detached background server manager, isolated-profile Chrome/Edge CDP controller, and local shell/filesystem tools.
+- `server/agent/worker-brain.ts` — Multi-provider worker brain supporting Google AI (dual-tier), Anthropic Claude, Local Ollama, OpenRouter, NVIDIA NIM, and OpenAI / Custom HTTPS endpoints with multi-step tool execution and post-action screenshots.
+- `desktop/` — Isolated Electron wrapper (`NodeNext` TypeScript), Windows System Tray, click-through edge glow & same-origin floating capsule (`overlay.ts` + `pill-preload.ts` + `desktop-helpers.ts`), zero-Node `bin/omnidesk-mcp.cmd` stdio shim, `electron-builder.yml` (NSIS + Portable `.exe`), and `electron-updater` GitHub Releases auto-updater.
 
 ## Quick Start (Development)
 

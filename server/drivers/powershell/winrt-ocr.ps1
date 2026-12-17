@@ -9,6 +9,31 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+
+public static class OmniDeskOcrDpi {
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+
+    public static void EnablePerMonitorDpi() {
+        try {
+            if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) {
+                SetProcessDPIAware();
+            }
+        } catch {
+            try { SetProcessDPIAware(); } catch { }
+        }
+    }
+}
+"@
+
+[OmniDeskOcrDpi]::EnablePerMonitorDpi()
+
 # Load WinRT OCR types without any native C++ npm dependencies
 [void][Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
 [void][Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
@@ -25,7 +50,13 @@ function Await-WinRtTask($WinRtTask, $ResultType) {
     return $netTask.Result
 }
 
-$screenBounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$virtualBounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$screenBounds = if ($virtualBounds.Width -gt 0 -and $virtualBounds.Height -gt 0) {
+    $virtualBounds
+} else {
+    [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+}
+
 $bmp = New-Object System.Drawing.Bitmap $screenBounds.Width, $screenBounds.Height
 $gfx = [System.Drawing.Graphics]::FromImage($bmp)
 $gfx.CopyFromScreen($screenBounds.Location, [System.Drawing.Point]::Empty, $screenBounds.Size)
@@ -64,8 +95,8 @@ foreach ($line in $ocrResult.Lines) {
         $blocks += [ordered]@{
             text   = $line.Text
             bounds = [ordered]@{
-                x      = $minX
-                y      = $minY
+                x      = $minX + $screenBounds.X
+                y      = $minY + $screenBounds.Y
                 width  = ($maxX - $minX)
                 height = ($maxY - $minY)
             }

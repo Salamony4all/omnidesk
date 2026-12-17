@@ -64,8 +64,10 @@ const READ_ONLY_CDP_ACTIONS = new Set([
   'list_tabs',
 ]);
 
+const READ_ONLY_FS_ACTIONS = new Set(['read', 'list', 'exists']);
+
 const RISKY_TEXT_PATTERN =
-  /\b(rm\s+-rf|rmdir|del\s+\/|format\s+[a-z]:|remove-item|wipe|drop\s+table|shutdown|restart-computer|pay|checkout|purchase|wire\s+transfer|send\s+email|delete\s+all)\b/i;
+  /\b(rm\s+-rf|rmdir|del\s+\/|erase\s+|format\s+[a-z]:|format-volume|clear-disk|remove-item|wipe|drop\s+table|shutdown|restart-computer|reg\s+delete|bcdedit|diskpart|net\s+user|taskkill|stop-process|invoke-expression|\biex\b|pay|checkout|purchase|wire\s+transfer|send\s+email|delete\s+all)\b/i;
 
 const RISKY_HOTKEY_PATTERN = /\b(alt\+f4|shift\+delete)\b/i;
 
@@ -461,7 +463,11 @@ export class PriorityArbiter extends EventEmitter {
     return true;
   }
 
-  evaluateSafety(toolName: string, args: Record<string, unknown>): SafetyEvaluation {
+  evaluateSafety(
+    toolName: string,
+    args: Record<string, unknown>,
+    policyOverride?: SafetyPolicy,
+  ): SafetyEvaluation {
     // Hard-coded OS safety check runs unconditionally BEFORE policy mode
     if (toolName === 'desktop_action' && typeof args.keys === 'string') {
       const hotkeyCheck = isBlockedSystemHotkey(args.keys);
@@ -474,7 +480,7 @@ export class PriorityArbiter extends EventEmitter {
       }
     }
 
-    const policy = this.state.safetyPolicy;
+    const policy = policyOverride ?? this.state.safetyPolicy;
 
     if (policy === 'read_only') {
       if (READ_ONLY_SAFE_TOOLS.has(toolName)) {
@@ -484,6 +490,19 @@ export class PriorityArbiter extends EventEmitter {
         toolName === 'browser_cdp_control' &&
         typeof args.action === 'string' &&
         READ_ONLY_CDP_ACTIONS.has(args.action)
+      ) {
+        return { allowed: true, requiresConfirmation: false };
+      }
+      if (
+        toolName === 'clipboard_control' &&
+        args.action === 'read'
+      ) {
+        return { allowed: true, requiresConfirmation: false };
+      }
+      if (
+        toolName === 'file_system' &&
+        typeof args.action === 'string' &&
+        READ_ONLY_FS_ACTIONS.has(args.action)
       ) {
         return { allowed: true, requiresConfirmation: false };
       }
@@ -510,6 +529,30 @@ export class PriorityArbiter extends EventEmitter {
         requiresConfirmation: true,
         reason: 'Stopping a tracked background server terminates a local process.',
       };
+    }
+
+    if (toolName === 'file_system') {
+      if (args.action === 'delete') {
+        return {
+          allowed: true,
+          requiresConfirmation: true,
+          reason: `Deleting local file or directory "${String(args.path ?? '')}" is destructive.`,
+        };
+      }
+      if (typeof args.action === 'string' && READ_ONLY_FS_ACTIONS.has(args.action)) {
+        return { allowed: true, requiresConfirmation: false };
+      }
+    }
+
+    if (toolName === 'run_command') {
+      const cmd = typeof args.command === 'string' ? args.command : '';
+      if (RISKY_TEXT_PATTERN.test(cmd)) {
+        return {
+          allowed: true,
+          requiresConfirmation: true,
+          reason: 'Shell command contains a potentially destructive or privileged operation.',
+        };
+      }
     }
 
     if (toolName === 'desktop_action') {

@@ -1,3 +1,5 @@
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import { Router, type Request, type Response } from 'express';
 import type {
   DiscoveredModel,
@@ -29,12 +31,46 @@ const PRIVATE_IP_PATTERNS = [
   /^192\.168\./,
   /^169\.254\./,
   /^0\./,
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
   /^172\.(1[6-9]|2\d|3[01])\./,
   /^::1$/,
+  /^::$/,
   /^fc/i,
   /^fd/i,
   /^fe80:/i,
 ];
+
+/**
+ * Returns true if an IPv4 or IPv6 literal (including IPv4-mapped IPv6 like ::ffff:127.0.0.1
+ * or hex/decimal shorthand IPs) targets loopback, RFC1918 private LAN, CGNAT, or link-local metadata.
+ */
+export function isPrivateOrReservedIp(rawHost: string): boolean {
+  const host = rawHost.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+
+  // IPv4-mapped IPv6 (both dotted ::ffff:127.0.0.1 and hex ::ffff:7f00:1)
+  if (host.startsWith('::ffff:')) {
+    const tail = host.slice('::ffff:'.length);
+    if (net.isIPv4(tail)) {
+      return isPrivateOrReservedIp(tail);
+    }
+    const hexMatch = tail.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      const v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+      return isPrivateOrReservedIp(v4);
+    }
+    return true;
+  }
+
+  // Block raw integer / hex / octal IPv4 encodings (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
+  if (/^(0x[0-9a-f]+|\d+)$/i.test(host)) {
+    return true;
+  }
+
+  return PRIVATE_IP_PATTERNS.some((re) => re.test(host));
+}
 
 /**
  * Validates custom OpenAI-compatible base URLs to prevent SSRF into internal
@@ -54,15 +90,47 @@ export function validateExternalOpenAiUrl(rawUrl: string): string {
   if (
     !host ||
     host === 'localhost' ||
+    host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
-    PRIVATE_IP_PATTERNS.some((re) => re.test(host))
+    isPrivateOrReservedIp(host)
   ) {
     throw new Error(
       'Custom OpenAI-compatible Base URL cannot target localhost, private LAN IPs, or link-local metadata addresses.',
     );
   }
   return parsed.toString().replace(/\/+$/, '');
+}
+
+/**
+ * Resolves DNS for a validated external HTTPS endpoint and rejects any host
+ * whose A/AAAA records point to loopback, private LAN, or cloud metadata IPs.
+ */
+export async function assertExternalUrlDnsSafe(rawUrl: string): Promise<string> {
+  const safeUrl = validateExternalOpenAiUrl(rawUrl);
+  const host = new URL(safeUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) {
+      throw new Error('Blocked private or reserved IP address.');
+    }
+    return safeUrl;
+  }
+  try {
+    const records = await dns.lookup(host, { all: true, verbatim: true });
+    for (const rec of records) {
+      if (isPrivateOrReservedIp(rec.address)) {
+        throw new Error(
+          `Custom OpenAI-compatible Base URL resolved to a restricted internal IP (${rec.address}).`,
+        );
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('restricted internal IP')) {
+      throw err;
+    }
+    // Let fetch report DNS resolution failures cleanly if offline
+  }
+  return safeUrl;
 }
 
 /**
@@ -312,7 +380,7 @@ export async function verifyAndDiscoverProvider(params: {
         }
         url = 'https://api.anthropic.com/v1/models';
         headers['x-api-key'] = params.apiKey;
-        headers['anthropic-version'] = '2026-10-21';
+        headers['anthropic-version'] = '2023-06-01';
         parser = parseAnthropicModels;
         break;
       }
@@ -359,7 +427,7 @@ export async function verifyAndDiscoverProvider(params: {
             error: 'No OpenAI / Custom API key configured.',
           };
         }
-        const safeBase = validateExternalOpenAiUrl(
+        const safeBase = await assertExternalUrlDnsSafe(
           params.baseUrl || PROVIDER_CATALOG.openai.defaultBaseUrl,
         );
         url = `${safeBase}/models`;

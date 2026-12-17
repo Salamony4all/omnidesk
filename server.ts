@@ -11,6 +11,8 @@ import { createOmniDeskMcpServer } from './server/mcp/register-tools.ts';
 import { generateMcpConfigs, type InstallTargetMode } from './server/core/config-generator.ts';
 import { attachLiveVoiceSession } from './server/voice/live-voice-bridge.ts';
 import { createProvidersRouter } from './server/api/providers.ts';
+import { isSameOriginRequest } from './server/core/safety.ts';
+import { buildFloatingPillHtml } from './server/core/capsule-html.ts';
 
 function verifyBearerToken(req: Request): boolean {
   const expected = process.env.OMNIDESK_MCP_TOKEN;
@@ -61,6 +63,31 @@ export async function startOmniDeskServer(options?: {
   app.use(express.json({ limit: '4mb' }));
 
   const runtime = new OmniDeskRuntime(port);
+
+  // Enforce strict same-origin validation on all browser-initiated API mutations
+  // to block cross-site localhost requests and opaque `Origin: null` callers.
+  app.use('/api', (req: Request, res: Response, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      next();
+      return;
+    }
+    const originCheck = isSameOriginRequest(req.headers);
+    if (!originCheck.allowed) {
+      res.status(403).json({
+        ok: false,
+        error: originCheck.reason || 'Cross-origin request blocked.',
+      });
+      return;
+    }
+    next();
+  });
+
+  // Same-origin Floating Capsule overlay page for Electron desktop mode
+  app.get('/capsule-overlay', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buildFloatingPillHtml());
+  });
 
   // Health & Bootstrap
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -379,6 +406,12 @@ export async function startOmniDeskServer(options?: {
   httpServer.on('upgrade', (request, socket, head) => {
     const pathname = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`).pathname;
     if (pathname === '/ws/live') {
+      const originCheck = isSameOriginRequest(request.headers);
+      if (!originCheck.allowed) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
       });

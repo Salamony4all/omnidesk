@@ -1,7 +1,11 @@
 import { GoogleGenAI } from '@google/genai';
 import type { DesktopSnapshot, ProviderId, WorkerSettings } from '../../shared/types.ts';
 import { PROVIDER_CATALOG, type ProviderStore } from '../core/provider-store.ts';
-import { validateExternalOpenAiUrl, validateOllamaUrl } from '../api/providers.ts';
+import {
+  assertExternalUrlDnsSafe,
+  validateExternalOpenAiUrl,
+  validateOllamaUrl,
+} from '../api/providers.ts';
 import {
   buildAnthropicTools,
   buildGoogleComputerUseTools,
@@ -229,7 +233,7 @@ export class WorkerBrain {
         const ai = new GoogleGenAI({
           apiKey: candidate.key,
           httpOptions: {
-            headers: { 'User-Agent': 'aistudio-build' },
+            headers: { 'User-Agent': 'OmniDesk-MCP/1.2.2' },
             timeout: CLOUD_STEP_TIMEOUT_MS,
           },
         });
@@ -510,7 +514,12 @@ export class WorkerBrain {
         stepsExecuted += 1;
         const callArgs = fc.args && typeof fc.args === 'object' ? fc.args : {};
         const resolution = latestSnapshot?.resolution ?? { width: 1920, height: 1080 };
-        const mapped = mapComputerUseCallToOmniDeskAction(fc.name, callArgs, resolution);
+        const mapped = mapComputerUseCallToOmniDeskAction(
+          fc.name,
+          callArgs,
+          resolution,
+          latestSnapshot?.virtualBounds,
+        );
 
         let execRes: AgentToolExecutionResult;
         try {
@@ -772,6 +781,10 @@ export class WorkerBrain {
           ? 'https://integrate.api.nvidia.com/v1'
           : validateExternalOpenAiUrl(rawBaseUrl || PROVIDER_CATALOG.openai.defaultBaseUrl);
 
+    if (provider === 'openai') {
+      await assertExternalUrlDnsSafe(baseUrl);
+    }
+
     const maxSteps = Math.min(Math.max(input.maxSteps ?? input.settings.maxSteps ?? 12, 1), 25);
     const openAiTools = input.onExecuteTool ? buildOpenAiTools() : undefined;
 
@@ -882,6 +895,7 @@ export class WorkerBrain {
             tool_calls: toolCalls,
           });
 
+          let latestStepImg: { mimeType: string; base64: string } | null = null;
           for (const tc of toolCalls) {
             if (input.signal?.aborted) throw new Error('Task aborted.');
             stepsExecuted += 1;
@@ -904,10 +918,32 @@ export class WorkerBrain {
               };
             }
 
+            const postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
+            if (postImg) {
+              latestStepImg = postImg;
+            }
+
             messages.push({
               role: 'tool',
               tool_call_id: tc.id,
               content: JSON.stringify(buildCompactToolPayload(execRes)),
+            });
+          }
+
+          // Feed fresh post-action screenshot back to OpenAI-compatible vision models
+          if (useImage && latestStepImg) {
+            messages.push({
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text: 'Updated live screenshot after the previous tool actions. Inspect and continue until the goal is complete.',
+                },
+                {
+                  type: 'image_url',
+                  image_url: { url: `data:${latestStepImg.mimeType};base64,${latestStepImg.base64}` },
+                },
+              ],
             });
           }
         }

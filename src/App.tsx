@@ -64,6 +64,16 @@ export default function App() {
     }
   }, [theme]);
 
+  useEffect(() => {
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === THEME_STORAGE_KEY && (ev.newValue === 'dark' || ev.newValue === 'light')) {
+        setTheme(ev.newValue);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
   const handleToggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
@@ -225,6 +235,18 @@ export default function App() {
     sse.addEventListener('update', (ev) => {
       const updateState = JSON.parse((ev as MessageEvent).data) as UpdateState;
       setBootstrap((prev) => (prev ? { ...prev, updateState } : prev));
+    });
+
+    sse.addEventListener('navigate', (ev) => {
+      const payload = JSON.parse((ev as MessageEvent).data) as { tab?: ConsoleTab };
+      if (
+        payload?.tab === 'console' ||
+        payload?.tab === 'connect' ||
+        payload?.tab === 'settings'
+      ) {
+        setCapsuleMode(false);
+        setActiveTab(payload.tab);
+      }
     });
 
     return () => {

@@ -1,0 +1,141 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { executeFileSystemTool, resolveLocalPath, runShellCommand } from './system-tools.ts';
+import { OmniDeskRuntime } from '../core/runtime.ts';
+
+test('runShellCommand executes commands, captures stdout/stderr, and reports exit codes', async () => {
+  const okRes = await runShellCommand({
+    command: 'echo omnidesk-full-control',
+    timeout_sec: 10,
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.exitCode, 0);
+  assert.match(okRes.stdout, /omnidesk-full-control/);
+  assert.equal(okRes.timedOut, false);
+
+  const failRes = await runShellCommand({
+    command: 'exit 7',
+    timeout_sec: 10,
+  });
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.exitCode, 7);
+});
+
+test('executeFileSystemTool supports mkdir, write, append, read, list, exists, and delete', async () => {
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'omnidesk-fs-test-'));
+  try {
+    const subDir = path.join(tempRoot, 'nested');
+    const filePath = path.join(subDir, 'note.txt');
+
+    const mk = await executeFileSystemTool({ action: 'mkdir', path: subDir });
+    assert.equal(mk.ok, true);
+
+    const w1 = await executeFileSystemTool({
+      action: 'write',
+      path: filePath,
+      content: 'Hello OmniDesk',
+    });
+    assert.equal(w1.ok, true);
+
+    const w2 = await executeFileSystemTool({
+      action: 'write',
+      path: filePath,
+      content: ' مرحبا',
+      append: true,
+    });
+    assert.equal(w2.ok, true);
+
+    const ex = await executeFileSystemTool({ action: 'exists', path: filePath });
+    assert.equal(ex.exists, true);
+    assert.equal(ex.isDirectory, false);
+
+    const rd = await executeFileSystemTool({ action: 'read', path: filePath });
+    assert.equal(rd.content, 'Hello OmniDesk مرحبا');
+
+    const ls = await executeFileSystemTool({ action: 'list', path: subDir });
+    assert.equal(ls.entries?.length, 1);
+    assert.equal(ls.entries?.[0]?.name, 'note.txt');
+
+    const del = await executeFileSystemTool({ action: 'delete', path: filePath });
+    assert.equal(del.ok, true);
+
+    const exAfter = await executeFileSystemTool({ action: 'exists', path: filePath });
+    assert.equal(exAfter.exists, false);
+
+    assert.throws(() => resolveLocalPath('bad\0path'), /null byte/i);
+  } finally {
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('OmniDeskRuntime delegate_desktop_task executes multi-step child tools and enforces policy override', async () => {
+  const prevDataDir = process.env.OMNIDESK_DATA_DIR;
+  const tempData = await fs.mkdtemp(path.join(os.tmpdir(), 'omnidesk-rt-test-'));
+  process.env.OMNIDESK_DATA_DIR = tempData;
+  try {
+    const runtime = new OmniDeskRuntime(3999);
+    runtime.updateSettings({ safetyPolicy: 'full', noVision: true });
+    runtime.windowsDriver.setNativeCaptureProvider(async () => ({
+      activeWindow: 'Test App',
+      windows: [
+        {
+          title: 'Test App',
+          processName: 'test.exe',
+          pid: 1234,
+          handle: 'window:1',
+          className: 'TestWindow',
+          focused: true,
+        },
+      ],
+      resolution: { width: 1920, height: 1080 },
+      virtualBounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    }));
+    runtime.windowsDriver.runWinrtOcr = async () => [];
+
+    // Stub workerBrain.generateText to invoke onExecuteTool for a child tool call
+    const invoked: string[] = [];
+    runtime.workerBrain.generateText = async (input) => {
+      assert.equal(typeof input.onExecuteTool, 'function', 'delegated loop must pass onExecuteTool');
+      // 1) Read-only file_system exists call succeeds even under read_only policy override
+      const existsRes = await input.onExecuteTool!('file_system', {
+        action: 'exists',
+        path: tempData,
+      });
+      invoked.push(`exists:${existsRes.ok}`);
+
+      // 2) Mutating run_command must be blocked when delegate policy='read_only'
+      let blockedMutating = false;
+      try {
+        await input.onExecuteTool!('run_command', { command: 'echo should-block' });
+      } catch (err) {
+        blockedMutating = /Read-Only/i.test(err instanceof Error ? err.message : String(err));
+      }
+      invoked.push(`blocked:${blockedMutating}`);
+
+      return {
+        text: 'Delegated multi-step check completed.',
+        providerUsed: 'test',
+        modelUsed: 'test-model',
+        stepsExecuted: 2,
+      };
+    };
+
+    const res = (await runtime.executeTool(
+      'delegate_desktop_task',
+      { goal: 'Verify temp directory', max_steps: 5, policy: 'read_only' },
+      { source: 'mcp_host', hostName: 'Test Host', mode: 'delegate' },
+    )) as Record<string, unknown>;
+
+    assert.equal(res.ok, true);
+    assert.equal(res.actionsExecuted, 2);
+    assert.deepEqual(invoked, ['exists:true', 'blocked:true']);
+    assert.equal(res.report, 'Delegated multi-step check completed.');
+  } finally {
+    if (prevDataDir === undefined) delete process.env.OMNIDESK_DATA_DIR;
+    else process.env.OMNIDESK_DATA_DIR = prevDataDir;
+    await fs.rm(tempData, { recursive: true, force: true });
+  }
+});

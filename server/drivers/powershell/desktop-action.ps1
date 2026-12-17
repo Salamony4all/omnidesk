@@ -18,9 +18,17 @@ Add-Type -AssemblyName System.Windows.Forms
 
 Add-Type @"
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 
 public static class OmniDeskWin32Input {
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+
     [DllImport("user32.dll")]
     public static extern bool SetCursorPos(int X, int Y);
 
@@ -33,116 +41,470 @@ public static class OmniDeskWin32Input {
     [DllImport("user32.dll")]
     public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
-    public const uint MOUSEEVENTF_LEFTDOWN  = 0x0002;
-    public const uint MOUSEEVENTF_LEFTUP    = 0x0004;
-    public const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
-    public const uint MOUSEEVENTF_RIGHTUP   = 0x0010;
-    public const uint MOUSEEVENTF_WHEEL     = 0x0800;
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern int GetWindowTextLength(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern short VkKeyScanW(char ch);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct INPUT {
+        public uint type;
+        public INPUTUNION u;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct INPUTUNION {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        [FieldOffset(0)] public HARDWAREINPUT hi;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSEINPUT {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public UIntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KEYBDINPUT {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public UIntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct HARDWAREINPUT {
+        public uint uMsg;
+        public ushort wParamL;
+        public ushort wParamH;
+    }
+
+    public const uint INPUT_KEYBOARD        = 1;
+    public const uint KEYEVENTF_EXTENDEDKEY = 0x0001;
+    public const uint KEYEVENTF_KEYUP       = 0x0002;
+    public const uint KEYEVENTF_UNICODE     = 0x0004;
+
+    public const uint MOUSEEVENTF_LEFTDOWN   = 0x0002;
+    public const uint MOUSEEVENTF_LEFTUP     = 0x0004;
+    public const uint MOUSEEVENTF_RIGHTDOWN  = 0x0008;
+    public const uint MOUSEEVENTF_RIGHTUP    = 0x0010;
+    public const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+    public const uint MOUSEEVENTF_MIDDLEUP   = 0x0040;
+    public const uint MOUSEEVENTF_WHEEL      = 0x0800;
+    public const uint MOUSEEVENTF_HWHEEL     = 0x01000;
+
+    public static void EnablePerMonitorDpi() {
+        try {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+            if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) {
+                SetProcessDPIAware();
+            }
+        } catch {
+            try { SetProcessDPIAware(); } catch { }
+        }
+    }
+
+    public static string GetActiveWindowTitle() {
+        IntPtr hWnd = GetForegroundWindow();
+        if (hWnd == IntPtr.Zero) return "";
+        StringBuilder sb = new StringBuilder(512);
+        GetWindowText(hWnd, sb, sb.Capacity);
+        return sb.ToString();
+    }
+
+    public class WindowMatch {
+        public IntPtr Handle;
+        public string Title;
+    }
+
+    public static WindowMatch FindWindowByTitle(string query) {
+        if (string.IsNullOrWhiteSpace(query)) return null;
+        string needle = query.Trim();
+        WindowMatch best = null;
+        int bestScore = int.MaxValue;
+
+        EnumWindows(delegate (IntPtr hWnd, IntPtr lParam) {
+            if (!IsWindowVisible(hWnd)) return true;
+            int len = GetWindowTextLength(hWnd);
+            if (len <= 0) return true;
+            StringBuilder sb = new StringBuilder(len + 1);
+            GetWindowText(hWnd, sb, sb.Capacity);
+            string title = sb.ToString();
+            if (string.IsNullOrWhiteSpace(title)) return true;
+            if (title == "OmniDesk Capsule" || title == "OmniDesk Edge Glow") return true;
+
+            int idx = title.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0) {
+                int score = (string.Equals(title, needle, StringComparison.OrdinalIgnoreCase) ? 0 : 1000) + idx * 10 + title.Length;
+                if (score < bestScore) {
+                    bestScore = score;
+                    best = new WindowMatch { Handle = hWnd, Title = title };
+                }
+            }
+            return true;
+        }, IntPtr.Zero);
+
+        return best;
+    }
+
+    private static bool IsExtendedKey(ushort vk) {
+        switch (vk) {
+            case 0x21: // PageUp
+            case 0x22: // PageDown
+            case 0x23: // End
+            case 0x24: // Home
+            case 0x25: // Left
+            case 0x26: // Up
+            case 0x27: // Right
+            case 0x28: // Down
+            case 0x2C: // PrintScreen
+            case 0x2D: // Insert
+            case 0x2E: // Delete
+            case 0x5B: // LWin
+            case 0x5C: // RWin
+            case 0x5D: // Apps
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private static ushort ResolveVirtualKey(string token) {
+        string k = token.Trim().ToLowerInvariant();
+        switch (k) {
+            case "ctrl": case "control": case "lctrl": return 0x11;
+            case "alt": case "menu": case "option": return 0x12;
+            case "shift": case "lshift": return 0x10;
+            case "win": case "lwin": case "meta": case "super": case "command": return 0x5B;
+            case "rwin": return 0x5C;
+            case "enter": case "return": return 0x0D;
+            case "tab": return 0x09;
+            case "esc": case "escape": return 0x1B;
+            case "backspace": case "bs": return 0x08;
+            case "del": case "delete": return 0x2E;
+            case "space": case "spacebar": return 0x20;
+            case "left": case "arrowleft": return 0x25;
+            case "up": case "arrowup": return 0x26;
+            case "right": case "arrowright": return 0x27;
+            case "down": case "arrowdown": return 0x28;
+            case "home": return 0x24;
+            case "end": return 0x23;
+            case "pageup": case "pgup": return 0x21;
+            case "pagedown": case "pgdn": return 0x22;
+            case "insert": case "ins": return 0x2D;
+            case "printscreen": case "prtsc": return 0x2C;
+            case "capslock": return 0x14;
+            case "plus": case "add": case "equal": case "equals": case "+": case "=": return 0xBB;
+            case "minus": case "subtract": case "dash": case "-": return 0xBD;
+            case "comma": case ",": return 0xBC;
+            case "period": case "dot": case ".": return 0xBE;
+            case "slash": case "/": return 0xBF;
+            case "semicolon": case ";": return 0xBA;
+            case "backquote": case "grave": case "`": return 0xC0;
+            case "bracketleft": case "[": return 0xDB;
+            case "backslash": case "\\": return 0xDC;
+            case "bracketright": case "]": return 0xDD;
+            case "quote": case "apostrophe": case "'": return 0xDE;
+            case "f1": return 0x70; case "f2": return 0x71; case "f3": return 0x72; case "f4": return 0x73;
+            case "f5": return 0x74; case "f6": return 0x75; case "f7": return 0x76; case "f8": return 0x77;
+            case "f9": return 0x78; case "f10": return 0x79; case "f11": return 0x7A; case "f12": return 0x7B;
+            case "f13": return 0x7C; case "f14": return 0x7D; case "f15": return 0x7E; case "f16": return 0x7F;
+            case "f17": return 0x80; case "f18": return 0x81; case "f19": return 0x82; case "f20": return 0x83;
+            case "f21": return 0x84; case "f22": return 0x85; case "f23": return 0x86; case "f24": return 0x87;
+            default:
+                if (k.Length == 1) {
+                    char ch = k[0];
+                    if (ch >= 'a' && ch <= 'z') return (ushort)char.ToUpperInvariant(ch);
+                    if (ch >= '0' && ch <= '9') return (ushort)ch;
+                    short vk = VkKeyScanW(token[0]);
+                    if (vk != -1) return (ushort)(vk & 0xFF);
+                }
+                return 0;
+        }
+    }
+
+    private static List<string> ParseHotkeyTokens(string keys) {
+        List<string> tokens = new List<string>();
+        string trimmed = keys.Trim();
+        if (trimmed == "+") {
+            tokens.Add("+");
+            return tokens;
+        }
+        StringBuilder current = new StringBuilder();
+        for (int i = 0; i < trimmed.Length; i++) {
+            char ch = trimmed[i];
+            if (ch == '+') {
+                if (current.Length > 0) {
+                    tokens.Add(current.ToString().Trim());
+                    current.Clear();
+                } else {
+                    // Handles trailing '+' or '++' such as "Ctrl++" or "Ctrl+Shift++"
+                    tokens.Add("+");
+                }
+            } else {
+                current.Append(ch);
+            }
+        }
+        if (current.Length > 0) {
+            tokens.Add(current.ToString().Trim());
+        }
+        return tokens;
+    }
+
+    public static void SendHotkeyChord(string keys) {
+        if (string.IsNullOrWhiteSpace(keys)) return;
+        List<string> parts = ParseHotkeyTokens(keys);
+        List<ushort> vks = new List<ushort>();
+        foreach (string p in parts) {
+            ushort vk = ResolveVirtualKey(p);
+            if (vk != 0) vks.Add(vk);
+        }
+        if (vks.Count == 0) {
+            throw new ArgumentException("Could not resolve any virtual keys from hotkey: " + keys);
+        }
+        List<INPUT> inputs = new List<INPUT>();
+        for (int i = 0; i < vks.Count; i++) {
+            uint flags = IsExtendedKey(vks[i]) ? KEYEVENTF_EXTENDEDKEY : 0;
+            inputs.Add(new INPUT {
+                type = INPUT_KEYBOARD,
+                u = new INPUTUNION { ki = new KEYBDINPUT { wVk = vks[i], wScan = 0, dwFlags = flags } }
+            });
+        }
+        for (int i = vks.Count - 1; i >= 0; i--) {
+            uint flags = KEYEVENTF_KEYUP | (IsExtendedKey(vks[i]) ? KEYEVENTF_EXTENDEDKEY : 0);
+            inputs.Add(new INPUT {
+                type = INPUT_KEYBOARD,
+                u = new INPUTUNION { ki = new KEYBDINPUT { wVk = vks[i], wScan = 0, dwFlags = flags } }
+            });
+        }
+        SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    public static void SendUnicodeText(string text) {
+        if (string.IsNullOrEmpty(text)) return;
+        List<INPUT> inputs = new List<INPUT>();
+        for (int i = 0; i < text.Length; i++) {
+            char ch = text[i];
+            if (ch == '\r') continue;
+            if (ch == '\n') {
+                inputs.Add(new INPUT { type = INPUT_KEYBOARD, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0x0D } } });
+                inputs.Add(new INPUT { type = INPUT_KEYBOARD, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0x0D, dwFlags = KEYEVENTF_KEYUP } } });
+                continue;
+            }
+            if (ch == '\t') {
+                inputs.Add(new INPUT { type = INPUT_KEYBOARD, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0x09 } } });
+                inputs.Add(new INPUT { type = INPUT_KEYBOARD, u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0x09, dwFlags = KEYEVENTF_KEYUP } } });
+                continue;
+            }
+            inputs.Add(new INPUT {
+                type = INPUT_KEYBOARD,
+                u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)ch, dwFlags = KEYEVENTF_UNICODE } }
+            });
+            inputs.Add(new INPUT {
+                type = INPUT_KEYBOARD,
+                u = new INPUTUNION { ki = new KEYBDINPUT { wVk = 0, wScan = (ushort)ch, dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP } }
+            });
+        }
+        if (inputs.Count > 0) {
+            SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+        }
+    }
 }
 "@
 
-function Escape-SendKeys([string]$raw) {
-    $escaped = $raw -replace '([+^%~(){}\[\]])', '{$1}'
-    return $escaped
-}
+[OmniDeskWin32Input]::EnablePerMonitorDpi()
 
 $action = [string]$payload.action
 $x = if ($null -ne $payload.x) { [int]$payload.x } else { 0 }
 $y = if ($null -ne $payload.y) { [int]$payload.y } else { 0 }
+$extraData = $null
 
 switch ($action) {
+    'move' {
+        [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
+        $summary = "Moved cursor to ($x, $y)"
+    }
+    'hover' {
+        [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
+        $summary = "Hovered cursor at ($x, $y)"
+    }
     'click' {
         [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
-        Start-Sleep -Milliseconds 40
+        Start-Sleep -Milliseconds 35
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
         $summary = "Clicked at ($x, $y)"
     }
     'double_click' {
         [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
-        Start-Sleep -Milliseconds 40
+        Start-Sleep -Milliseconds 35
         for ($i = 0; $i -lt 2; $i++) {
             [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
             [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
-            Start-Sleep -Milliseconds 70
+            Start-Sleep -Milliseconds 65
         }
         $summary = "Double-clicked at ($x, $y)"
     }
     'right_click' {
         [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
-        Start-Sleep -Milliseconds 40
+        Start-Sleep -Milliseconds 35
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, [UIntPtr]::Zero)
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_RIGHTUP, 0, 0, 0, [UIntPtr]::Zero)
         $summary = "Right-clicked at ($x, $y)"
+    }
+    'middle_click' {
+        [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
+        Start-Sleep -Milliseconds 35
+        [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_MIDDLEDOWN, 0, 0, 0, [UIntPtr]::Zero)
+        [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_MIDDLEUP, 0, 0, 0, [UIntPtr]::Zero)
+        $summary = "Middle-clicked at ($x, $y)"
     }
     'drag' {
         $toX = if ($null -ne $payload.to_x) { [int]$payload.to_x } else { $x + 120 }
         $toY = if ($null -ne $payload.to_y) { [int]$payload.to_y } else { $y }
         [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 60
+        Start-Sleep -Milliseconds 50
         [void][OmniDeskWin32Input]::SetCursorPos($toX, $toY)
-        Start-Sleep -Milliseconds 60
+        Start-Sleep -Milliseconds 50
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
         $summary = "Dragged from ($x, $y) to ($toX, $toY)"
     }
     'scroll' {
-        $delta = if ($null -ne $payload.delta) { [int]$payload.delta } else { -360 }
-        if ($x -gt 0 -or $y -gt 0) {
+        $deltaY = if ($null -ne $payload.delta) { [int]$payload.delta } elseif ($null -ne $payload.delta_y) { [int]$payload.delta_y } else { $null }
+        $deltaX = if ($null -ne $payload.delta_x) { [int]$payload.delta_x } else { 0 }
+        if ($null -eq $deltaY -and $deltaX -eq 0) { $deltaY = -360 }
+        if ($x -ne 0 -or $y -ne 0) {
             [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
         }
-        [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_WHEEL, 0, 0, $delta, [UIntPtr]::Zero)
-        $summary = "Scrolled delta $delta"
+        $parts = @()
+        if ($null -ne $deltaY -and $deltaY -ne 0) {
+            [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_WHEEL, 0, 0, $deltaY, [UIntPtr]::Zero)
+            $parts += "vertical $deltaY"
+        }
+        if ($deltaX -ne 0) {
+            [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_HWHEEL, 0, 0, $deltaX, [UIntPtr]::Zero)
+            $parts += "horizontal $deltaX"
+        }
+        $summary = "Scrolled $($parts -join ', ')"
     }
     'type' {
         $text = [string]$payload.text
-        $escaped = Escape-SendKeys $text
-        [System.Windows.Forms.SendKeys]::SendWait($escaped)
-        $summary = "Typed $($text.Length) characters"
+        [OmniDeskWin32Input]::SendUnicodeText($text)
+        $summary = "Typed $($text.Length) Unicode characters"
     }
     'hotkey' {
         $keys = [string]$payload.keys
-        $mapped = $keys -replace '(?i)ctrl\+', '^' -replace '(?i)alt\+', '%' -replace '(?i)shift\+', '+'
-        [System.Windows.Forms.SendKeys]::SendWait($mapped)
+        [OmniDeskWin32Input]::SendHotkeyChord($keys)
         $summary = "Sent hotkey $keys"
     }
     'focus_window' {
         $title = [string]$payload.window_title
-        $proc = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*$title*" } | Select-Object -First 1
-        if (-not $proc) { throw "Window matching '$title' not found." }
-        [void][OmniDeskWin32Input]::ShowWindow($proc.MainWindowHandle, 9)
-        [void][OmniDeskWin32Input]::SetForegroundWindow($proc.MainWindowHandle)
-        $summary = "Focused window '$($proc.MainWindowTitle)'"
+        $win = [OmniDeskWin32Input]::FindWindowByTitle($title)
+        if ($null -eq $win) { throw "Window matching '$title' not found." }
+        if ([OmniDeskWin32Input]::IsIconic($win.Handle)) {
+            [void][OmniDeskWin32Input]::ShowWindow($win.Handle, 9)
+        } else {
+            [void][OmniDeskWin32Input]::ShowWindow($win.Handle, 5)
+        }
+        [void][OmniDeskWin32Input]::BringWindowToTop($win.Handle)
+        [void][OmniDeskWin32Input]::SetForegroundWindow($win.Handle)
+        $summary = "Focused window '$($win.Title)'"
     }
     'minimize_window' {
         $title = [string]$payload.window_title
-        $proc = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*$title*" } | Select-Object -First 1
-        if (-not $proc) { throw "Window matching '$title' not found." }
-        [void][OmniDeskWin32Input]::ShowWindow($proc.MainWindowHandle, 6)
-        $summary = "Minimized window '$($proc.MainWindowTitle)'"
+        $win = [OmniDeskWin32Input]::FindWindowByTitle($title)
+        if ($null -eq $win) { throw "Window matching '$title' not found." }
+        [void][OmniDeskWin32Input]::ShowWindow($win.Handle, 6)
+        $summary = "Minimized window '$($win.Title)'"
     }
     'maximize_window' {
         $title = [string]$payload.window_title
-        $proc = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*$title*" } | Select-Object -First 1
-        if (-not $proc) { throw "Window matching '$title' not found." }
-        [void][OmniDeskWin32Input]::ShowWindow($proc.MainWindowHandle, 3)
-        $summary = "Maximized window '$($proc.MainWindowTitle)'"
+        $win = [OmniDeskWin32Input]::FindWindowByTitle($title)
+        if ($null -eq $win) { throw "Window matching '$title' not found." }
+        [void][OmniDeskWin32Input]::ShowWindow($win.Handle, 3)
+        $summary = "Maximized window '$($win.Title)'"
     }
     'launch_app' {
         $appTarget = [string]$payload.text
         if ([string]::IsNullOrWhiteSpace($appTarget)) {
             $appTarget = [string]$payload.window_title
         }
-        Start-Process -FilePath $appTarget
-        $summary = "Launched application '$appTarget'"
+        $appTarget = $appTarget.Trim()
+        if ([string]::IsNullOrWhiteSpace($appTarget)) {
+            throw "Application target is required for launch_app."
+        }
+        if (Test-Path -LiteralPath $appTarget) {
+            Start-Process -FilePath $appTarget
+            $summary = "Launched '$appTarget'"
+        } elseif ($appTarget -match '^"([^"]+)"\s+(.+)$') {
+            Start-Process -FilePath $Matches[1] -ArgumentList $Matches[2]
+            $summary = "Launched '$($Matches[1])' with arguments"
+        } elseif ($appTarget -match '^(\S+)\s+(.+)$') {
+            Start-Process -FilePath $Matches[1] -ArgumentList $Matches[2]
+            $summary = "Launched '$($Matches[1])' with arguments"
+        } else {
+            Start-Process -FilePath $appTarget
+            $summary = "Launched application '$appTarget'"
+        }
+    }
+    'get_foreground' {
+        $activeTitle = [OmniDeskWin32Input]::GetActiveWindowTitle()
+        $extraData = $activeTitle
+        $summary = "Active window: $activeTitle"
+    }
+    'clipboard_get' {
+        $clipText = Get-Clipboard -Raw -ErrorAction SilentlyContinue
+        if ($null -eq $clipText) { $clipText = '' }
+        $extraData = [string]$clipText
+        $summary = "Read $($extraData.Length) characters from clipboard"
+    }
+    'clipboard_set' {
+        $clipVal = [string]$payload.text
+        Set-Clipboard -Value $clipVal
+        $summary = "Wrote $($clipVal.Length) characters to clipboard"
     }
     default {
         throw "Unsupported desktop action: $action"
     }
 }
 
-[ordered]@{
+$output = [ordered]@{
     ok      = $true
     action  = $action
     summary = $summary
-} | ConvertTo-Json -Compress
+}
+if ($null -ne $extraData) {
+    $output.data = $extraData
+}
+$output | ConvertTo-Json -Compress

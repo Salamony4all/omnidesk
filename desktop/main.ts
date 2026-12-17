@@ -1,8 +1,10 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 import {
   app,
   BrowserWindow,
+  clipboard,
   desktopCapturer,
   dialog,
   Menu,
@@ -12,8 +14,14 @@ import {
   screen,
   shell,
 } from 'electron';
-import { initDesktopAutoUpdater } from './updater';
-import { createDesktopOverlayController, type DesktopOverlayController } from './overlay';
+import { initDesktopAutoUpdater } from './updater.js';
+import { createDesktopOverlayController, type DesktopOverlayController } from './overlay.js';
+import {
+  compositeBgraBitmaps,
+  computeVirtualDesktopLayout,
+  parseLaunchTarget,
+  type BgraBitmapTile,
+} from './desktop-helpers.js';
 
 const DESKTOP_PORT = Number(process.env.PORT || 3840);
 let mainWindow: BrowserWindow | null = null;
@@ -85,9 +93,18 @@ let embeddedServer: {
           }>;
           screenshotDataUrl?: string;
           resolution: { width: number; height: number };
+          virtualBounds?: { x: number; y: number; width: number; height: number };
         }>,
       ) => void;
+      setNativeClipboardProvider?: (provider: {
+        readText: () => Promise<string> | string;
+        writeText: (text: string) => Promise<void> | void;
+      }) => void;
+      setNativeAppLaunchProvider?: (
+        provider: (target: string) => Promise<{ ok: boolean; summary: string }>,
+      ) => void;
     };
+    requestOpenTab?: (tab: 'console' | 'connect' | 'settings') => void;
     registerDesktopUpdateHandlers?: (handlers: {
       checkNow: () => Promise<void>;
       downloadNow: () => Promise<void>;
@@ -205,7 +222,14 @@ function createMainWindow(startMinimized = false): void {
   mainWindow.loadURL(`http://127.0.0.1:${DESKTOP_PORT}`);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url).catch(() => {});
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        shell.openExternal(parsed.toString()).catch(() => {});
+      }
+    } catch {
+      // Ignore malformed external URLs
+    }
     return { action: 'deny' };
   });
 
@@ -383,21 +407,30 @@ app.whenReady().then(async () => {
     return;
   }
 
-  // Register Electron's native C++ desktopCapturer so screen vision & open-window listing
-  // work natively in ~40ms with zero PowerShell and zero Windows Defender AMSI blocks.
+  // Register Electron's native C++ desktopCapturer so screen vision (including multi-monitor
+  // stitching) & open-window listing work natively with zero PowerShell / zero Defender AMSI blocks.
   embeddedServer?.runtime.windowsDriver?.setNativeCaptureProvider?.(
     async ({ includeScreenshot, windowTitle }) => {
-      const display = screen.getPrimaryDisplay();
-      const screenSize = display.size;
-      const targetWidth = Math.min(1024, Math.max(640, screenSize.width));
-      const targetHeight = Math.round(
-        screenSize.height * (targetWidth / Math.max(1, screenSize.width)),
-      );
+      const allDisplays = screen.getAllDisplays();
+      const layout = computeVirtualDesktopLayout(allDisplays);
+      const virtualBounds = layout.virtualBounds;
+      const physWidth = virtualBounds.width;
+      const physHeight = virtualBounds.height;
+
+      const maxCanvasWidth = layout.displays.length > 1 ? 1600 : 1280;
+      const scale = Math.min(1, maxCanvasWidth / Math.max(1, physWidth));
+      const canvasWidth = Math.max(1, Math.round(physWidth * scale));
+      const canvasHeight = Math.max(1, Math.round(physHeight * scale));
+
+      const maxDisplayPhysW = Math.max(...layout.displays.map((d) => d.width), 1);
+      const maxDisplayPhysH = Math.max(...layout.displays.map((d) => d.height), 1);
+      const thumbWidth = Math.max(1, Math.round(maxDisplayPhysW * scale));
+      const thumbHeight = Math.max(1, Math.round(maxDisplayPhysH * scale));
 
       const sources = await desktopCapturer.getSources({
         types: includeScreenshot ? ['screen', 'window'] : ['window'],
         thumbnailSize: includeScreenshot
-          ? { width: targetWidth, height: targetHeight }
+          ? { width: thumbWidth, height: thumbHeight }
           : { width: 1, height: 1 },
         fetchWindowIcons: false,
       });
@@ -426,19 +459,61 @@ app.whenReady().then(async () => {
 
       let screenshotDataUrl: string | undefined;
       if (includeScreenshot) {
-        let targetSource = sources.find((s) => s.id.startsWith('screen:'));
         if (windowTitle) {
           const matchedWin = windowSources.find((s) =>
             s.name.toLowerCase().includes(windowTitle.toLowerCase()),
           );
-          if (matchedWin) {
-            targetSource = matchedWin;
+          if (matchedWin && !matchedWin.thumbnail.isEmpty()) {
             activeWindow = matchedWin.name;
+            const jpegBuf = matchedWin.thumbnail.toJPEG(62);
+            screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
           }
         }
-        if (targetSource && !targetSource.thumbnail.isEmpty()) {
-          const jpegBuf = targetSource.thumbnail.toJPEG(62);
-          screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
+
+        if (!screenshotDataUrl) {
+          const screenSources = sources.filter((s) => s.id.startsWith('screen:'));
+          if (layout.displays.length > 1 && screenSources.length > 1) {
+            const tiles: BgraBitmapTile[] = [];
+            for (let idx = 0; idx < layout.displays.length; idx++) {
+              const disp = layout.displays[idx];
+              const matchedSource =
+                screenSources.find((s) => String(s.display_id) === String(disp.id)) ??
+                screenSources[idx];
+              if (!matchedSource || matchedSource.thumbnail.isEmpty()) continue;
+              const targetW = Math.max(1, Math.round(disp.width * scale));
+              const targetH = Math.max(1, Math.round(disp.height * scale));
+              const resized = matchedSource.thumbnail.resize({
+                width: targetW,
+                height: targetH,
+                quality: 'good',
+              });
+              const sz = resized.getSize();
+              tiles.push({
+                bitmap: resized.toBitmap(),
+                width: sz.width,
+                height: sz.height,
+                offsetX: Math.round((disp.x - virtualBounds.x) * scale),
+                offsetY: Math.round((disp.y - virtualBounds.y) * scale),
+              });
+            }
+            if (tiles.length > 0) {
+              const stitched = compositeBgraBitmaps(tiles, canvasWidth, canvasHeight);
+              const stitchedImg = nativeImage.createFromBitmap(Buffer.from(stitched), {
+                width: canvasWidth,
+                height: canvasHeight,
+              });
+              const jpegBuf = stitchedImg.toJPEG(62);
+              screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
+            }
+          }
+
+          if (!screenshotDataUrl) {
+            const primarySource = screenSources[0];
+            if (primarySource && !primarySource.thumbnail.isEmpty()) {
+              const jpegBuf = primarySource.thumbnail.toJPEG(62);
+              screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
+            }
+          }
         }
       }
 
@@ -446,10 +521,55 @@ app.whenReady().then(async () => {
         activeWindow,
         windows,
         screenshotDataUrl,
-        resolution: { width: screenSize.width, height: screenSize.height },
+        resolution: { width: physWidth, height: physHeight },
+        virtualBounds,
       };
     },
   );
+
+  // Register Electron's native in-process clipboard (zero PowerShell / zero Defender AMSI)
+  embeddedServer?.runtime.windowsDriver?.setNativeClipboardProvider?.({
+    readText: () => clipboard.readText(),
+    writeText: (text: string) => {
+      clipboard.writeText(text);
+    },
+  });
+
+  // Register native app launcher via Electron shell / detached spawn (shell: false)
+  // Supports HTTP/HTTPS URLs, safe Windows URI schemes (ms-settings:, calculator:, etc.),
+  // existing files/shortcuts/executables, and executables with CLI arguments.
+  embeddedServer?.runtime.windowsDriver?.setNativeAppLaunchProvider?.(async (rawTarget: string) => {
+    const parsed = parseLaunchTarget(rawTarget, (candidate) => fs.existsSync(candidate));
+
+    if (parsed.kind === 'uri') {
+      await shell.openExternal(parsed.uri);
+      return { ok: true, summary: `Opened URI '${parsed.uri}'` };
+    }
+
+    if (parsed.kind === 'path') {
+      const openErr = await shell.openPath(parsed.targetPath);
+      if (openErr) {
+        throw new Error(`Failed to open '${parsed.targetPath}': ${openErr}`);
+      }
+      return { ok: true, summary: `Launched '${parsed.targetPath}'` };
+    }
+
+    // Launch executable with parsed argv directly without a shell
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(parsed.executable, parsed.args, {
+        detached: true,
+        stdio: 'ignore',
+        shell: false,
+      });
+      child.once('error', (err) => reject(err));
+      child.once('spawn', () => {
+        child.unref();
+        resolve();
+      });
+    });
+    const suffix = parsed.args.length > 0 ? ` (${parsed.args.length} arg${parsed.args.length === 1 ? '' : 's'})` : '';
+    return { ok: true, summary: `Launched application '${parsed.executable}'${suffix}` };
+  });
 
   // Sync Windows Launch-on-Login setting
   const syncStartup = () => {
@@ -496,7 +616,7 @@ app.whenReady().then(async () => {
   overlayController = createDesktopOverlayController(DESKTOP_PORT, {
     onOpenProviderSettings: () => {
       showMainConsole();
-      mainWindow?.loadURL(`http://127.0.0.1:${DESKTOP_PORT}/?tab=settings`).catch(() => {});
+      embeddedServer?.runtime.requestOpenTab?.('settings');
     },
     onOpenConsole: () => {
       showMainConsole();

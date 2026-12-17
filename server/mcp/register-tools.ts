@@ -117,9 +117,12 @@ export function createOmniDeskMcpServer(
     'Execute mouse, keyboard, or window control on Windows 11. Waits >=1s for human idle on foreground input, enforces hard-coded OS safety guards, and verifies optional expect condition.',
     {
       action: z.enum([
+        'move',
+        'hover',
         'click',
         'double_click',
         'right_click',
+        'middle_click',
         'drag',
         'scroll',
         'type',
@@ -128,17 +131,20 @@ export function createOmniDeskMcpServer(
         'minimize_window',
         'maximize_window',
         'launch_app',
+        'wait',
       ]),
       x: z.number().optional(),
       y: z.number().optional(),
       to_x: z.number().optional(),
       to_y: z.number().optional(),
       delta: z.number().optional(),
+      delta_x: z.number().optional().describe('Horizontal scroll delta (positive right, negative left)'),
+      wait_ms: z.number().optional(),
       element_id: z.string().optional().describe('Stable compiled element_id from compile_ui (e.g. el_03)'),
       element_ref: z.string().optional().describe('Legacy element ref from get_desktop_state'),
       snapshot_id: z.string().optional().describe('Optional snapshot_id from compile_ui'),
       text: z.string().optional(),
-      keys: z.string().optional().describe('Hotkey combo e.g. Ctrl+S (Win+L and Ctrl+Alt+Del are hard-blocked)'),
+      keys: z.string().optional().describe('Hotkey combo e.g. Ctrl+S, Alt+Left, Win+D (Win+L and Ctrl+Alt+Del are hard-blocked)'),
       window_title: z.string().optional(),
       expect: expectSchema,
       host_name: z.string().optional(),
@@ -183,7 +189,7 @@ export function createOmniDeskMcpServer(
     'start_background_server',
     'Launch a detached, non-blocking background process with sanitized Electron env and poll check_url until listening.',
     {
-      cwd: z.string().describe('Working directory path'),
+      cwd: z.string().optional().describe('Working directory path (defaults to current working directory)'),
       command: z.string().describe('Shell command to run in background'),
       check_url: z.string().optional().describe('Localhost HTTP URL to poll for readiness'),
       timeout_sec: z.number().optional().default(20),
@@ -314,6 +320,74 @@ export function createOmniDeskMcpServer(
       const result = await runtime.executeTool('abort_active_task', {}, {
         source: 'mcp_host',
         hostName: getHostName(args.host_name),
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 13. Full PC Shell Command Execution (captured stdout/stderr)
+  server.tool(
+    'run_command',
+    'Execute a local shell command (PowerShell/CMD on Windows, sh on Unix) with sanitized environment and captured stdout/stderr.',
+    {
+      command: z.string().describe('Command to execute'),
+      cwd: z.string().optional().describe('Working directory'),
+      shell: z.enum(['powershell', 'cmd', 'sh']).optional(),
+      timeout_sec: z.number().min(1).max(120).optional().default(30),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('run_command', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 14. System Clipboard Read/Write
+  server.tool(
+    'clipboard_control',
+    'Read or write text on the system clipboard (read output is wrapped in <untrusted_screen_data>).',
+    {
+      action: z.enum(['read', 'write']),
+      text: z.string().optional().describe('Text to place on clipboard when action is write'),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('clipboard_control', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
+  // 15. Local File System Control
+  server.tool(
+    'file_system',
+    'Read, write, list, create directories, check existence, or delete local files directly.',
+    {
+      action: z.enum(['read', 'write', 'list', 'mkdir', 'exists', 'delete']),
+      path: z.string().describe('Target file or directory path'),
+      content: z.string().optional().describe('UTF-8 text content when action is write'),
+      append: z.boolean().optional().default(false),
+      max_entries: z.number().int().min(1).max(200).optional().default(100),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('file_system', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
       });
       return {
         content: [{ type: 'text', text: JSON.stringify(result) }],

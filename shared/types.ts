@@ -231,6 +231,7 @@ export interface DesktopSnapshot {
   uiTree: UIElementNode[];
   screenshotDataUrl?: string;
   resolution: { width: number; height: number };
+  virtualBounds?: { x: number; y: number; width: number; height: number };
   note?: string;
 }
 

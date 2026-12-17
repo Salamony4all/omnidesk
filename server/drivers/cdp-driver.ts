@@ -1,6 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { spawn } from 'node:child_process';
 import WebSocket from 'ws';
-import { sanitizeChildEnv } from '../core/env-sanitizer.ts';
+import { ensureDataDir, resolveDataDir, sanitizeChildEnv } from '../core/env-sanitizer.ts';
 import { isVisionDisabled, wrapUntrustedScreenData } from '../core/safety.ts';
 
 export interface BrowserCdpArgs {
@@ -13,7 +15,11 @@ export interface BrowserCdpArgs {
     | 'get_console'
     | 'get_network'
     | 'screenshot'
-    | 'list_tabs';
+    | 'list_tabs'
+    | 'type'
+    | 'eval'
+    | 'eval_js'
+    | 'attach';
   url?: string;
   selector?: string;
   text?: string;
@@ -32,9 +38,19 @@ export interface BrowserCdpResult {
   domSnippet?: string;
   domSnippetWrapped?: string;
   evalResult?: unknown;
+  tabs?: Array<{ id: string; title: string; url: string }>;
   consoleLogs?: Array<{ level: string; text: string; timestamp: string }>;
   networkRequests?: Array<{ method: string; url: string; status: number }>;
   screenshotDataUrl?: string;
+}
+
+export function normalizeCdpAction(
+  action: BrowserCdpArgs['action'],
+): Exclude<BrowserCdpArgs['action'], 'type' | 'eval' | 'eval_js' | 'attach'> {
+  if (action === 'type') return 'fill';
+  if (action === 'eval' || action === 'eval_js') return 'evaluate';
+  if (action === 'attach') return 'read_dom';
+  return action;
 }
 
 export class BrowserCdpDriver {
@@ -53,14 +69,36 @@ export class BrowserCdpDriver {
   }
 
   async execute(args: BrowserCdpArgs): Promise<BrowserCdpResult> {
-    if (args.action === 'screenshot' && isVisionDisabled(Boolean(args.no_vision))) {
+    const normalizedAction = normalizeCdpAction(args.action);
+    const normalizedArgs: BrowserCdpArgs = { ...args, action: normalizedAction };
+
+    if (normalizedAction === 'screenshot' && isVisionDisabled(Boolean(args.no_vision))) {
       throw new Error(
         'VISION_DISABLED: Browser screenshot capture is disabled by NO_VISION setting or OMNIDESK_DISABLE_VISION=1.',
       );
     }
 
-    if (args.url) {
-      this.validateNavigationUrl(args.url);
+    if (normalizedArgs.url) {
+      this.validateNavigationUrl(normalizedArgs.url);
+    }
+
+    if (normalizedAction === 'list_tabs') {
+      const target = await this.ensureCdpTarget();
+      const listRes = await fetch(`http://127.0.0.1:${this.cdpPort}/json/list`);
+      const rawTabs = listRes.ok
+        ? ((await listRes.json()) as Array<{ id: string; type: string; title: string; url: string }>)
+        : [];
+      const tabs = rawTabs
+        .filter((t) => t.type === 'page')
+        .map((t) => ({ id: t.id, title: t.title || '', url: t.url || '' }));
+      return {
+        ok: true,
+        action: 'list_tabs',
+        url: target.url,
+        title: target.title,
+        titleWrapped: wrapUntrustedScreenData(target.title),
+        tabs,
+      };
     }
 
     const target = await this.ensureCdpTarget();
@@ -72,7 +110,7 @@ export class BrowserCdpDriver {
       target.webSocketDebuggerUrl,
       target.url,
       target.title,
-      args,
+      normalizedArgs,
     );
 
     return {
@@ -87,12 +125,28 @@ export class BrowserCdpDriver {
       return process.env.OMNIDESK_CHROME_PATH;
     }
     if (process.platform === 'win32') {
+      const candidates = [
+        'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
+        'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+        'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+      ].filter(Boolean);
+      for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) return candidate;
+      }
       return 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
     }
     if (process.platform === 'darwin') {
       return '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
     }
     return 'google-chrome';
+  }
+
+  private getCdpProfileDir(): string {
+    const dir = path.join(resolveDataDir(), 'chrome-cdp-profile');
+    ensureDataDir(dir);
+    return dir;
   }
 
   private async ensureCdpTarget(): Promise<{
@@ -116,13 +170,16 @@ export class BrowserCdpDriver {
         if (page) return page;
       }
     } catch {
-      // Attempt to launch real Chrome with remote debugging enabled
+      // Launch Chrome/Edge with a dedicated --user-data-dir so --remote-debugging-port
+      // always binds even when a regular Chrome window is already open on the default profile.
       const chromePath = this.resolveDefaultChromeBinary();
       try {
+        const profileDir = this.getCdpProfileDir();
         const child = spawn(
           chromePath,
           [
             `--remote-debugging-port=${this.cdpPort}`,
+            `--user-data-dir=${profileDir}`,
             '--no-first-run',
             '--no-default-browser-check',
             'about:blank',

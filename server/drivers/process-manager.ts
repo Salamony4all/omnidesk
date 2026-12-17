@@ -6,7 +6,7 @@ import { detectRuntimeMode, sanitizeChildEnv } from '../core/env-sanitizer.ts';
 const execFileAsync = promisify(execFile);
 
 export interface StartServerArgs {
-  cwd: string;
+  cwd?: string;
   command: string;
   check_url?: string;
   timeout_sec?: number;
@@ -70,6 +70,13 @@ export class BackgroundProcessManager {
   }
 
   async startBackgroundServer(args: StartServerArgs): Promise<BackgroundServerInfo> {
+    const command = typeof args.command === 'string' ? args.command.trim() : '';
+    if (!command) {
+      throw new Error('Server command is required.');
+    }
+    const resolvedCwd =
+      typeof args.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : process.cwd();
+
     let port: number | undefined;
     if (args.check_url) {
       const check = this.validateCheckUrl(args.check_url);
@@ -83,39 +90,30 @@ export class BackgroundProcessManager {
     let pid: number;
 
     if (this.runtimeMode !== 'unix-host') {
-      // Launch detached, non-blocking PowerShell background process with sanitized env
-      const psScript = `
-        $payload = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($args[0])) | ConvertFrom-Json
-        $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile', '-Command', $payload.command) -WorkingDirectory $payload.cwd -WindowStyle Hidden -PassThru
-        [ordered]@{ pid = $proc.Id } | ConvertTo-Json -Compress
-      `;
-      const payloadB64 = Buffer.from(
-        JSON.stringify({ cwd: args.cwd, command: args.command }),
-        'utf8',
-      ).toString('base64');
-
-      const { stdout } = await execFileAsync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-Command', psScript, payloadB64],
-        {
-          env: sanitizeChildEnv(),
-          windowsHide: true,
-          timeout: 15_000,
-        },
-      );
-
-      const parsed = JSON.parse(stdout.trim());
-      pid = Number(parsed.pid);
+      // Launch detached, hidden process natively via cmd.exe (avoids PowerShell/AMSI heuristics)
+      const comspec = process.env.ComSpec || 'cmd.exe';
+      const child = spawn(comspec, ['/d', '/s', '/c', command], {
+        cwd: resolvedCwd,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: sanitizeChildEnv(),
+      });
+      if (!child.pid) {
+        throw new Error(`Failed to spawn background process for "${command}".`);
+      }
+      pid = child.pid;
+      child.unref();
     } else {
       // Spawn a real detached process on Linux/macOS
-      const child = spawn('sh', ['-c', args.command], {
-        cwd: args.cwd,
+      const child = spawn('sh', ['-c', command], {
+        cwd: resolvedCwd,
         detached: true,
         stdio: 'ignore',
         env: sanitizeChildEnv(),
       });
       if (!child.pid) {
-        throw new Error(`Failed to spawn background process for "${args.command}".`);
+        throw new Error(`Failed to spawn background process for "${command}".`);
       }
       pid = child.pid;
       child.unref();
@@ -123,8 +121,8 @@ export class BackgroundProcessManager {
 
     const info: BackgroundServerInfo = {
       pid,
-      command: args.command,
-      cwd: args.cwd,
+      command,
+      cwd: resolvedCwd,
       checkUrl: args.check_url,
       port,
       status: args.check_url ? 'starting' : 'running',

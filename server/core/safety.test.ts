@@ -4,7 +4,9 @@ import {
   REDACTED_PASSWORD_TOKEN,
   checkAiAssistantWindowGuard,
   checkSelfPauseInteractionGuard,
+  isAllowedExternalNavigationUrl,
   isBlockedSystemHotkey,
+  isSameOriginRequest,
   isVisionDisabled,
   redactPasswordValue,
   sanitizeUiNodesForPasswords,
@@ -132,3 +134,43 @@ test('isVisionDisabled respects settings flag and OMNIDESK_DISABLE_VISION=1 env 
     else process.env.OMNIDESK_DISABLE_VISION = prev;
   }
 });
+
+test('isSameOriginRequest allows same-origin and loopback equivalents while blocking cross-origin and Origin: null', () => {
+  assert.equal(
+    isSameOriginRequest({ origin: 'http://127.0.0.1:3840', host: '127.0.0.1:3840' }).allowed,
+    true,
+  );
+  assert.equal(
+    isSameOriginRequest({ origin: 'http://localhost:3840', host: '127.0.0.1:3840' }).allowed,
+    true,
+  );
+  assert.equal(
+    isSameOriginRequest({
+      origin: 'https://preview.example.run.app',
+      host: 'localhost:3000',
+      'x-forwarded-host': 'preview.example.run.app',
+    }).allowed,
+    true,
+  );
+  assert.equal(
+    isSameOriginRequest({ host: '127.0.0.1:3840' }).allowed,
+    true,
+  );
+  assert.equal(
+    isSameOriginRequest({ origin: 'null', host: '127.0.0.1:3840' }).allowed,
+    false,
+  );
+  assert.equal(
+    isSameOriginRequest({ origin: 'https://evil.example', host: '127.0.0.1:3840' }).allowed,
+    false,
+  );
+});
+
+test('isAllowedExternalNavigationUrl strictly permits http(s) URLs only', () => {
+  assert.equal(isAllowedExternalNavigationUrl('https://github.com/Salamony4all/omnidesk'), true);
+  assert.equal(isAllowedExternalNavigationUrl('http://127.0.0.1:3840'), true);
+  assert.equal(isAllowedExternalNavigationUrl('file:///C:/Windows/System32/cmd.exe'), false);
+  assert.equal(isAllowedExternalNavigationUrl('javascript:alert(1)'), false);
+  assert.equal(isAllowedExternalNavigationUrl('ms-msdt:/id PCWDiagnostic'), false);
+});
+

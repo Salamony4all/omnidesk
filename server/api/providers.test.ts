@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { maskApiKey, ProviderStore } from '../core/provider-store.ts';
 import {
+  isPrivateOrReservedIp,
   parseAnthropicModels,
   parseGoogleModels,
   parseNvidiaModels,
@@ -89,6 +90,48 @@ describe('ProviderStore & API Key Security', () => {
         keys.map((k) => k.slot),
         ['billed'],
       );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('purges stale cached antigravity-* models on load, re-selects a valid model, and clamps slot modelCount', () => {
+    const dir = makeTempDir();
+    try {
+      const legacyFile = {
+        version: 1,
+        activeProvider: 'google',
+        providers: {
+          google: {
+            baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+            selectedModel: 'antigravity-preview-05-2026',
+            googleTierPreference: 'free',
+            slots: {
+              free: {
+                verification: {
+                  status: 'verified',
+                  checkedAt: new Date().toISOString(),
+                  message: 'Connected — 3 models available',
+                  modelCount: 3,
+                },
+              },
+            },
+            models: [
+              { id: 'antigravity-preview-05-2026', label: 'Antigravity', provider: 'google', tags: [] },
+              { id: 'deep-research-pro-preview', label: 'Deep Research', provider: 'google', tags: [] },
+              { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', provider: 'google', tags: ['Vision'] },
+            ],
+          },
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(path.join(dir, 'providers.json'), JSON.stringify(legacyFile), 'utf8');
+
+      const loaded = new ProviderStore(dir).getPublicState();
+      const ids = loaded.providers.google.models.map((m) => m.id);
+      assert.deepEqual(ids, ['gemini-3.5-flash-lite']);
+      assert.equal(loaded.providers.google.selectedModel, 'gemini-3.5-flash-lite');
+      assert.equal(loaded.providers.google.slots.free?.verification.modelCount, 1);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -183,6 +226,23 @@ describe('SSRF & Endpoint URL Validation', () => {
     assert.throws(() => validateExternalOpenAiUrl('https://169.254.169.254/latest/meta-data'));
     assert.throws(() => validateExternalOpenAiUrl('https://10.0.0.5/v1'));
     assert.throws(() => validateExternalOpenAiUrl('https://192.168.1.20/v1'));
+    assert.throws(() => validateExternalOpenAiUrl('https://sub.localhost/v1'));
+    assert.throws(() => validateExternalOpenAiUrl('https://[::ffff:127.0.0.1]/v1'));
+    assert.throws(() => validateExternalOpenAiUrl('https://2130706433/v1'));
+    assert.throws(() => validateExternalOpenAiUrl('https://0x7f000001/v1'));
+    assert.throws(() => validateExternalOpenAiUrl('https://100.64.0.1/v1'));
+  });
+
+  it('detects private/reserved IPv4, IPv6, IPv4-mapped IPv6, and integer IPs', () => {
+    assert.equal(isPrivateOrReservedIp('127.0.0.1'), true);
+    assert.equal(isPrivateOrReservedIp('::ffff:127.0.0.1'), true);
+    assert.equal(isPrivateOrReservedIp('::ffff:7f00:1'), true);
+    assert.equal(isPrivateOrReservedIp('::ffff:a9fe:a9fe'), true);
+    assert.equal(isPrivateOrReservedIp('100.64.10.2'), true);
+    assert.equal(isPrivateOrReservedIp('2130706433'), true);
+    assert.equal(isPrivateOrReservedIp('0x7f000001'), true);
+    assert.equal(isPrivateOrReservedIp('8.8.8.8'), false);
+    assert.equal(isPrivateOrReservedIp('2606:4700:4700::1111'), false);
   });
 
   it('restricts Ollama URLs strictly to loopback hosts', () => {

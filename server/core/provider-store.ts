@@ -514,27 +514,64 @@ export class ProviderStore {
               cleanedSlots[slotKey as KeySlotId] = slotVal;
             }
           }
+          const rawModels: DiscoveredModel[] = hadSimulatedSlot
+            ? []
+            : Array.isArray(incoming.models)
+              ? incoming.models
+              : [];
+          const sanitizedModels =
+            id === 'google'
+              ? rawModels.filter((m) => !/^(antigravity|deep-research)-/i.test(String(m?.id ?? '')))
+              : rawModels;
+          if (id === 'google' && sanitizedModels.length < rawModels.length) {
+            for (const slotVal of Object.values(cleanedSlots)) {
+              if (
+                slotVal?.verification &&
+                slotVal.verification.modelCount > sanitizedModels.length
+              ) {
+                slotVal.verification = {
+                  ...slotVal.verification,
+                  modelCount: sanitizedModels.length,
+                };
+              }
+            }
+          }
+          const googleTierPref: GoogleTierPreference | undefined =
+            id === 'google' && ['free', 'billed', 'auto'].includes(incoming.googleTierPreference)
+              ? incoming.googleTierPreference
+              : id === 'google'
+                ? 'auto'
+                : undefined;
+
+          let selectedModel = hadSimulatedSlot
+            ? ''
+            : typeof incoming.selectedModel === 'string'
+              ? incoming.selectedModel
+              : '';
+          if (
+            id === 'google' &&
+            sanitizedModels.length > 0 &&
+            (/^(antigravity|deep-research)-/i.test(selectedModel) ||
+              (selectedModel && !sanitizedModels.some((m) => m.id === selectedModel)))
+          ) {
+            const hasBilledKey = Boolean(cleanedSlots.billed?.secret);
+            const effectiveTier =
+              googleTierPref === 'free' || (!hasBilledKey && googleTierPref !== 'billed')
+                ? 'free'
+                : googleTierPref;
+            selectedModel = pickPreferredGoogleModel(sanitizedModels, effectiveTier);
+          }
+
           merged.providers[id] = {
             ...merged.providers[id],
             baseUrl:
               typeof incoming.baseUrl === 'string' && incoming.baseUrl.trim()
                 ? incoming.baseUrl.trim()
                 : merged.providers[id].baseUrl,
-            selectedModel: hadSimulatedSlot
-              ? ''
-              : typeof incoming.selectedModel === 'string'
-                ? incoming.selectedModel
-                : '',
-            ...(id === 'google' &&
-            ['free', 'billed', 'auto'].includes(incoming.googleTierPreference)
-              ? { googleTierPreference: incoming.googleTierPreference }
-              : {}),
+            selectedModel,
+            ...(googleTierPref ? { googleTierPreference: googleTierPref } : {}),
             slots: cleanedSlots,
-            models: hadSimulatedSlot
-              ? []
-              : Array.isArray(incoming.models)
-                ? incoming.models
-                : [],
+            models: sanitizedModels,
           };
         }
       }

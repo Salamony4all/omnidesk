@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Download, ExternalLink, RefreshCw, RotateCcw } from 'lucide-react';
 import type { UpdateState, WorkerSettings } from '../../shared/types.ts';
 import { ProviderSettings } from './ProviderSettings.tsx';
@@ -44,6 +44,20 @@ export function SettingsView({
   const [autoObserveScreen, setAutoObserveScreen] = useState(settings.autoObserveScreen !== false);
   const [noVision, setNoVision] = useState(settings.noVision);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setHostMode(settings.hostMode);
+    setMaxSteps(String(settings.maxSteps));
+    setPortsText(settings.allowedLocalhostPorts.join(', '));
+    setVoiceDefaultMode(settings.voice.defaultMode);
+    setLiveModel(settings.voice.liveModel);
+    setIdleTimeoutSec(String(settings.voice.idleTimeoutSec));
+    setVoiceName(settings.voice.voiceName);
+    setChannel(settings.updates.channel);
+    setLaunchAtStartup(settings.updates.launchAtStartup);
+    setAutoObserveScreen(settings.autoObserveScreen !== false);
+    setNoVision(settings.noVision);
+  }, [settings]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();

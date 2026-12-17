@@ -83,3 +83,42 @@ test('formatPowershellError translates Defender AMSI ScriptContainedMaliciousCon
   assert.match(formatted.message, /Windows Security/i);
   assert.match(formatted.message, /Exclusions/i);
 });
+
+test('WindowsDesktopDriver handles wait action natively without spawning PowerShell', async () => {
+  const driver = new WindowsDesktopDriver();
+  const res = await driver.performAction({ action: 'wait', wait_ms: 15 });
+  assert.equal(res.ok, true);
+  assert.equal(res.action, 'wait');
+  assert.match(res.summary, /Waited 15ms/);
+});
+
+test('WindowsDesktopDriver uses native clipboard provider without PowerShell', async () => {
+  const driver = new WindowsDesktopDriver();
+  let stored = 'initial clipboard';
+  driver.setNativeClipboardProvider({
+    readText: () => stored,
+    writeText: (text: string) => {
+      stored = text;
+    },
+  });
+
+  assert.equal(await driver.getClipboardText(), 'initial clipboard');
+  await driver.setClipboardText('updated via electron');
+  assert.equal(stored, 'updated via electron');
+  assert.equal(await driver.getClipboardText(), 'updated via electron');
+});
+
+test('WindowsDesktopDriver uses native app launch provider without PowerShell', async () => {
+  const driver = new WindowsDesktopDriver();
+  const launched: string[] = [];
+  driver.setNativeAppLaunchProvider(async (target: string) => {
+    launched.push(target);
+    return { ok: true, summary: `Launched ${target} natively` };
+  });
+
+  const res = await driver.performAction({ action: 'launch_app', text: 'notepad' });
+  assert.equal(res.ok, true);
+  assert.equal(res.action, 'launch_app');
+  assert.deepEqual(launched, ['notepad']);
+  assert.match(res.summary, /Launched notepad natively/);
+});

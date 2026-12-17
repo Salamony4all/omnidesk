@@ -10,10 +10,12 @@ import {
   isDedicatedComputerUseModel,
   mapComputerUseCallToOmniDeskAction,
   normalizeComputerUseKeys,
+  OMNIDESK_AGENT_TOOL_SPECS,
   pickPreferredGoogleModel,
   rankGoogleModels,
   supportsGoogleLowThinking,
 } from './computer-use.ts';
+import { normalizeCdpAction } from '../drivers/cdp-driver.ts';
 import { runWithAbortAndTimeout } from './worker-brain.ts';
 import { PriorityArbiter } from '../core/arbiter.ts';
 import type { DiscoveredModel } from '../../shared/types.ts';
@@ -43,12 +45,27 @@ test('denormalizeComputerUseCoords converts 0-999 grid to clamped display pixels
     denormalizeComputerUseCoords(-50, 1500, { width: 1280, height: 800 }),
     { x: 0, y: 799 },
   );
+  // Multi-monitor virtual desktop with negative left monitor origin
+  assert.deepEqual(
+    denormalizeComputerUseCoords(
+      500,
+      500,
+      { width: 3840, height: 1080 },
+      { x: -1920, y: 0, width: 3840, height: 1080 },
+    ),
+    { x: 0, y: 540 },
+  );
 });
 
 test('normalizeComputerUseKeys converts Gemini key names to Windows hotkey syntax', () => {
   assert.equal(normalizeComputerUseKeys('Control+Shift+T'), 'Ctrl+Shift+T');
   assert.equal(normalizeComputerUseKeys('Meta+L'), 'Win+L');
   assert.equal(normalizeComputerUseKeys('Return'), 'Enter');
+  assert.equal(normalizeComputerUseKeys('Control++'), 'Ctrl+Plus');
+  assert.equal(normalizeComputerUseKeys('Control+Shift++'), 'Ctrl+Shift+Plus');
+  assert.equal(normalizeComputerUseKeys('Control+-'), 'Ctrl+Minus');
+  assert.equal(normalizeComputerUseKeys('Control+='), 'Ctrl+Equal');
+  assert.equal(normalizeComputerUseKeys('+'), 'Plus');
 });
 
 test('mapComputerUseCallToOmniDeskAction translates predefined GUI actions', () => {
@@ -78,8 +95,22 @@ test('mapComputerUseCallToOmniDeskAction translates predefined GUI actions', () 
   );
   assert.deepEqual(scrollUp, {
     toolName: 'desktop_action',
-    args: { action: 'scroll', delta_y: 300 },
+    args: { action: 'scroll', delta: 300 },
   });
+
+  const scrollRight = mapComputerUseCallToOmniDeskAction(
+    'scroll_at',
+    { direction: 'right', magnitude: 240, x: 500, y: 500 },
+    res,
+  );
+  assert.deepEqual(scrollRight, {
+    toolName: 'desktop_action',
+    args: { action: 'scroll', delta_x: 240, x: 960, y: 540 },
+  });
+
+  const hover = mapComputerUseCallToOmniDeskAction('hover_at', { x: 500, y: 500 }, res);
+  assert.equal(hover?.toolName, 'desktop_action');
+  assert.deepEqual(hover?.args, { action: 'move', x: 960, y: 540 });
 
   const nav = mapComputerUseCallToOmniDeskAction(
     'navigate',
@@ -90,7 +121,7 @@ test('mapComputerUseCallToOmniDeskAction translates predefined GUI actions', () 
   assert.equal(nav?.args.url, 'https://example.com');
 });
 
-test('tool builders emit valid schemas for Google, Computer Use, Anthropic, and OpenAI', () => {
+test('tool builders emit valid schemas matching WindowsDesktopDriver and BrowserCdpDriver', () => {
   const gTools = buildGoogleInteractionTools();
   assert.ok(gTools.some((t) => t.name === 'observe_screen' && t.type === 'function'));
 
@@ -103,6 +134,29 @@ test('tool builders emit valid schemas for Google, Computer Use, Anthropic, and 
 
   const oTools = buildOpenAiTools();
   assert.ok(oTools.some((t) => (t as any).function?.name === 'browser_cdp_control'));
+
+  const cdpSpec = OMNIDESK_AGENT_TOOL_SPECS.find((t) => t.name === 'browser_cdp_control');
+  const cdpActions = (cdpSpec?.parameters.properties.action as { enum?: string[] })?.enum ?? [];
+  assert.ok(cdpActions.includes('fill') && cdpActions.includes('evaluate') && cdpActions.includes('read_dom'));
+  assert.equal(normalizeCdpAction('type'), 'fill');
+  assert.equal(normalizeCdpAction('eval'), 'evaluate');
+  assert.equal(normalizeCdpAction('eval_js'), 'evaluate');
+  assert.equal(normalizeCdpAction('attach'), 'read_dom');
+
+  const deskSpec = OMNIDESK_AGENT_TOOL_SPECS.find((t) => t.name === 'desktop_action');
+  const deskActions = (deskSpec?.parameters.properties.action as { enum?: string[] })?.enum ?? [];
+  assert.ok(
+    deskActions.includes('launch_app') &&
+      deskActions.includes('wait') &&
+      deskActions.includes('move') &&
+      deskActions.includes('hover') &&
+      deskActions.includes('middle_click'),
+  );
+  assert.ok('delta' in (deskSpec?.parameters.properties ?? {}));
+  assert.ok('delta_x' in (deskSpec?.parameters.properties ?? {}));
+  assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'run_command'));
+  assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'clipboard_control'));
+  assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'file_system'));
 });
 
 test('buildBackendSystemInstruction forbids self-introductions and slash commands while explaining live vision', () => {

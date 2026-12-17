@@ -26,6 +26,12 @@ using System.Text;
 
 public static class OmniDeskWin32Inspect {
     [DllImport("user32.dll")]
+    public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+
+    [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -33,8 +39,20 @@ public static class OmniDeskWin32Inspect {
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    public static void EnablePerMonitorDpi() {
+        try {
+            if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) {
+                SetProcessDPIAware();
+            }
+        } catch {
+            try { SetProcessDPIAware(); } catch { }
+        }
+    }
 }
 "@
+
+[OmniDeskWin32Inspect]::EnablePerMonitorDpi()
 
 $fgHandle = [OmniDeskWin32Inspect]::GetForegroundWindow()
 $fgTitleBuf = New-Object System.Text.StringBuilder 512
@@ -59,8 +77,9 @@ $uiTree = @()
 if ($payload.include_ui_tree -ne $false) {
     $targetHandle = $fgHandle
     if ($payload.window_title) {
+        $escapedTitle = [System.Management.Automation.WildcardPattern]::Escape([string]$payload.window_title)
         $matched = Get-Process | Where-Object {
-            $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*$($payload.window_title)*"
+            $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like "*$escapedTitle*"
         } | Select-Object -First 1
         if ($matched) {
             $targetHandle = $matched.MainWindowHandle
@@ -129,16 +148,21 @@ if ($payload.include_ui_tree -ne $false) {
     }
 }
 
-$screenBounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$virtualBounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+$captureBounds = if ($virtualBounds.Width -gt 0 -and $virtualBounds.Height -gt 0) {
+    $virtualBounds
+} else {
+    [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+}
 $screenshotDataUrl = $null
 
 if ($payload.include_screenshot -eq $true) {
-    $bmp = New-Object System.Drawing.Bitmap $screenBounds.Width, $screenBounds.Height
+    $bmp = New-Object System.Drawing.Bitmap $captureBounds.Width, $captureBounds.Height
     $gfx = [System.Drawing.Graphics]::FromImage($bmp)
-    $gfx.CopyFromScreen($screenBounds.Location, [System.Drawing.Point]::Empty, $screenBounds.Size)
+    $gfx.CopyFromScreen($captureBounds.Location, [System.Drawing.Point]::Empty, $captureBounds.Size)
 
-    $targetW = [Math]::Min(1024, $screenBounds.Width)
-    $targetH = [int]($screenBounds.Height * ($targetW / $screenBounds.Width))
+    $targetW = [Math]::Min(1280, $captureBounds.Width)
+    $targetH = [Math]::Max(1, [int]($captureBounds.Height * ($targetW / [Math]::Max(1, $captureBounds.Width))))
     $scaled = New-Object System.Drawing.Bitmap $targetW, $targetH
     $sg = [System.Drawing.Graphics]::FromImage($scaled)
     $sg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
@@ -147,7 +171,7 @@ if ($payload.include_screenshot -eq $true) {
     $ms = New-Object System.IO.MemoryStream
     $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
     $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
-    $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, 60L)
+    $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, 62L)
     $scaled.Save($ms, $jpegCodec, $encParams)
 
     $b64 = [System.Convert]::ToBase64String($ms.ToArray())
@@ -167,8 +191,14 @@ $result = [ordered]@{
     uiTree            = $uiTree
     screenshotDataUrl = $screenshotDataUrl
     resolution        = [ordered]@{
-        width  = $screenBounds.Width
-        height = $screenBounds.Height
+        width  = $captureBounds.Width
+        height = $captureBounds.Height
+    }
+    virtualBounds     = [ordered]@{
+        x      = $captureBounds.X
+        y      = $captureBounds.Y
+        width  = $captureBounds.Width
+        height = $captureBounds.Height
     }
 }
 

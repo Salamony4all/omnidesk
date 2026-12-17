@@ -5,6 +5,13 @@ export interface ScreenResolution {
   height: number;
 }
 
+export interface VirtualScreenBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface AgentToolParameterSchema {
   type: 'object';
   properties: Record<string, Record<string, unknown>>;
@@ -36,20 +43,23 @@ export function isDedicatedComputerUseModel(modelId: string | undefined | null):
 
 /**
  * Converts Gemini Computer Use normalized coordinates (0..999 grid) into
- * clamped physical screen pixel coordinates.
+ * clamped physical screen pixel coordinates (supporting multi-monitor virtual origin offsets).
  */
 export function denormalizeComputerUseCoords(
   normX: number,
   normY: number,
   resolution: ScreenResolution,
+  virtualBounds?: VirtualScreenBounds,
 ): { x: number; y: number } {
-  const safeW = Math.max(1, Math.round(resolution.width || 1920));
-  const safeH = Math.max(1, Math.round(resolution.height || 1080));
+  const originX = virtualBounds && Number.isFinite(virtualBounds.x) ? Math.round(virtualBounds.x) : 0;
+  const originY = virtualBounds && Number.isFinite(virtualBounds.y) ? Math.round(virtualBounds.y) : 0;
+  const safeW = Math.max(1, Math.round(virtualBounds?.width || resolution.width || 1920));
+  const safeH = Math.max(1, Math.round(virtualBounds?.height || resolution.height || 1080));
   const clampedX = Math.min(1000, Math.max(0, Number.isFinite(normX) ? normX : 0));
   const clampedY = Math.min(1000, Math.max(0, Number.isFinite(normY) ? normY : 0));
   return {
-    x: Math.min(safeW - 1, Math.max(0, Math.round((clampedX / 1000) * safeW))),
-    y: Math.min(safeH - 1, Math.max(0, Math.round((clampedY / 1000) * safeH))),
+    x: originX + Math.min(safeW - 1, Math.max(0, Math.round((clampedX / 1000) * safeW))),
+    y: originY + Math.min(safeH - 1, Math.max(0, Math.round((clampedY / 1000) * safeH))),
   };
 }
 
@@ -58,10 +68,32 @@ export function denormalizeComputerUseCoords(
  * to OmniDesk Windows driver hotkey syntax ("Ctrl+Shift+T", "Win+L").
  */
 export function normalizeComputerUseKeys(rawKeys: string): string {
-  return rawKeys
-    .split('+')
-    .map((part) => {
-      const k = part.trim();
+  const trimmed = rawKeys.trim();
+  if (!trimmed) return '';
+  if (trimmed === '+') return 'Plus';
+
+  const parts: string[] = [];
+  let current = '';
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '+') {
+      if (current.trim()) {
+        parts.push(current.trim());
+        current = '';
+      } else {
+        // Trailing '+' or '++' e.g. "Control++" or "Ctrl+Shift++"
+        parts.push('Plus');
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) {
+    parts.push(current.trim());
+  }
+
+  return parts
+    .map((k) => {
       const lower = k.toLowerCase();
       if (lower === 'control' || lower === 'ctrl') return 'Ctrl';
       if (lower === 'meta' || lower === 'super' || lower === 'command' || lower === 'win') return 'Win';
@@ -72,6 +104,9 @@ export function normalizeComputerUseKeys(rawKeys: string): string {
       if (lower === 'backspace') return 'Backspace';
       if (lower === 'tab') return 'Tab';
       if (lower === 'space' || lower === ' ') return 'Space';
+      if (lower === 'plus' || lower === 'add' || k === '+') return 'Plus';
+      if (lower === 'minus' || lower === 'subtract' || k === '-') return 'Minus';
+      if (lower === 'equal' || lower === 'equals' || k === '=') return 'Equal';
       return k;
     })
     .filter(Boolean)
@@ -123,21 +158,27 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
   {
     name: 'desktop_action',
     description:
-      'Executes a low-level Windows mouse, keyboard, or window action: click, double_click, right_click, drag, scroll, type, hotkey, focus_window, or wait.',
+      'Executes a low-level Windows mouse, keyboard, wait, or window action: move, hover, click, double_click, right_click, middle_click, drag, scroll (vertical delta & horizontal delta_x), type (full Unicode/Arabic supported), hotkey (Ctrl/Alt/Shift/Win/Enter/Tab/Plus/Minus/Arrows/F1-F24), focus_window, minimize_window, maximize_window, launch_app, or wait.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
           enum: [
+            'move',
+            'hover',
             'click',
             'double_click',
             'right_click',
+            'middle_click',
             'drag',
             'scroll',
             'type',
             'hotkey',
             'focus_window',
+            'minimize_window',
+            'maximize_window',
+            'launch_app',
             'wait',
           ],
           description: 'The desktop action to perform.',
@@ -150,18 +191,25 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
           type: 'string',
           description: 'Optional compiled element_id (e.g. el_01) instead of x/y.',
         },
-        text: { type: 'string', description: 'Text to type when action is "type".' },
+        text: {
+          type: 'string',
+          description: 'Text to type when action is "type", or app name/executable path/URI (with optional CLI args) when action is "launch_app".',
+        },
         keys: {
           type: 'string',
-          description: 'Hotkey chord when action is "hotkey", e.g. "Ctrl+S", "Alt+Tab", "Enter".',
+          description: 'Hotkey chord when action is "hotkey", e.g. "Ctrl+S", "Ctrl+Plus", "Alt+Tab", "Enter".',
         },
         window_title: {
           type: 'string',
-          description: 'Target window title when action is "focus_window".',
+          description: 'Target window title when action is "focus_window", "minimize_window", or "maximize_window".',
         },
-        delta_y: {
+        delta: {
           type: 'number',
           description: 'Vertical scroll delta when action is "scroll" (positive up, negative down).',
+        },
+        delta_x: {
+          type: 'number',
+          description: 'Horizontal scroll delta when action is "scroll" (positive right, negative left).',
         },
         wait_ms: {
           type: 'number',
@@ -174,19 +222,29 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
   {
     name: 'browser_cdp_control',
     description:
-      'Controls Chrome or Edge via Chrome DevTools Protocol (CDP): attach to tabs, navigate to a URL, click/type via CSS selector, evaluate JavaScript, read DOM text, or capture browser console/network logs.',
+      'Controls Chrome or Edge via Chrome DevTools Protocol (CDP): navigate to a URL, click or fill inputs via CSS selector, read page DOM text, evaluate JavaScript, capture console/network logs, take a screenshot, or list open tabs.',
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['attach', 'navigate', 'click', 'type', 'eval', 'screenshot', 'list_tabs'],
+          enum: [
+            'navigate',
+            'click',
+            'fill',
+            'read_dom',
+            'evaluate',
+            'get_console',
+            'get_network',
+            'screenshot',
+            'list_tabs',
+          ],
           description: 'CDP browser action to run.',
         },
         url: { type: 'string', description: 'Target URL for navigate.' },
-        selector: { type: 'string', description: 'CSS selector for click or type.' },
-        text: { type: 'string', description: 'Text to type into selector.' },
-        script: { type: 'string', description: 'JavaScript expression for eval.' },
+        selector: { type: 'string', description: 'CSS selector for click or fill.' },
+        text: { type: 'string', description: 'Text to type into selector when action is "fill".' },
+        script: { type: 'string', description: 'JavaScript expression for evaluate.' },
         capture_console: { type: 'boolean', description: 'Capture browser console entries.' },
         capture_network: { type: 'boolean', description: 'Capture recent network requests.' },
       },
@@ -217,6 +275,62 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
         pid: { type: 'number', description: 'Process ID of the background server to stop.' },
       },
       required: ['pid'],
+    },
+  },
+  {
+    name: 'run_command',
+    description:
+      'Runs a shell command (PowerShell/CMD on Windows or sh on Unix) and returns exitCode, stdout, and stderr. Prefer this for system diagnostics, git/npm/python commands, file processing, and automation tasks that do not need GUI clicking.',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', description: 'Shell command to run.' },
+        cwd: { type: 'string', description: 'Optional working directory path.' },
+        shell: {
+          type: 'string',
+          enum: ['powershell', 'cmd', 'sh'],
+          description: 'Optional shell override (defaults to powershell on Windows, sh on Unix).',
+        },
+        timeout_sec: { type: 'number', description: 'Timeout in seconds (1-120, default 30).' },
+      },
+      required: ['command'],
+    },
+  },
+  {
+    name: 'clipboard_control',
+    description:
+      'Reads or writes plain text on the system clipboard. Useful for pasting long text, Arabic/Unicode blocks, or extracting copied values.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['read', 'write'],
+          description: 'Whether to read or write the clipboard.',
+        },
+        text: { type: 'string', description: 'Text to write when action is "write".' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'file_system',
+    description:
+      'Reads, writes, lists, creates directories, checks existence, or deletes local files directly without needing GUI File Explorer.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['read', 'write', 'list', 'mkdir', 'exists', 'delete'],
+          description: 'Filesystem operation to perform.',
+        },
+        path: { type: 'string', description: 'Target local file or directory path.' },
+        content: { type: 'string', description: 'UTF-8 content when action is "write".' },
+        append: { type: 'boolean', description: 'Append to file instead of overwriting when action is "write".' },
+        max_entries: { type: 'number', description: 'Maximum directory entries to list (default 100).' },
+      },
+      required: ['action', 'path'],
     },
   },
   {
@@ -292,25 +406,26 @@ export function mapComputerUseCallToOmniDeskAction(
   name: string,
   args: Record<string, unknown>,
   resolution: ScreenResolution,
+  virtualBounds?: VirtualScreenBounds,
 ): MappedOmniDeskAction | null {
   switch (name) {
     case 'click_at': {
-      const pt = denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution);
+      const pt = denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution, virtualBounds);
       return {
         toolName: 'desktop_action',
         args: { action: 'click', x: pt.x, y: pt.y },
       };
     }
     case 'hover_at': {
-      const pt = denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution);
+      const pt = denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution, virtualBounds);
       return {
         toolName: 'desktop_action',
-        args: { action: 'click', x: pt.x, y: pt.y },
-        note: 'Focused target coordinates',
+        args: { action: 'move', x: pt.x, y: pt.y },
+        note: 'Moved cursor to hover coordinates without clicking',
       };
     }
     case 'type_text_at': {
-      const pt = denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution);
+      const pt = denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution, virtualBounds);
       const text = typeof args.text === 'string' ? args.text : '';
       const clearBefore = args.clear_before_typing !== false;
       const pressEnter = Boolean(args.press_enter);
@@ -354,26 +469,29 @@ export function mapComputerUseCallToOmniDeskAction(
     case 'scroll_at': {
       const direction = String(args.direction || 'down').toLowerCase();
       const magnitude = Number(args.magnitude) || 400;
-      const deltaY = direction === 'up' ? Math.abs(magnitude) : -Math.abs(magnitude);
+      const isHorizontal = direction === 'left' || direction === 'right';
       const hasCoords = args.x !== undefined && args.y !== undefined;
       const pt = hasCoords
-        ? denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution)
+        ? denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution, virtualBounds)
         : undefined;
       return {
         toolName: 'desktop_action',
         args: {
           action: 'scroll',
-          delta_y: deltaY,
+          ...(isHorizontal
+            ? { delta_x: direction === 'right' ? Math.abs(magnitude) : -Math.abs(magnitude) }
+            : { delta: direction === 'up' ? Math.abs(magnitude) : -Math.abs(magnitude) }),
           ...(pt ? { x: pt.x, y: pt.y } : {}),
         },
       };
     }
     case 'drag_and_drop': {
-      const from = denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution);
+      const from = denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution, virtualBounds);
       const to = denormalizeComputerUseCoords(
         Number(args.destination_x ?? args.to_x),
         Number(args.destination_y ?? args.to_y),
         resolution,
+        virtualBounds,
       );
       return {
         toolName: 'desktop_action',
@@ -402,7 +520,7 @@ export function mapComputerUseCallToOmniDeskAction(
     case 'open_web_browser': {
       return {
         toolName: 'browser_cdp_control',
-        args: { action: 'attach' },
+        args: { action: 'read_dom' },
       };
     }
     case 'search': {
@@ -464,8 +582,8 @@ export function buildBackendSystemInstruction(options: {
         : 'Call observe_screen whenever the user asks you to look at or interact with their screen.';
 
   const cuNote = options.isComputerUseModel
-    ? 'Gemini Computer Use is active: you may use GUI actions (click_at, type_text_at, scroll_document, key_combination, navigate) on the 0-999 grid or custom desktop tools.'
-    : 'You have direct desktop & browser tools (observe_screen, smart_click, desktop_action, browser_cdp_control, start_background_server, stop_background_server, pause_for_user) available whenever the user asks you to inspect, open, click, type, or automate anything.';
+    ? 'Gemini Computer Use is active: you may use GUI actions (click_at, hover_at, type_text_at, scroll_document, key_combination, navigate) on the 0-999 grid or custom desktop/shell/file/clipboard tools.'
+    : 'You have full desktop, browser, shell, clipboard, and filesystem tools (observe_screen, smart_click, desktop_action, browser_cdp_control, run_command, clipboard_control, file_system, start_background_server, stop_background_server, pause_for_user) available whenever the user asks you to inspect, open, click, type, run commands, edit files, or automate anything.';
 
   return [
     'Respond directly, naturally, and freely to whatever the user says.',

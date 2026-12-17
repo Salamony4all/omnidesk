@@ -157,3 +157,85 @@ export function checkSelfPauseInteractionGuard(params: {
 export function isVisionDisabled(settingsNoVision: boolean): boolean {
   return process.env.OMNIDESK_DISABLE_VISION === '1' || Boolean(settingsNoVision);
 }
+
+/**
+ * Validates that browser-originated mutations or WebSocket upgrades match the
+ * server's Host / X-Forwarded-Host header (blocks CSRF, cross-site localhost
+ * calls, and opaque `Origin: null` callers). Non-browser CLI/curl callers with
+ * no Origin header remain allowed on loopback/authorized requests.
+ */
+export function isSameOriginRequest(headers: {
+  origin?: string | string[];
+  host?: string | string[];
+  'x-forwarded-host'?: string | string[];
+}): { allowed: boolean; reason?: string } {
+  const rawOrigin = Array.isArray(headers.origin) ? headers.origin[0] : headers.origin;
+  if (!rawOrigin) {
+    return { allowed: true };
+  }
+  const origin = rawOrigin.trim();
+  if (!origin || origin.toLowerCase() === 'null') {
+    return {
+      allowed: false,
+      reason: 'Blocked request from opaque/null Origin.',
+    };
+  }
+
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(origin);
+  } catch {
+    return {
+      allowed: false,
+      reason: 'Blocked request with malformed Origin header.',
+    };
+  }
+
+  const forwardedHost = Array.isArray(headers['x-forwarded-host'])
+    ? headers['x-forwarded-host'][0]
+    : headers['x-forwarded-host'];
+  const hostHeader = Array.isArray(headers.host) ? headers.host[0] : headers.host;
+  const expectedHosts = new Set<string>();
+  for (const h of [forwardedHost, hostHeader]) {
+    if (typeof h === 'string' && h.trim()) {
+      const first = h.split(',')[0].trim().toLowerCase();
+      expectedHosts.add(first);
+      // Treat 127.0.0.1:<port> and localhost:<port> as equivalent loopback hosts
+      if (first.startsWith('127.0.0.1:')) {
+        expectedHosts.add(`localhost:${first.slice('127.0.0.1:'.length)}`);
+      } else if (first.startsWith('localhost:')) {
+        expectedHosts.add(`127.0.0.1:${first.slice('localhost:'.length)}`);
+      } else if (first === '127.0.0.1') {
+        expectedHosts.add('localhost');
+      } else if (first === 'localhost') {
+        expectedHosts.add('127.0.0.1');
+      }
+    }
+  }
+
+  if (expectedHosts.size === 0) {
+    return { allowed: false, reason: 'Missing Host header for origin verification.' };
+  }
+
+  const originHost = parsedOrigin.host.toLowerCase();
+  if (!expectedHosts.has(originHost)) {
+    return {
+      allowed: false,
+      reason: `Cross-origin request blocked (origin "${originHost}" does not match host).`,
+    };
+  }
+
+  return { allowed: true };
+}
+
+/**
+ * Restricts Electron shell.openExternal() links strictly to http(s) URLs.
+ */
+export function isAllowedExternalNavigationUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}

@@ -196,3 +196,43 @@ test('Persisted Hard Stop blocks all automation until explicitly resumed', () =>
   lock.release();
 });
 
+test('Safety evaluation gates run_command, clipboard_control, file_system, and honors policyOverride', () => {
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+
+  // Read-only policy override blocks writes/commands while permitting reads
+  assert.equal(
+    arbiter.evaluateSafety('file_system', { action: 'read', path: 'README.md' }, 'read_only').allowed,
+    true,
+  );
+  assert.equal(
+    arbiter.evaluateSafety('file_system', { action: 'write', path: 'a.txt', content: 'x' }, 'read_only').allowed,
+    false,
+  );
+  assert.equal(
+    arbiter.evaluateSafety('clipboard_control', { action: 'read' }, 'read_only').allowed,
+    true,
+  );
+  assert.equal(
+    arbiter.evaluateSafety('clipboard_control', { action: 'write', text: 'hi' }, 'read_only').allowed,
+    false,
+  );
+  assert.equal(
+    arbiter.evaluateSafety('run_command', { command: 'dir' }, 'read_only').allowed,
+    false,
+  );
+
+  // Under confirm_risky, safe commands run without confirmation; destructive ones require confirmation
+  const safeCmd = arbiter.evaluateSafety('run_command', { command: 'Get-Process' });
+  assert.equal(safeCmd.allowed, true);
+  assert.equal(safeCmd.requiresConfirmation, false);
+
+  const riskyCmd = arbiter.evaluateSafety('run_command', { command: 'reg delete HKCU\\Test' });
+  assert.equal(riskyCmd.allowed, true);
+  assert.equal(riskyCmd.requiresConfirmation, true);
+
+  const delFile = arbiter.evaluateSafety('file_system', { action: 'delete', path: 'C:\\temp\\a.txt' });
+  assert.equal(delFile.allowed, true);
+  assert.equal(delFile.requiresConfirmation, true);
+});
+
+
