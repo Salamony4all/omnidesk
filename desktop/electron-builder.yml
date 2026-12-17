@@ -49,7 +49,7 @@ portable:
 
 publish:
   - provider: github
-    owner: ${env.GH_OWNER:-Salamony4all}
-    repo: ${env.GH_REPO:-omnidesk}
+    owner: Salamony4all
+    repo: omnidesk
     releaseType: release
     vPrefixedTagName: true

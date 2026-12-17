@@ -25,7 +25,7 @@ jobs:
       - name: Install root dependencies
         shell: pwsh
         run: |
-          if (Test-Path package-lock.json) { npm ci } else { npm install }
+          if (Test-Path package-lock.json) { npm ci --no-audit --no-fund } else { npm install --no-audit --no-fund }
 
       - name: Run unit tests and typecheck
         run: |
@@ -37,7 +37,7 @@ jobs:
 
       - name: Install isolated Electron desktop dependencies
         working-directory: desktop
-        run: npm install
+        run: npm install --no-audit --no-fund
 
       - name: Build and publish Windows NSIS + Portable .exe to GitHub Releases
         working-directory: desktop
@@ -47,3 +47,12 @@ jobs:
           GH_OWNER: ${{ github.repository_owner }}
           GH_REPO: ${{ github.event.repository.name }}
         run: npm run dist:publish
+
+      - name: Upload Windows .exe artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OmniDesk-MCP-Windows-Installers
+          path: |
+            release/*.exe
+            release/latest.yml
+          if-no-files-found: error
