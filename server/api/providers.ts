@@ -96,6 +96,9 @@ export function parseGoogleModels(payload: unknown): DiscoveredModel[] {
     const id = rawName.replace(/^models\//, '').trim();
     if (!id) continue;
 
+    // Skip managed Interactions API agents (require `agent:` field rather than `model:`)
+    if (/^(antigravity|deep-research)-/i.test(id)) continue;
+
     const methods = Array.isArray(m.supportedGenerationMethods)
       ? m.supportedGenerationMethods.map(String)
       : [];

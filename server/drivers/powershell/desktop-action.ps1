@@ -1,11 +1,17 @@
 param(
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $false)]
     [string]$PayloadBase64
 )
 
 $ErrorActionPreference = 'Stop'
 
-$jsonText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($PayloadBase64))
+if ($env:OMNIDESK_PAYLOAD_JSON) {
+    $jsonText = $env:OMNIDESK_PAYLOAD_JSON
+} elseif ($PayloadBase64) {
+    $jsonText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($PayloadBase64))
+} else {
+    $jsonText = '{}'
+}
 $payload = $jsonText | ConvertFrom-Json
 
 Add-Type -AssemblyName System.Windows.Forms

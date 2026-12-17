@@ -296,6 +296,17 @@ export async function startOmniDeskServer(options?: {
     res.json({ ok: state.status !== 'deferred_busy', updateState: state });
   });
 
+  // Native Electron Window Minimize-to-Capsule / Expand Console bridge
+  app.post('/api/window/minimize-to-capsule', (_req: Request, res: Response) => {
+    runtime.requestMinimizeToCapsule();
+    res.json({ ok: true, mode: 'capsule' });
+  });
+
+  app.post('/api/window/expand-console', (_req: Request, res: Response) => {
+    runtime.requestExpandConsole();
+    res.json({ ok: true, mode: 'console' });
+  });
+
   // Universal Streamable HTTP MCP Endpoint (/mcp)
   app.post('/mcp', async (req: Request, res: Response) => {
     if (!verifyBearerToken(req)) {
@@ -385,8 +396,18 @@ export async function startOmniDeskServer(options?: {
     });
   });
 
-  await new Promise<void>((resolve) => {
-    httpServer.listen(port, host, () => resolve());
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => {
+      httpServer.off('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      httpServer.off('error', onError);
+      resolve();
+    };
+    httpServer.once('error', onError);
+    httpServer.once('listening', onListening);
+    httpServer.listen(port, host);
   });
 
   console.log(

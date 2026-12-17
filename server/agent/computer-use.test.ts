@@ -12,7 +12,9 @@ import {
   normalizeComputerUseKeys,
   pickPreferredGoogleModel,
   rankGoogleModels,
+  supportsGoogleLowThinking,
 } from './computer-use.ts';
+import { runWithAbortAndTimeout } from './worker-brain.ts';
 import { PriorityArbiter } from '../core/arbiter.ts';
 import type { DiscoveredModel } from '../../shared/types.ts';
 
@@ -103,15 +105,50 @@ test('tool builders emit valid schemas for Google, Computer Use, Anthropic, and 
   assert.ok(oTools.some((t) => (t as any).function?.name === 'browser_cdp_control'));
 });
 
-test('buildBackendSystemInstruction never recommends slash commands and explains live vision', () => {
+test('buildBackendSystemInstruction forbids self-introductions and slash commands while explaining live vision', () => {
   const sys = buildBackendSystemInstruction({
     environment: 'packaged-exe',
     noVision: false,
     autoObserveScreen: true,
     hasLiveScreenContext: true,
   });
+  assert.match(sys, /NEVER introduce yourself/i);
   assert.match(sys, /NEVER tell the user to type slash commands/i);
   assert.match(sys, /live observation of the user’s screen/i);
+});
+
+test('supportsGoogleLowThinking targets Gemini 3/3.5/4 thinking models and excludes flash-lite/gemma/computer-use', () => {
+  assert.equal(supportsGoogleLowThinking('gemini-4-hydrogen'), true);
+  assert.equal(supportsGoogleLowThinking('gemini-3.5-flash'), true);
+  assert.equal(supportsGoogleLowThinking('gemini-3.5-flash-lite'), false);
+  assert.equal(supportsGoogleLowThinking('gemma-3-27b-it'), false);
+  assert.equal(supportsGoogleLowThinking('computer-use-preview'), false);
+});
+
+test('runWithAbortAndTimeout rejects immediately on AbortSignal and enforces hard timeout', async () => {
+  const ac = new AbortController();
+  const started = Date.now();
+  setTimeout(() => ac.abort(), 30);
+  await assert.rejects(
+    () =>
+      runWithAbortAndTimeout(
+        ac.signal,
+        5_000,
+        () => new Promise<string>(() => {}),
+      ),
+    /aborted/i,
+  );
+  assert.ok(Date.now() - started < 500, 'Expected fast abort well under timeout');
+
+  await assert.rejects(
+    () =>
+      runWithAbortAndTimeout(
+        undefined,
+        40,
+        () => new Promise<string>(() => {}),
+      ),
+    /timed out/i,
+  );
 });
 
 test('pickPreferredGoogleModel & rankGoogleModels prioritize modern models over deprecated ones', () => {

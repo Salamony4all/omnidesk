@@ -52,6 +52,8 @@ export default function App() {
   const [sending, setSending] = useState(false);
   const [composerValue, setComposerValue] = useState('');
   const lastEscPressRef = useRef<number>(0);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const activeModelKeyRef = useRef<string>('');
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -92,12 +94,39 @@ export default function App() {
 
   const handleAbortAll = useCallback(async () => {
     voice.stopLiveVoice(true);
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    setSending(false);
     try {
       await fetch('/api/arbiter/abort', { method: 'POST' });
     } catch {
       appendLocalNotice('Failed to contact server for abort.');
     }
   }, [voice, appendLocalNotice]);
+
+  // Immediately clear any in-flight chat request if the user swaps model, provider, or tier
+  const currentModelKey = bootstrap
+    ? `${bootstrap.providers.activeProvider}:${bootstrap.providers.activeModel}:${bootstrap.providers.activeTier}`
+    : '';
+  useEffect(() => {
+    if (!currentModelKey) return;
+    if (activeModelKeyRef.current && activeModelKeyRef.current !== currentModelKey) {
+      if (chatAbortRef.current) {
+        chatAbortRef.current.abort();
+        chatAbortRef.current = null;
+        setSending(false);
+      }
+    }
+    activeModelKeyRef.current = currentModelKey;
+  }, [currentModelKey]);
+
+  const handleMinimizeToCapsule = useCallback(() => {
+    if (bootstrap?.environment === 'packaged-exe') {
+      fetch('/api/window/minimize-to-capsule', { method: 'POST' }).catch(() => {});
+      return;
+    }
+    setCapsuleMode((c) => !c);
+  }, [bootstrap?.environment]);
 
   // Double-press Esc emergency abort + Ctrl/Cmd+I inspector + Ctrl/Cmd+M capsule toggle
   useEffect(() => {
@@ -109,7 +138,7 @@ export default function App() {
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'm') {
         e.preventDefault();
-        setCapsuleMode((c) => !c);
+        handleMinimizeToCapsule();
         return;
       }
       if (e.key === 'Escape') {
@@ -124,7 +153,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleAbortAll]);
+  }, [handleAbortAll, handleMinimizeToCapsule]);
 
   // Initial hydration + live SSE subscription
   useEffect(() => {
@@ -205,12 +234,16 @@ export default function App() {
   }, []);
 
   const handleSendMessage = async (prompt: string) => {
+    chatAbortRef.current?.abort();
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
     setSending(true);
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt }),
+        signal: controller.signal,
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
@@ -222,9 +255,15 @@ export default function App() {
         }
       }
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
       appendLocalNotice(err instanceof Error ? err.message : 'Network error sending prompt.');
     } finally {
-      setSending(false);
+      if (chatAbortRef.current === controller) {
+        chatAbortRef.current = null;
+        setSending(false);
+      }
     }
   };
 
@@ -383,7 +422,7 @@ export default function App() {
       {capsuleMode ? (
         <MinimizedCapsule
           arbiter={bootstrap.arbiter}
-          latestMessage={bootstrap.messages[bootstrap.messages.length - 1] ?? null}
+          messages={bootstrap.messages.slice(-8)}
           sending={sending}
           theme={theme}
           composerValue={composerValue}
@@ -413,7 +452,7 @@ export default function App() {
             onSelectTab={setActiveTab}
             theme={theme}
             onToggleTheme={handleToggleTheme}
-            onEnterCapsuleMode={() => setCapsuleMode(true)}
+            onEnterCapsuleMode={handleMinimizeToCapsule}
             environment={bootstrap.environment}
             version={bootstrap.version}
             arbiter={bootstrap.arbiter}
@@ -429,6 +468,7 @@ export default function App() {
                   messages={bootstrap.messages}
                   arbiter={bootstrap.arbiter}
                   sending={sending}
+                  activeModel={bootstrap.providers.activeModel}
                   inspectorOpen={inspectorOpen}
                   onToggleInspector={() => setInspectorOpen((o) => !o)}
                   onSendMessage={handleSendMessage}

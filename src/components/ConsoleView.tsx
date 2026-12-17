@@ -10,6 +10,7 @@ import {
   PanelRight,
   Radio,
   ShieldAlert,
+  Square,
 } from 'lucide-react';
 import type {
   ArbiterState,
@@ -24,6 +25,7 @@ interface ConsoleViewProps {
   messages: ChatStreamItem[];
   arbiter: ArbiterState;
   sending: boolean;
+  activeModel?: string;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
   onSendMessage: (text: string) => Promise<void>;
@@ -135,6 +137,7 @@ export function ConsoleView({
   messages,
   arbiter,
   sending,
+  activeModel,
   inspectorOpen,
   onToggleInspector,
   onSendMessage,
@@ -158,12 +161,25 @@ export function ConsoleView({
   showFloatingPill = true,
 }: ConsoleViewProps) {
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const [thinkingSec, setThinkingSec] = useState(0);
   const endRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    if (!sending) {
+      setThinkingSec(0);
+      return;
+    }
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      setThinkingSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [sending]);
+
+  useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, arbiter.pendingConfirmation?.id, arbiter.pauseForUser?.id]);
+  }, [messages.length, sending, arbiter.pendingConfirmation?.id, arbiter.pauseForUser?.id]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -177,8 +193,7 @@ export function ConsoleView({
     setExpandedTools((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  // Show serene empty greeting when only the initial boot system message exists
-  const isFreshWelcome = messages.length <= 1 && messages[0]?.role === 'system';
+  const isFreshWelcome = messages.length === 0 && !sending;
 
   const edgeGlowClass = arbiter.hardStopped
     ? 'ring-2 ring-inset ring-red-500/75'
@@ -341,6 +356,33 @@ export function ConsoleView({
                   </article>
                 );
               })}
+              {sending && (
+                <article className="py-4" aria-live="polite" data-testid="chat-thinking-indicator">
+                  <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
+                    <span className="font-medium text-zinc-500 dark:text-zinc-400">
+                      {activeModel || 'Model'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onAbortAll}
+                      className="text-[11px] text-zinc-400 hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <div className="inline-flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
+                    <span className="w-2 h-2 rounded-full bg-zinc-400 dark:bg-zinc-500 animate-pulse" />
+                    <span>
+                      Thinking...
+                      {thinkingSec >= 3 && (
+                        <span className="ml-1.5 font-mono text-xs text-zinc-400 tabular-nums">
+                          {thinkingSec}s
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                </article>
+              )}
               <div ref={endRef} />
             </div>
           </div>
@@ -487,14 +529,26 @@ export function ConsoleView({
               {liveActive && <span className="font-mono text-[11px]">{idleRemainingSec}s</span>}
             </button>
 
-            <button
-              type="submit"
-              disabled={sending || !composerValue.trim()}
-              aria-label={sending ? 'Running command' : 'Send'}
-              className="w-8 h-8 rounded-full bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-25 disabled:cursor-not-allowed inline-flex items-center justify-center transition-colors shrink-0"
-            >
-              <ArrowUp className="w-4 h-4" />
-            </button>
+            {sending ? (
+              <button
+                type="button"
+                onClick={onAbortAll}
+                aria-label="Stop response"
+                title="Stop current response"
+                className="w-8 h-8 rounded-full bg-red-600 text-white hover:bg-red-500 inline-flex items-center justify-center transition-colors shrink-0"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="submit"
+                disabled={!composerValue.trim()}
+                aria-label="Send"
+                className="w-8 h-8 rounded-full bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-25 disabled:cursor-not-allowed inline-flex items-center justify-center transition-colors shrink-0"
+              >
+                <ArrowUp className="w-4 h-4" />
+              </button>
+            )}
           </form>
         </div>
       </div>

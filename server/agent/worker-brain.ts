@@ -9,6 +9,7 @@ import {
   buildOpenAiTools,
   isDedicatedComputerUseModel,
   mapComputerUseCallToOmniDeskAction,
+  supportsGoogleLowThinking,
 } from './computer-use.ts';
 
 export interface ConversationTurn {
@@ -53,6 +54,61 @@ export interface WorkerResponse {
 function isRateLimitError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
   return /\b429\b|rate.?limit|quota|resource.?exhausted/i.test(msg);
+}
+
+const CLOUD_STEP_TIMEOUT_MS = 90_000;
+const LOCAL_STEP_TIMEOUT_MS = 90_000;
+
+/**
+ * Runs an async model request with immediate cancellation when `parentSignal`
+ * aborts (Stop button or model swap) plus a hard per-step timeout so chat
+ * can never hang indefinitely.
+ */
+export async function runWithAbortAndTimeout<T>(
+  parentSignal: AbortSignal | undefined,
+  timeoutMs: number,
+  fn: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (parentSignal?.aborted) {
+    throw new Error('Task aborted.');
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onParentAbort = () => {
+    controller.abort(parentSignal?.reason ?? new Error('Task aborted.'));
+  };
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`Model request timed out after ${Math.round(timeoutMs / 1000)}s.`));
+  }, timeoutMs);
+
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    const onAbort = () => {
+      reject(
+        timedOut
+          ? new Error(
+              `Model timed out after ${Math.round(timeoutMs / 1000)}s. Free tier may be rate-limited or congested — try sending again or switching models.`,
+            )
+          : new Error('Task aborted.'),
+      );
+    };
+    if (controller.signal.aborted) {
+      onAbort();
+    } else {
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+
+  try {
+    return await Promise.race([fn(controller.signal), abortPromise]);
+  } finally {
+    clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', onParentAbort);
+  }
 }
 
 function parseScreenshotDataUrl(
@@ -172,7 +228,10 @@ export class WorkerBrain {
       try {
         const ai = new GoogleGenAI({
           apiKey: candidate.key,
-          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+          httpOptions: {
+            headers: { 'User-Agent': 'aistudio-build' },
+            timeout: CLOUD_STEP_TIMEOUT_MS,
+          },
         });
 
         const result = useComputerUseProtocol
@@ -187,6 +246,9 @@ export class WorkerBrain {
           fallbackUsed: i > 0,
         };
       } catch (err) {
+        if (input.signal?.aborted) {
+          throw new Error('Task aborted.');
+        }
         lastErr = formatGoogleErrorMessage(err, model, candidate.slot);
         if (i < candidates.length - 1 && isRateLimitError(err)) {
           continue;
@@ -225,23 +287,30 @@ export class WorkerBrain {
       }
     }
 
-    const currentUserBlocks: Array<Record<string, unknown>> = [];
-    const initialImg = parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl);
-    if (initialImg) {
-      currentUserBlocks.push({
-        type: 'image',
-        mime_type: initialImg.mimeType,
-        data: initialImg.base64,
+    const buildCurrentUserBlocks = (includeImage: boolean): Array<Record<string, unknown>> => {
+      const blocks: Array<Record<string, unknown>> = [];
+      const img = includeImage ? parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl) : null;
+      if (img) {
+        blocks.push({
+          type: 'image',
+          mime_type: img.mimeType,
+          data: img.base64,
+        });
+      }
+      blocks.push({
+        type: 'text',
+        text: composeUserPromptWithContext(input.prompt, input.screenContextText),
       });
-    }
-    currentUserBlocks.push({
-      type: 'text',
-      text: composeUserPromptWithContext(input.prompt, input.screenContextText),
-    });
+      return blocks;
+    };
 
-    const transcriptSteps: Array<Record<string, unknown>> = [
+    let useTools = Boolean(tools);
+    let useImage = Boolean(parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl));
+    let useLowThinking = supportsGoogleLowThinking(model);
+
+    let transcriptSteps: Array<Record<string, unknown>> = [
       ...historySteps,
-      { type: 'user_input', content: currentUserBlocks },
+      { type: 'user_input', content: buildCurrentUserBlocks(useImage) },
     ];
 
     let stepsExecuted = 0;
@@ -251,13 +320,49 @@ export class WorkerBrain {
         throw new Error('Task aborted.');
       }
 
-      const interaction = await ai.interactions.create({
-        model: model || 'gemini-4-hydrogen',
-        input: transcriptSteps as any,
-        system_instruction: input.systemInstruction,
-        ...(tools ? { tools: tools as any } : {}),
-        store: false,
-      });
+      let interaction: any;
+      try {
+        interaction = await runWithAbortAndTimeout(
+          input.signal,
+          CLOUD_STEP_TIMEOUT_MS,
+          (sig) =>
+            ai.interactions.create(
+              {
+                model: model || 'gemini-4-hydrogen',
+                input: transcriptSteps as any,
+                system_instruction: input.systemInstruction,
+                ...(useTools && tools ? { tools: tools as any } : {}),
+                ...(useLowThinking ? { generation_config: { thinking_level: 'low' as const } } : {}),
+                store: false,
+              },
+              { signal: sig } as any,
+            ),
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (step === 0 && /\b400\b|INVALID_ARGUMENT/i.test(msg)) {
+          if (useLowThinking && /thinking/i.test(msg)) {
+            useLowThinking = false;
+            step -= 1;
+            continue;
+          }
+          if (useTools && /tool|function/i.test(msg)) {
+            useTools = false;
+            step -= 1;
+            continue;
+          }
+          if (useImage && /image|vision|mime|multimodal/i.test(msg)) {
+            useImage = false;
+            transcriptSteps = [
+              ...historySteps,
+              { type: 'user_input', content: buildCurrentUserBlocks(false) },
+            ];
+            step -= 1;
+            continue;
+          }
+        }
+        throw err;
+      }
 
       const returnedSteps = Array.isArray(interaction.steps) ? interaction.steps : [];
       const functionCalls = returnedSteps.filter(
@@ -363,14 +468,20 @@ export class WorkerBrain {
     for (let step = 0; step < maxSteps; step += 1) {
       if (input.signal?.aborted) throw new Error('Task aborted.');
 
-      const response = await ai.models.generateContent({
-        model,
-        contents: contents as any,
-        config: {
-          systemInstruction: input.systemInstruction,
-          tools: tools as any,
-        },
-      });
+      const response = await runWithAbortAndTimeout(
+        input.signal,
+        CLOUD_STEP_TIMEOUT_MS,
+        (sig) =>
+          ai.models.generateContent({
+            model,
+            contents: contents as any,
+            config: {
+              systemInstruction: input.systemInstruction,
+              tools: tools as any,
+              abortSignal: sig,
+            },
+          }),
+      );
 
       const candidate = response.candidates?.[0];
       const parts = (candidate?.content?.parts ?? []) as Array<Record<string, unknown>>;
@@ -518,21 +629,24 @@ export class WorkerBrain {
         for (let step = 0; step < maxSteps; step += 1) {
           if (input.signal?.aborted) throw new Error('Task aborted.');
 
-          const res = await fetch('https://api.anthropic.com/v1/messages', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-api-key': candidate.key,
-              'anthropic-version': '2023-06-01',
-            },
-            body: JSON.stringify({
-              model: model || 'claude-sonnet-4-6',
-              max_tokens: 2048,
-              system: input.systemInstruction,
-              ...(tools ? { tools } : {}),
-              messages,
+          const res = await runWithAbortAndTimeout(input.signal, CLOUD_STEP_TIMEOUT_MS, (sig) =>
+            fetch('https://api.anthropic.com/v1/messages', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-api-key': candidate.key,
+                'anthropic-version': '2023-06-01',
+              },
+              body: JSON.stringify({
+                model: model || 'claude-sonnet-4-6',
+                max_tokens: 2048,
+                system: input.systemInstruction,
+                ...(tools ? { tools } : {}),
+                messages,
+              }),
+              signal: sig,
             }),
-          });
+          );
 
           if (!res.ok) {
             const body = await res.text().catch(() => '');
@@ -699,18 +813,21 @@ export class WorkerBrain {
         for (let step = 0; step < maxSteps; step += 1) {
           if (input.signal?.aborted) throw new Error('Task aborted.');
 
-          const res = await fetch(`${baseUrl}/chat/completions`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${candidate.key}`,
-            },
-            body: JSON.stringify({
-              model: model || 'gpt-4.1-mini',
-              messages,
-              ...(useTools && openAiTools ? { tools: openAiTools, tool_choice: 'auto' } : {}),
+          const res = await runWithAbortAndTimeout(input.signal, CLOUD_STEP_TIMEOUT_MS, (sig) =>
+            fetch(`${baseUrl}/chat/completions`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${candidate.key}`,
+              },
+              body: JSON.stringify({
+                model: model || 'gpt-4.1-mini',
+                messages,
+                ...(useTools && openAiTools ? { tools: openAiTools, tool_choice: 'auto' } : {}),
+              }),
+              signal: sig,
             }),
-          });
+          );
 
           if (!res.ok) {
             const body = await res.text().catch(() => '');
@@ -842,16 +959,19 @@ export class WorkerBrain {
     for (let step = 0; step < maxSteps; step += 1) {
       if (input.signal?.aborted) throw new Error('Task aborted.');
 
-      const res = await fetch(`${baseUrl}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: selectedModel,
-          stream: false,
-          messages,
-          ...(useTools && ollamaTools ? { tools: ollamaTools } : {}),
+      const res = await runWithAbortAndTimeout(input.signal, LOCAL_STEP_TIMEOUT_MS, (sig) =>
+        fetch(`${baseUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: selectedModel,
+            stream: false,
+            messages,
+            ...(useTools && ollamaTools ? { tools: ollamaTools } : {}),
+          }),
+          signal: sig,
         }),
-      });
+      );
 
       if (!res.ok) {
         const body = await res.text().catch(() => '');

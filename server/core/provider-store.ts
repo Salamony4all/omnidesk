@@ -346,9 +346,14 @@ export class ProviderStore {
       entry.models = params.models;
       const stillValid = params.models.some((m) => m.id === entry.selectedModel);
       if (!entry.selectedModel || !stillValid) {
+        const hasBilledKey = Boolean(entry.slots.billed?.secret);
+        const effectiveGoogleTier =
+          entry.googleTierPreference === 'free' || (!hasBilledKey && entry.googleTierPreference !== 'billed')
+            ? 'free'
+            : entry.googleTierPreference;
         entry.selectedModel =
           params.provider === 'google'
-            ? pickPreferredGoogleModel(params.models)
+            ? pickPreferredGoogleModel(params.models, effectiveGoogleTier)
             : params.models[0].id;
       }
     }

@@ -4,15 +4,18 @@ import {
   Check,
   ChevronDown,
   Maximize2,
+  MessageSquare,
   Mic,
   MicOff,
   Moon,
   OctagonX,
   Pause,
+  Pin,
   Play,
   RefreshCw,
   Search,
   Settings,
+  Square,
   Sun,
 } from 'lucide-react';
 import type {
@@ -47,7 +50,7 @@ const BADGE_TEXT_TONES: Record<ProviderId, string> = {
 
 interface MinimizedCapsuleProps {
   arbiter: ArbiterState;
-  latestMessage: ChatStreamItem | null;
+  messages: ChatStreamItem[];
   sending: boolean;
   theme: ThemeMode;
   composerValue: string;
@@ -70,7 +73,7 @@ interface MinimizedCapsuleProps {
 
 export function MinimizedCapsule({
   arbiter,
-  latestMessage,
+  messages,
   sending,
   theme,
   composerValue,
@@ -101,7 +104,30 @@ export function MinimizedCapsule({
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [hoverInRange, setHoverInRange] = useState(false);
+  const [previewPinned, setPreviewPinned] = useState(false);
+  const [inputFocused, setInputFocused] = useState(false);
   const capsuleRef = useRef<HTMLDivElement | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const visibleMessages = messages.filter((m) => Boolean(m.text && m.text.trim()) && !m.toolCall);
+  const previewOpen =
+    !menuOpen &&
+    (previewPinned ||
+      sending ||
+      ((hoverInRange || inputFocused) && visibleMessages.length > 0));
+
+  useEffect(() => {
+    if (!previewOpen || !chatScrollRef.current) return;
+    chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+  }, [previewOpen, visibleMessages.length, sending]);
+
+  useEffect(() => {
+    return () => {
+      if (hoverLeaveTimerRef.current) clearTimeout(hoverLeaveTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -149,24 +175,39 @@ export function MinimizedCapsule({
     await refreshActiveModels();
   };
 
-  const showLatestToast =
-    latestMessage &&
-    latestMessage.role !== 'system' &&
-    latestMessage.role !== 'user';
+  const handleCapsuleMouseEnter = () => {
+    if (hoverLeaveTimerRef.current) {
+      clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
+    }
+    setHoverInRange(true);
+  };
+
+  const handleCapsuleMouseLeave = () => {
+    if (hoverLeaveTimerRef.current) clearTimeout(hoverLeaveTimerRef.current);
+    hoverLeaveTimerRef.current = setTimeout(() => {
+      setHoverInRange(false);
+    }, 280);
+  };
 
   return (
     <div
       data-testid="minimized-capsule-shell"
       className="h-screen w-screen bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 flex flex-col items-center justify-center p-4 select-none"
     >
-      <div ref={capsuleRef} className="w-full max-w-[600px] flex flex-col items-center gap-3">
+      <div
+        ref={capsuleRef}
+        onMouseEnter={handleCapsuleMouseEnter}
+        onMouseLeave={handleCapsuleMouseLeave}
+        className="w-full max-w-[600px] flex flex-col items-center gap-3 p-3 -m-3"
+      >
         {/* Main Floating Capsule Bar */}
         <div
           onDoubleClick={(e) => {
             if ((e.target as HTMLElement).closest('button, input')) return;
             onHardStop();
           }}
-          title="OmniDesk Capsule — double-click edge for persisted Hard Stop"
+          title="OmniDesk Capsule — hover for interactive chat preview · double-click edge for Hard Stop"
           className="w-full flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] shadow-[0_8px_30px_rgba(0,0,0,0.08)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.55)]"
         >
           {/* Status Dot + Quick Switcher Trigger */}
@@ -198,23 +239,54 @@ export function MinimizedCapsule({
               id="capsule-prompt-input"
               type="text"
               value={composerValue}
+              onFocus={() => setInputFocused(true)}
+              onBlur={() => setInputFocused(false)}
               onChange={(e) => onComposerChange(e.target.value)}
               placeholder="Ask OmniDesk anything..."
               className="flex-1 min-w-0 bg-transparent px-2 py-1.5 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
             />
-            {composerValue.trim() && (
+            {sending ? (
               <button
-                type="submit"
-                disabled={sending}
-                aria-label="Send command"
-                className="w-7 h-7 rounded-full bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white inline-flex items-center justify-center shrink-0 transition-colors"
+                type="button"
+                onClick={onAbortAll}
+                aria-label="Stop generating"
+                title="Stop generating"
+                className="w-7 h-7 rounded-full bg-red-600 text-white hover:bg-red-700 inline-flex items-center justify-center shrink-0 transition-colors"
               >
-                <ArrowUp className="w-3.5 h-3.5" />
+                <Square className="w-3 h-3 fill-current" />
               </button>
+            ) : (
+              composerValue.trim() && (
+                <button
+                  type="submit"
+                  aria-label="Send command"
+                  className="w-7 h-7 rounded-full bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white inline-flex items-center justify-center shrink-0 transition-colors"
+                >
+                  <ArrowUp className="w-3.5 h-3.5" />
+                </button>
+              )
             )}
           </form>
 
           {/* Compact Capsule Controls */}
+          <button
+            type="button"
+            data-testid="capsule-chat-preview-toggle"
+            onClick={() => {
+              setMenuOpen(false);
+              setPreviewPinned((p) => !p);
+            }}
+            aria-label={previewPinned ? 'Unpin chat preview' : 'Toggle chat preview'}
+            title={previewPinned ? 'Unpin chat preview' : 'Pin chat preview'}
+            className={`p-1.5 rounded-full transition-colors shrink-0 ${
+              previewPinned || previewOpen
+                ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                : 'text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+          </button>
+
           <button
             type="button"
             onClick={onTogglePtt}
@@ -443,10 +515,78 @@ export function MinimizedCapsule({
           </div>
         )}
 
-        {/* Latest single-line reply preview inside Capsule Mode */}
-        {showLatestToast && !menuOpen && (
-          <div className="w-full rounded-2xl bg-white/80 dark:bg-white/[0.03] border border-zinc-200/80 dark:border-white/[0.07] px-4 py-2.5 text-xs text-zinc-600 dark:text-zinc-300 line-clamp-2">
-            {latestMessage.text}
+        {/* Interactive Mouse-in-Range / Pinned Mini Chat Preview */}
+        {previewOpen && (
+          <div
+            data-testid="capsule-chat-preview"
+            className="w-full rounded-2xl bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] shadow-[0_12px_36px_rgba(0,0,0,0.08)] dark:shadow-[0_14px_42px_rgba(0,0,0,0.5)] overflow-hidden transition-all"
+          >
+            <div className="px-3.5 py-2 border-b border-zinc-100 dark:border-white/[0.07] flex items-center justify-between text-[11px]">
+              <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                Recent Chat
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPreviewPinned((p) => !p)}
+                  aria-label={previewPinned ? 'Unpin preview' : 'Pin preview'}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition-colors ${
+                    previewPinned
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                      : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+                  }`}
+                >
+                  <Pin className="w-3 h-3" />
+                  {previewPinned ? 'Pinned' : 'Pin'}
+                </button>
+                <button
+                  type="button"
+                  onClick={onExpandConsole}
+                  className="text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
+                >
+                  Full Console ↗
+                </button>
+              </div>
+            </div>
+
+            <div
+              ref={chatScrollRef}
+              className="max-h-60 overflow-y-auto px-3.5 py-3 space-y-2.5 text-xs select-text"
+            >
+              {visibleMessages.length === 0 && !sending ? (
+                <p className="text-zinc-400 dark:text-zinc-500 text-center py-3">
+                  No messages yet. Type above to start a conversation.
+                </p>
+              ) : (
+                visibleMessages.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`flex flex-col ${
+                      msg.role === 'user' ? 'items-end' : 'items-start'
+                    }`}
+                  >
+                    <div
+                      className={`whitespace-pre-wrap break-words leading-relaxed ${
+                        msg.role === 'user'
+                          ? 'max-w-[85%] rounded-2xl bg-zinc-100 dark:bg-white/[0.08] px-3 py-1.5 text-zinc-900 dark:text-zinc-100'
+                          : msg.role === 'system'
+                            ? 'text-[11px] text-zinc-500 dark:text-zinc-400'
+                            : 'text-zinc-800 dark:text-zinc-200'
+                      }`}
+                    >
+                      {msg.text}
+                    </div>
+                  </div>
+                ))
+              )}
+
+              {sending && (
+                <div className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400 py-1">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                  <span>Thinking...</span>
+                </div>
+              )}
+            </div>
           </div>
         )}
 

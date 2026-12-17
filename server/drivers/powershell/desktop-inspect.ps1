@@ -1,11 +1,17 @@
 param(
-    [Parameter(Mandatory = $true)]
+    [Parameter(Mandatory = $false)]
     [string]$PayloadBase64
 )
 
 $ErrorActionPreference = 'Stop'
 
-$jsonText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($PayloadBase64))
+if ($env:OMNIDESK_PAYLOAD_JSON) {
+    $jsonText = $env:OMNIDESK_PAYLOAD_JSON
+} elseif ($PayloadBase64) {
+    $jsonText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($PayloadBase64))
+} else {
+    $jsonText = '{}'
+}
 $payload = $jsonText | ConvertFrom-Json
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -62,14 +68,17 @@ if ($payload.include_ui_tree -ne $false) {
         }
     }
 
+    $skipOwnWindow = (-not $payload.window_title) -and ($activeTitle -like '*OmniDesk*')
     try {
-        $rootEl = [System.Windows.Automation.AutomationElement]::FromHandle($targetHandle)
+        $rootEl = if (-not $skipOwnWindow) { [System.Windows.Automation.AutomationElement]::FromHandle($targetHandle) } else { $null }
         if ($rootEl) {
+            $uiaWatch = [System.Diagnostics.Stopwatch]::StartNew()
             $condition = [System.Windows.Automation.Condition]::TrueCondition
             $descendants = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
             $maxNodes = 65
             $idx = 0
             for ($i = 0; $i -lt $descendants.Count -and $idx -lt $maxNodes; $i++) {
+                if ($uiaWatch.ElapsedMilliseconds -gt 4000) { break }
                 $el = $descendants.Item($i)
                 $name = $el.Current.Name
                 $ctrlType = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
@@ -128,7 +137,7 @@ if ($payload.include_screenshot -eq $true) {
     $gfx = [System.Drawing.Graphics]::FromImage($bmp)
     $gfx.CopyFromScreen($screenBounds.Location, [System.Drawing.Point]::Empty, $screenBounds.Size)
 
-    $targetW = [Math]::Min(1280, $screenBounds.Width)
+    $targetW = [Math]::Min(1024, $screenBounds.Width)
     $targetH = [int]($screenBounds.Height * ($targetW / $screenBounds.Width))
     $scaled = New-Object System.Drawing.Bitmap $targetW, $targetH
     $sg = [System.Drawing.Graphics]::FromImage($scaled)
@@ -138,7 +147,7 @@ if ($payload.include_screenshot -eq $true) {
     $ms = New-Object System.IO.MemoryStream
     $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
     $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
-    $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, 70L)
+    $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, 60L)
     $scaled.Save($ms, $jpegCodec, $encParams)
 
     $b64 = [System.Convert]::ToBase64String($ms.ToArray())

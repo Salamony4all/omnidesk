@@ -3,10 +3,13 @@ import fs from 'node:fs';
 import {
   app,
   BrowserWindow,
+  desktopCapturer,
+  dialog,
   Menu,
   Tray,
   globalShortcut,
   nativeImage,
+  screen,
   shell,
 } from 'electron';
 import { initDesktopAutoUpdater } from './updater';
@@ -59,6 +62,32 @@ let embeddedServer: {
       hostMode: 'direct' | 'delegate';
       updates: { channel: 'stable' | 'beta'; launchAtStartup: boolean };
     };
+    getRecentMessages?: (limit?: number) => Array<{
+      id: string;
+      role: string;
+      text: string;
+      timestamp: string;
+    }>;
+    windowsDriver?: {
+      setNativeCaptureProvider?: (
+        provider: (options: {
+          includeScreenshot: boolean;
+          windowTitle?: string;
+        }) => Promise<{
+          activeWindow: string;
+          windows: Array<{
+            title: string;
+            processName: string;
+            pid: number;
+            handle: string;
+            className: string;
+            focused: boolean;
+          }>;
+          screenshotDataUrl?: string;
+          resolution: { width: number; height: number };
+        }>,
+      ) => void;
+    };
     registerDesktopUpdateHandlers?: (handlers: {
       checkNow: () => Promise<void>;
       downloadNow: () => Promise<void>;
@@ -66,7 +95,7 @@ let embeddedServer: {
       syncChannel?: () => void;
     }) => void;
     setUpdateState: (patch: Record<string, unknown>) => void;
-    on: (ev: string, fn: () => void) => void;
+    on: (ev: string, fn: (...args: unknown[]) => void) => void;
   };
   close: () => Promise<void>;
 } | null = null;
@@ -201,7 +230,7 @@ function buildTrayMenu(checkForUpdates: () => void): Menu {
         : 'Status: Ready · 127.0.0.1:3840';
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '1.2.1'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '1.2.2'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -290,12 +319,42 @@ function createTray(checkForUpdates: () => void): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.2.1'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.2.2'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(checkForUpdates));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
 }
 
+async function startEmbeddedServerWithRetry(
+  serverModule: {
+    startOmniDeskServer: (opts: { port: number; host: string; distDir: string }) => Promise<typeof embeddedServer>;
+  },
+  webDistDir: string,
+): Promise<typeof embeddedServer> {
+  const maxAttempts = 6;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await serverModule.startOmniDeskServer({
+        port: DESKTOP_PORT,
+        host: '127.0.0.1',
+        distDir: webDistDir,
+      });
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const isAddrInUse =
+        code === 'EADDRINUSE' ||
+        (err instanceof Error && err.message.includes('EADDRINUSE'));
+      if (isAddrInUse && attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        continue;
+      }
+      throw err;
+    }
+  }
+  return null;
+}
+
+if (gotSingleInstanceLock) {
 app.on('second-instance', () => {
   showMainConsole();
 });
@@ -307,11 +366,90 @@ app.whenReady().then(async () => {
   // Start embedded Express + Streamable HTTP MCP backend on 127.0.0.1:3840
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const serverModule = require(serverEntry);
-  embeddedServer = await serverModule.startOmniDeskServer({
-    port: DESKTOP_PORT,
-    host: '127.0.0.1',
-    distDir: webDistDir,
-  });
+  try {
+    embeddedServer = await startEmbeddedServerWithRetry(serverModule, webDistDir);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    const isAddrInUse =
+      code === 'EADDRINUSE' ||
+      (err instanceof Error && err.message.includes('EADDRINUSE'));
+    dialog.showErrorBox(
+      'OmniDesk MCP is already running',
+      isAddrInUse
+        ? `Port 127.0.0.1:${DESKTOP_PORT} is already in use by another OmniDesk MCP or local server process. Check your Windows system tray or close the other process and try again.`
+        : `Failed to start the local OmniDesk MCP server: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    app.exit(0);
+    return;
+  }
+
+  // Register Electron's native C++ desktopCapturer so screen vision & open-window listing
+  // work natively in ~40ms with zero PowerShell and zero Windows Defender AMSI blocks.
+  embeddedServer?.runtime.windowsDriver?.setNativeCaptureProvider?.(
+    async ({ includeScreenshot, windowTitle }) => {
+      const display = screen.getPrimaryDisplay();
+      const screenSize = display.size;
+      const targetWidth = Math.min(1024, Math.max(640, screenSize.width));
+      const targetHeight = Math.round(
+        screenSize.height * (targetWidth / Math.max(1, screenSize.width)),
+      );
+
+      const sources = await desktopCapturer.getSources({
+        types: includeScreenshot ? ['screen', 'window'] : ['window'],
+        thumbnailSize: includeScreenshot
+          ? { width: targetWidth, height: targetHeight }
+          : { width: 1, height: 1 },
+        fetchWindowIcons: false,
+      });
+
+      const windowSources = sources.filter(
+        (s) =>
+          s.id.startsWith('window:') &&
+          Boolean(s.name?.trim()) &&
+          s.name !== 'OmniDesk Capsule' &&
+          s.name !== 'OmniDesk Edge Glow',
+      );
+
+      const windows = windowSources.slice(0, 20).map((s, idx) => ({
+        title: s.name,
+        processName: 'window',
+        pid: 0,
+        handle: s.id,
+        className: 'ElectronDesktopSource',
+        focused: idx === 0,
+      }));
+
+      let activeWindow =
+        windows.find((w) => !/OmniDesk/i.test(w.title))?.title ||
+        windows[0]?.title ||
+        'Desktop';
+
+      let screenshotDataUrl: string | undefined;
+      if (includeScreenshot) {
+        let targetSource = sources.find((s) => s.id.startsWith('screen:'));
+        if (windowTitle) {
+          const matchedWin = windowSources.find((s) =>
+            s.name.toLowerCase().includes(windowTitle.toLowerCase()),
+          );
+          if (matchedWin) {
+            targetSource = matchedWin;
+            activeWindow = matchedWin.name;
+          }
+        }
+        if (targetSource && !targetSource.thumbnail.isEmpty()) {
+          const jpegBuf = targetSource.thumbnail.toJPEG(62);
+          screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
+        }
+      }
+
+      return {
+        activeWindow,
+        windows,
+        screenshotDataUrl,
+        resolution: { width: screenSize.width, height: screenSize.height },
+      };
+    },
+  );
 
   // Sync Windows Launch-on-Login setting
   const syncStartup = () => {
@@ -387,6 +525,8 @@ app.whenReady().then(async () => {
         humanIdleYielding: state.humanIdleYielding,
         waitingMessage: state.pauseForUser?.message ?? null,
         hostMode: settings?.hostMode ?? 'direct',
+        chatBusy: state.activeController === 'text_chat',
+        recentMessages: embeddedServer?.runtime.getRecentMessages?.(6) ?? [],
         providers: publicProviders
           ? {
               activeProvider: publicProviders.activeProvider,
@@ -427,6 +567,21 @@ app.whenReady().then(async () => {
   syncOverlayAndTray();
   embeddedServer?.runtime.arbiter.on('state', syncOverlayAndTray);
   embeddedServer?.runtime.on('providers_changed', syncOverlayAndTray);
+  embeddedServer?.runtime.on('sse', (payload: unknown) => {
+    const ev = payload as { type?: string } | null;
+    if (ev?.type === 'message') {
+      syncOverlayAndTray();
+    }
+  });
+  embeddedServer?.runtime.on('window_minimize_capsule', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.hide();
+    }
+    overlayController?.setPillVisible(true);
+  });
+  embeddedServer?.runtime.on('window_expand_console', () => {
+    showMainConsole();
+  });
   embeddedServer?.runtime.on('settings_changed', () => {
     syncStartup();
     updater.syncChannel();
@@ -454,3 +609,4 @@ app.on('before-quit', (event) => {
   event.preventDefault();
   void quitApplication();
 });
+}

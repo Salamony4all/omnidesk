@@ -22,6 +22,13 @@ export interface OverlayProvidersSnapshot {
   items: OverlayProviderItem[];
 }
 
+export interface OverlayChatMessage {
+  id: string;
+  role: string;
+  text: string;
+  timestamp: string;
+}
+
 export interface OverlaySyncState {
   overlayState: 'idle' | 'background' | 'foreground' | 'waiting_for_user';
   hardStopped: boolean;
@@ -29,6 +36,8 @@ export interface OverlaySyncState {
   humanIdleYielding: boolean;
   waitingMessage: string | null;
   hostMode?: 'direct' | 'delegate';
+  chatBusy?: boolean;
+  recentMessages?: OverlayChatMessage[];
   providers?: OverlayProvidersSnapshot;
 }
 
@@ -339,22 +348,81 @@ function buildFloatingPillHtml(port: number): string {
   }
   .foot-btn:hover { background: var(--surface-hover); }
 
-  /* Quick Prompt Popover */
+  /* Interactive Mini Chat Preview Drawer */
   .prompt-body {
-    padding: 10px 12px;
+    padding: 8px 10px 10px;
     display: flex;
     flex-direction: column;
     gap: 8px;
   }
-  .prompt-reply {
+  .chat-feed {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    max-height: 176px;
+    min-height: 54px;
+    overflow-y: auto;
+    padding: 2px 2px 4px;
+    user-select: text;
+  }
+  .chat-empty {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    padding: 12px 4px;
+    text-align: center;
+  }
+  .chat-msg {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     font-size: 11.5px;
     line-height: 1.45;
-    color: var(--text-muted);
-    max-height: 76px;
-    overflow-y: auto;
-    user-select: text;
-    white-space: pre-wrap;
     word-break: break-word;
+    white-space: pre-wrap;
+  }
+  .chat-msg.user {
+    align-items: flex-end;
+  }
+  .chat-msg.user .chat-bubble {
+    background: var(--surface-subtle);
+    color: var(--text);
+    padding: 6px 10px;
+    border-radius: 12px;
+    max-width: 88%;
+    border: 1px solid var(--border);
+  }
+  .chat-msg.assistant .chat-bubble {
+    color: var(--text);
+    padding: 2px 2px;
+  }
+  .chat-msg.system .chat-bubble {
+    color: var(--text-muted);
+    font-size: 10.5px;
+    padding: 2px 2px;
+  }
+  .chat-thinking {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--text-muted);
+    padding: 3px 2px;
+  }
+  .think-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background: #F59E0B;
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 0.35; }
+    50% { opacity: 1; }
+  }
+  .foot-btn.active {
+    border-color: var(--accent-bg);
+    background: var(--accent-bg);
+    color: var(--accent-text);
   }
   .prompt-form {
     display: flex;
@@ -384,6 +452,11 @@ function buildFloatingPillHtml(port: number): string {
     padding: 5px 10px;
     border-radius: 8px;
     cursor: pointer;
+    flex-shrink: 0;
+  }
+  .prompt-send.stop-mode {
+    background: var(--danger-text);
+    color: #FFFFFF;
   }
   .prompt-send:disabled { opacity: 0.4; cursor: default; }
 
@@ -525,14 +598,20 @@ function buildFloatingPillHtml(port: number): string {
 </head>
 <body>
   <div class="stage">
-    <!-- Quick Chat Drawer -->
+    <!-- Interactive Hover / Pinned Mini Chat Preview -->
     <div id="promptPopover" class="popover">
       <div class="pop-head">
-        <span class="pop-title">Quick Chat</span>
-        <button id="closePromptBtn" type="button" class="foot-btn">Close</button>
+        <span class="pop-title">Chat Preview</span>
+        <div class="foot-group">
+          <button id="pinPromptBtn" type="button" class="foot-btn" title="Pin chat preview open">Pin</button>
+          <button id="expandFromChatBtn" type="button" class="foot-btn" title="Open full console">Console ↗</button>
+          <button id="closePromptBtn" type="button" class="foot-btn">×</button>
+        </div>
       </div>
       <div class="prompt-body">
-        <div id="promptReply" class="prompt-reply">Ask anything — OmniDesk can see your screen and act directly.</div>
+        <div id="chatFeed" class="chat-feed">
+          <div class="chat-empty">Ask anything — OmniDesk sees your screen automatically.</div>
+        </div>
         <form id="promptForm" class="prompt-form">
           <input id="promptInput" class="prompt-input" type="text" placeholder="Ask OmniDesk anything..." />
           <button id="promptSendBtn" type="submit" class="prompt-send">Send</button>
@@ -595,9 +674,16 @@ function buildFloatingPillHtml(port: number): string {
       hostPausedByUser: false,
       humanIdleYielding: false,
       hostMode: 'direct',
+      chatBusy: false,
+      recentMessages: [],
       providers: null
     };
     var openPanel = 'none'; // 'none' | 'models' | 'prompt'
+    var promptPinned = false;
+    var hoverOpenTimer = null;
+    var hoverCloseTimer = null;
+    var localSending = false;
+    var chatAbortCtrl = null;
     var searchTerm = '';
     var darkTheme = false;
 
@@ -615,8 +701,74 @@ function buildFloatingPillHtml(port: number): string {
       while (node.firstChild) node.removeChild(node.firstChild);
     }
 
-    function setPanel(nextPanel) {
+    function updatePinButton() {
+      var pinBtn = document.getElementById('pinPromptBtn');
+      if (!pinBtn) return;
+      pinBtn.classList.toggle('active', promptPinned);
+      pinBtn.textContent = promptPinned ? 'Pinned' : 'Pin';
+    }
+
+    function renderChatFeed() {
+      var feed = document.getElementById('chatFeed');
+      var sendBtn = document.getElementById('promptSendBtn');
+      if (!feed) return;
+      clearNode(feed);
+
+      var msgs = Array.isArray(current.recentMessages) ? current.recentMessages : [];
+      var busy = Boolean(localSending || current.chatBusy);
+
+      if (msgs.length === 0 && !busy) {
+        var empty = document.createElement('div');
+        empty.className = 'chat-empty';
+        empty.textContent = 'Ask anything — hover anytime to preview replies.';
+        feed.appendChild(empty);
+      } else {
+        msgs.forEach(function(m) {
+          var row = document.createElement('div');
+          var roleClass = m.role === 'user' ? 'user' : m.role === 'system' ? 'system' : 'assistant';
+          row.className = 'chat-msg ' + roleClass;
+          var bubble = document.createElement('div');
+          bubble.className = 'chat-bubble';
+          bubble.textContent = m.text || '';
+          row.appendChild(bubble);
+          feed.appendChild(row);
+        });
+      }
+
+      if (busy) {
+        var thinking = document.createElement('div');
+        thinking.className = 'chat-thinking';
+        var dot = document.createElement('span');
+        dot.className = 'think-dot';
+        var txt = document.createElement('span');
+        txt.textContent = 'Thinking...';
+        thinking.appendChild(dot);
+        thinking.appendChild(txt);
+        feed.appendChild(thinking);
+      }
+
+      if (sendBtn) {
+        sendBtn.classList.toggle('stop-mode', busy);
+        sendBtn.textContent = busy ? 'Stop' : 'Send';
+        sendBtn.type = busy ? 'button' : 'submit';
+      }
+
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    function setPanel(nextPanel, opts) {
+      opts = opts || {};
+      if (hoverOpenTimer) { clearTimeout(hoverOpenTimer); hoverOpenTimer = null; }
+      if (hoverCloseTimer) { clearTimeout(hoverCloseTimer); hoverCloseTimer = null; }
+
       openPanel = nextPanel;
+      if (nextPanel !== 'prompt') {
+        promptPinned = false;
+      } else if (opts.pin === true) {
+        promptPinned = true;
+      }
+      updatePinButton();
+
       var mPop = document.getElementById('modelsPopover');
       var pPop = document.getElementById('promptPopover');
       var chip = document.getElementById('modelChip');
@@ -633,10 +785,13 @@ function buildFloatingPillHtml(port: number): string {
       if (openPanel === 'models') {
         renderPopover();
       } else if (openPanel === 'prompt') {
-        setTimeout(function() {
-          var inp = document.getElementById('promptInput');
-          if (inp) inp.focus();
-        }, 40);
+        renderChatFeed();
+        if (opts.focusInput) {
+          setTimeout(function() {
+            var inp = document.getElementById('promptInput');
+            if (inp) inp.focus();
+          }, 40);
+        }
       }
     }
 
@@ -839,53 +994,104 @@ function buildFloatingPillHtml(port: number): string {
 
       if (openPanel === 'models') {
         renderPopover();
+      } else if (openPanel === 'prompt') {
+        renderChatFeed();
       }
     }
 
     window.__setPillState = render;
+
+    // Interactive Mouse-in-Range Hover Chat Preview on the always-on-top capsule
+    var stageEl = document.querySelector('.stage');
+    stageEl.addEventListener('mouseenter', function() {
+      if (hoverCloseTimer) { clearTimeout(hoverCloseTimer); hoverCloseTimer = null; }
+      if (openPanel !== 'none') return;
+      var hasMessages = Array.isArray(current.recentMessages) && current.recentMessages.length > 0;
+      if (!hasMessages && !current.chatBusy && !localSending) return;
+      hoverOpenTimer = setTimeout(function() {
+        if (openPanel === 'none') {
+          setPanel('prompt', { pin: false, focusInput: false });
+        }
+      }, 180);
+    });
+
+    stageEl.addEventListener('mouseleave', function() {
+      if (hoverOpenTimer) { clearTimeout(hoverOpenTimer); hoverOpenTimer = null; }
+      if (openPanel !== 'prompt' || promptPinned || localSending || current.chatBusy) return;
+      var inp = document.getElementById('promptInput');
+      if (inp && (document.activeElement === inp || (inp.value || '').trim().length > 0)) return;
+      hoverCloseTimer = setTimeout(function() {
+        if (openPanel === 'prompt' && !promptPinned && !localSending && !current.chatBusy) {
+          setPanel('none');
+        }
+      }, 320);
+    });
 
     document.getElementById('modelChip').addEventListener('click', function() {
       setPanel(openPanel === 'models' ? 'none' : 'models');
     });
 
     document.getElementById('promptBtn').addEventListener('click', function() {
-      setPanel(openPanel === 'prompt' ? 'none' : 'prompt');
+      if (openPanel === 'prompt' && promptPinned) {
+        setPanel('none');
+      } else {
+        setPanel('prompt', { pin: true, focusInput: true });
+      }
+    });
+
+    document.getElementById('pinPromptBtn').addEventListener('click', function() {
+      promptPinned = !promptPinned;
+      updatePinButton();
+    });
+
+    document.getElementById('expandFromChatBtn').addEventListener('click', function() {
+      setPanel('none');
+      if (window.omnideskPill && typeof window.omnideskPill.openConsole === 'function') {
+        window.omnideskPill.openConsole();
+      }
     });
 
     document.getElementById('closePromptBtn').addEventListener('click', function() {
       setPanel('none');
     });
 
+    document.getElementById('promptSendBtn').addEventListener('click', function(ev) {
+      if (localSending || current.chatBusy) {
+        ev.preventDefault();
+        if (chatAbortCtrl) { chatAbortCtrl.abort(); chatAbortCtrl = null; }
+        localSending = false;
+        fetch(API + '/api/arbiter/abort', { method: 'POST' }).catch(function() {});
+        renderChatFeed();
+      }
+    });
+
     document.getElementById('promptForm').addEventListener('submit', function(ev) {
       ev.preventDefault();
+      if (localSending || current.chatBusy) return;
       var inp = document.getElementById('promptInput');
-      var sendBtn = document.getElementById('promptSendBtn');
-      var replyBox = document.getElementById('promptReply');
       var text = (inp.value || '').trim();
       if (!text) return;
       inp.value = '';
-      sendBtn.disabled = true;
-      replyBox.textContent = 'Running...';
+      promptPinned = true;
+      updatePinButton();
+      localSending = true;
+      renderChatFeed();
+
+      if (chatAbortCtrl) chatAbortCtrl.abort();
+      chatAbortCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+
       fetch(API + '/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: text })
+        body: JSON.stringify({ prompt: text }),
+        signal: chatAbortCtrl ? chatAbortCtrl.signal : undefined
       })
         .then(function(r) { return r.json(); })
-        .then(function(data) {
-          if (data && data.message && data.message.text) {
-            replyBox.textContent = data.message.text;
-          } else if (data && (data.reason || data.error)) {
-            replyBox.textContent = data.reason || data.error;
-          } else {
-            replyBox.textContent = 'Done.';
-          }
-        })
-        .catch(function() {
-          replyBox.textContent = 'Could not reach OmniDesk server.';
-        })
+        .catch(function() {})
         .finally(function() {
-          sendBtn.disabled = false;
+          localSending = false;
+          chatAbortCtrl = null;
+          renderChatFeed();
         });
     });
 
@@ -1012,7 +1218,7 @@ export function createDesktopOverlayController(
   // 2) Frameless transparent always-on-top Floating Capsule (Light default + Dark toggle)
   const pillWidth = 486;
   const collapsedHeight = 62;
-  const promptHeight = 236;
+  const promptHeight = 320;
   const modelsHeight = 438;
 
   const pillWindow = new BrowserWindow({

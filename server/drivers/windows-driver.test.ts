@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { resolvePowershellScriptPath } from './windows-driver';
+import {
+  WindowsDesktopDriver,
+  formatPowershellError,
+  resolvePowershellScriptPath,
+} from './windows-driver';
 
 test('resolvePowershellScriptPath prefers OMNIDESK_RESOURCES_DIR when set', () => {
   const resolved = resolvePowershellScriptPath('desktop-inspect.ps1', {
@@ -35,4 +39,47 @@ test('resolvePowershellScriptPath falls back to cwd in local dev mode', () => {
     resolved,
     path.resolve('/dev/omnidesk-mcp', 'server', 'drivers', 'powershell', 'winrt-ocr.ps1'),
   );
+});
+
+test('WindowsDesktopDriver uses native capture provider without PowerShell', async () => {
+  const driver = new WindowsDesktopDriver();
+  let calls = 0;
+  driver.setNativeCaptureProvider(async ({ includeScreenshot }) => {
+    calls++;
+    return {
+      activeWindow: 'Visual Studio Code',
+      windows: [
+        {
+          title: 'Visual Studio Code',
+          processName: 'window',
+          pid: 0,
+          handle: 'window:1',
+          className: 'ElectronDesktopSource',
+          focused: true,
+        },
+      ],
+      screenshotDataUrl: includeScreenshot ? 'data:image/jpeg;base64,ZmFrZQ==' : undefined,
+      resolution: { width: 1920, height: 1080 },
+    };
+  });
+
+  const snap = await driver.getDesktopState({
+    include_ui_tree: false,
+    include_screenshot: true,
+  });
+
+  assert.equal(calls, 1);
+  assert.equal(snap.activeWindow, 'Visual Studio Code');
+  assert.equal(snap.windows.length, 1);
+  assert.equal(snap.screenshotDataUrl, 'data:image/jpeg;base64,ZmFrZQ==');
+  assert.deepEqual(snap.resolution, { width: 1920, height: 1080 });
+});
+
+test('formatPowershellError translates Defender AMSI ScriptContainedMaliciousContent into clear guidance', () => {
+  const formatted = formatPowershellError(
+    new Error('This script contains malicious content and has been blocked by your antivirus software. FullyQualifiedErrorId : ScriptContainedMaliciousContent'),
+    'desktop-inspect.ps1',
+  );
+  assert.match(formatted.message, /Windows Security/i);
+  assert.match(formatted.message, /Exclusions/i);
 });

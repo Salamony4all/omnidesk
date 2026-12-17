@@ -1,4 +1,4 @@
-# OmniDesk MCP (v1.2.1)
+# OmniDesk MCP (v1.2.2)
 
 Local-first, **text-first (with optional opt-in voice)** Windows 11 Computer Use & Browser Control MCP Server + Desktop Console, packaged with an isolated Electron `.exe` installer, system tray shell, click-through screen-edge glow overlay, floating status capsule with live model quick-switcher, and GitHub Releases auto-updater wired to `https://github.com/Salamony4all/omnidesk.git`.
 
@@ -6,8 +6,8 @@ Local-first, **text-first (with optional opt-in voice)** Windows 11 Computer Use
 
 | Package | Best For | Direct Download |
 | --- | --- | --- |
-| **Windows Installer (NSIS)** | Recommended — installs Start Menu/Desktop shortcuts, system tray, and automatic in-app updates | [**Download `OmniDesk-MCP-Setup-1.2.1.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.2.1/OmniDesk-MCP-Setup-1.2.1.exe) |
-| **Windows Portable** | Run immediately from any folder with zero installation | [**Download `OmniDesk-MCP-Portable-1.2.1.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.2.1/OmniDesk-MCP-Portable-1.2.1.exe) |
+| **Windows Installer (NSIS)** | Recommended — installs Start Menu/Desktop shortcuts, system tray, and automatic in-app updates | [**Download `OmniDesk-MCP-Setup-1.2.2.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.2.2/OmniDesk-MCP-Setup-1.2.2.exe) |
+| **Windows Portable** | Run immediately from any folder with zero installation | [**Download `OmniDesk-MCP-Portable-1.2.2.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.2.2/OmniDesk-MCP-Portable-1.2.2.exe) |
 | **All Releases** | Always grab the newest version & release notes | [**Latest Release Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **First-Launch Note (Windows SmartScreen):** Because personal GitHub Releases are unsigned by default, Windows Defender SmartScreen may prompt on first run—click **More info → Run anyway** to continue. To pin the OmniDesk icon beside the Windows clock permanently, drag it out of the system tray overflow (`^`) onto your taskbar once.
@@ -15,7 +15,7 @@ Local-first, **text-first (with optional opt-in voice)** Windows 11 Computer Use
 ## Priority Model
 
 1. **Priority 1 (Highest) — External MCP Hosts**: Any connected MCP host (ChatGPT / Codex Desktop, Claude Desktop, Google Antigravity IDE/CLI, or any standard MCP client via `stdio` or `Streamable HTTP`) automatically acquires exclusive desktop, dev-server, and Chrome CDP control, pausing lower-priority local chat turns and auto-muting any active Live Voice session unless you click **Force Pause Host**.
-2. **Priority 2 (Default Local Interaction) — Text Control Console**: Always active on launch with zero background microphone or screen streaming. Type prompts or slash commands (`/compile`, `/click`, `/expect`, `/pause`, `/inspect`, `/server`, `/cdp`, `/mode direct|delegate`, `/abort`) and monitor or approve live MCP host actions.
+2. **Priority 2 (Default Local Interaction) — Text Control Console**: Always active on launch with free-form natural language chat, automatic live screen observation when chatting, native tool calling, and zero background microphone streaming.
 3. **Priority 3 (Opt-In) — Optional Voice**:
    - **Push-to-Talk (PTT)**: Dictates directly into the text composer with zero continuous streaming.
    - **Live Voice**: Explicit opt-in Gemini Live WebSocket session (`gemini-4-live` / `gemini-3.8-live`) with an auto-idle silence disconnect timer (default `60s`), visible `LIVE MIC ON` indicator, and automatic yield to Priority 1 MCP hosts.

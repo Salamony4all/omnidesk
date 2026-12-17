@@ -48,7 +48,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.2.1';
+export const OMNIDESK_VERSION = '1.2.2';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -129,25 +129,9 @@ export class OmniDeskRuntime extends EventEmitter {
     });
 
     this.arbiter.on('aborted', ({ reason }) => {
-      this.pushSystemMessage(`Emergency stop executed: ${reason}`);
-    });
-
-    this.seedInitialConsoleFeed();
-  }
-
-  private seedInitialConsoleFeed(): void {
-    const modeLabel =
-      this.windowsDriver.getRuntimeMode() === 'packaged-exe'
-        ? 'Packaged Windows .exe (native UIAutomation, WinRT OCR & user32.dll)'
-        : this.windowsDriver.getRuntimeMode() === 'windows-native'
-          ? 'Windows Native (UIAutomation, WinRT OCR & user32.dll)'
-          : `Local Server (${process.platform})`;
-
-    this.messages.push({
-      id: `msg_${crypto.randomUUID().slice(0, 8)}`,
-      timestamp: new Date().toISOString(),
-      role: 'system',
-      text: `OmniDesk v${OMNIDESK_VERSION} ready on ${modeLabel}.`,
+      if (reason && !/switched model|aborted by console user/i.test(String(reason))) {
+        this.pushSystemMessage(`Stopped: ${reason}`);
+      }
     });
   }
 
@@ -166,6 +150,10 @@ export class OmniDeskRuntime extends EventEmitter {
   }
 
   notifyProvidersChanged(): void {
+    // If a local chat turn is currently running/hung when the user swaps models, abort it cleanly
+    if (this.arbiter.getState().activeController === 'text_chat') {
+      this.arbiter.abortActive('Switched model');
+    }
     const pub = this.providerStore.getPublicState();
     this.broadcast('providers', pub);
     this.emit('providers_changed', pub);
@@ -182,6 +170,31 @@ export class OmniDeskRuntime extends EventEmitter {
     this.arbiter.resumeFromHardStop();
     this.broadcast('settings', this.getSettings());
     this.pushSystemMessage('Hard Stop cleared. OmniDesk automation resumed.');
+  }
+
+  requestMinimizeToCapsule(): void {
+    this.emit('window_minimize_capsule');
+  }
+
+  requestExpandConsole(): void {
+    this.emit('window_expand_console');
+  }
+
+  getRecentMessages(limit = 6): Array<{
+    id: string;
+    role: ChatStreamItem['role'];
+    text: string;
+    timestamp: string;
+  }> {
+    return this.messages
+      .filter((m) => Boolean(m.text && m.text.trim()) && !m.toolCall)
+      .slice(-limit)
+      .map((m) => ({
+        id: m.id,
+        role: m.role,
+        text: m.text,
+        timestamp: m.timestamp,
+      }));
   }
 
   registerDesktopUpdateHandlers(handlers: DesktopUpdateHandlers): void {
@@ -1010,46 +1023,42 @@ export class OmniDeskRuntime extends EventEmitter {
   }
 
   /**
-   * Captures a silent live screen observation (active window, open windows,
-   * UIAutomation elements, and screenshot unless NO_VISION is enabled) for
-   * automatic chat context on Windows hosts.
+   * Captures a fast, lightweight live screen observation (open windows list +
+   * screenshot unless NO_VISION is enabled) for automatic chat context on Windows
+   * without blocking on a full UIAutomation crawl of OmniDesk's own window.
    */
   private async captureChatScreenContext(noVision: boolean): Promise<{
     snapshot: ReturnType<WindowsDesktopDriver['getLastSnapshot']>;
     contextText: string;
   }> {
     const env = this.windowsDriver.getRuntimeMode();
-    if (env === 'unix-host') {
+    if (env === 'unix-host' && !this.windowsDriver.hasNativeCaptureProvider()) {
       return { snapshot: null, contextText: '' };
     }
 
     try {
-      const snap = await this.windowsDriver.getDesktopState({
-        include_ui_tree: true,
-        include_screenshot: !noVision,
-        no_vision: noVision,
-      });
+      const snap = await Promise.race([
+        this.windowsDriver.getDesktopState({
+          include_ui_tree: false,
+          include_screenshot: !noVision,
+          no_vision: noVision,
+        }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
+      ]);
+      if (!snap) {
+        return { snapshot: this.windowsDriver.getLastSnapshot(), contextText: '' };
+      }
       this.broadcast('snapshot', snap);
 
       const windowTitles = snap.windows
         .slice(0, 12)
         .map((w) => `${w.focused ? '[ACTIVE] ' : ''}${w.title} (${w.processName})`)
         .join('; ');
-      const elementsPreview = snap.uiTree
-        .slice(0, 25)
-        .map(
-          (el) =>
-            `${el.controlType}: "${el.name}"${el.value && !el.isPassword ? ` = "${el.value}"` : ''} @(${el.bounds.x},${el.bounds.y})`,
-        )
-        .join('\n');
 
       const contextText = [
-        `Live Windows desktop observation (${snap.resolution.width}x${snap.resolution.height}):`,
+        `Live desktop (${snap.resolution.width}x${snap.resolution.height}):`,
         `Active window: ${wrapUntrustedScreenData(snap.activeWindow)}`,
         windowTitles ? `Open windows: ${wrapUntrustedScreenData(windowTitles)}` : '',
-        elementsPreview
-          ? `Visible UI elements:\n${wrapUntrustedScreenData(elementsPreview)}`
-          : '',
       ]
         .filter(Boolean)
         .join('\n');
@@ -1105,6 +1114,7 @@ export class OmniDeskRuntime extends EventEmitter {
       source: 'text_chat',
       taskGoal: prompt.slice(0, 80),
       requiresForeground: false,
+      silentOverlay: true,
     });
 
     try {
@@ -1194,11 +1204,28 @@ export class OmniDeskRuntime extends EventEmitter {
         },
       });
 
+      if (lock.signal.aborted) {
+        return {
+          id: `aborted_${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          role: 'system',
+          text: '',
+        };
+      }
+
       return this.pushMessage({
         role: 'assistant',
         text: reply.text,
       });
     } catch (err) {
+      if (lock.signal.aborted) {
+        return {
+          id: `aborted_${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          role: 'system',
+          text: '',
+        };
+      }
       const msg = err instanceof Error ? err.message : String(err);
       return this.pushMessage({
         role: 'assistant',

@@ -17,6 +17,7 @@ export interface LockAcquireRequest {
   hostName?: string;
   taskGoal: string;
   requiresForeground?: boolean;
+  silentOverlay?: boolean;
   allowDuringPauseForUser?: boolean;
   parentTaskId?: string;
 }
@@ -214,8 +215,8 @@ export class PriorityArbiter extends EventEmitter {
       this.activeAbortController
     ) {
       const previousOverlay = this.state.overlayState;
-      if (req.requiresForeground && !this.state.pauseForUser) {
-        this.state.overlayState = 'foreground';
+      if (!this.state.pauseForUser) {
+        this.state.overlayState = req.requiresForeground ? 'foreground' : 'background';
         this.touch();
       }
       let released = false;
@@ -226,8 +227,7 @@ export class PriorityArbiter extends EventEmitter {
           if (released) return;
           released = true;
           if (this.state.activeTaskId === req.parentTaskId && !this.state.pauseForUser) {
-            this.state.overlayState =
-              previousOverlay === 'idle' ? 'background' : previousOverlay;
+            this.state.overlayState = previousOverlay;
             this.state.humanIdleYielding = false;
             this.touch();
           }
@@ -279,9 +279,11 @@ export class PriorityArbiter extends EventEmitter {
     this.state.activeTaskGoal = req.taskGoal;
     this.state.overlayState = this.state.pauseForUser
       ? 'waiting_for_user'
-      : req.requiresForeground
-        ? 'foreground'
-        : 'background';
+      : req.silentOverlay
+        ? 'idle'
+        : req.requiresForeground
+          ? 'foreground'
+          : 'background';
     this.touch();
 
     let released = false;
