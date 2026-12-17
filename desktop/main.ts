@@ -68,6 +68,7 @@ let embeddedServer: {
     };
     getSettings: () => {
       hostMode: 'direct' | 'delegate';
+      coSupportCursor?: boolean;
       updates: { channel: 'stable' | 'beta'; launchAtStartup: boolean };
     };
     getRecentMessages?: (limit?: number) => Array<{
@@ -75,6 +76,7 @@ let embeddedServer: {
       role: string;
       text: string;
       timestamp: string;
+      attachmentCount?: number;
     }>;
     getRecentActions?: (limit?: number) => Array<{
       id: string;
@@ -84,6 +86,15 @@ let embeddedServer: {
       startedAt: string;
       durationMs?: number;
     }>;
+    getLastAiCursor?: () => {
+      x: number;
+      y: number;
+      toX?: number;
+      toY?: number;
+      action: string;
+      label: string;
+      timestamp: string;
+    } | null;
     windowsDriver?: {
       setNativeCaptureProvider?: (
         provider: (options: {
@@ -100,6 +111,7 @@ let embeddedServer: {
             focused: boolean;
           }>;
           screenshotDataUrl?: string;
+          screenshotSize?: { width: number; height: number };
           resolution: { width: number; height: number };
           virtualBounds?: { x: number; y: number; width: number; height: number };
         }>,
