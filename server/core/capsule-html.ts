@@ -716,6 +716,11 @@ export function buildFloatingPillHtml(): string {
     background: var(--border);
     flex-shrink: 0;
   }
+  /* Compact (idle) representation: just status dot + label; expands on hover. */
+  .pill.compact { padding: 4px 12px; justify-content: center; }
+  .pill.compact > :not(#dragZone) { display: none !important; }
+  .pill.compact .drag-zone { -webkit-app-region: no-drag; cursor: default; padding-right: 0; }
+  .pill.compact .label { max-width: 110px; }
   button.model-chip {
     -webkit-app-region: no-drag;
     display: inline-flex;
@@ -887,7 +892,7 @@ export function buildFloatingPillHtml(): string {
     </div>
 
     <!-- Compact Always-on-Top Capsule -->
-    <div id="pill" class="pill" title="Drag left edge to move · Double-click status for Hard Stop">
+    <div id="pill" class="pill compact" title="Drag left edge to move · Double-click status for Hard Stop">
       <div id="dragZone" class="drag-zone">
         <span id="dot" class="dot"></span>
         <span id="label" class="label">Ready</span>
@@ -1515,6 +1520,23 @@ export function buildFloatingPillHtml(): string {
       }
     };
     window.__setExpandDirection('down');
+    var pillEl = document.getElementById('pill');
+    var hovering = false;
+    var isCompact = true;
+    function setCompact(c) {
+      if (c === isCompact) return;
+      isCompact = c;
+      pillEl.classList.toggle('compact', c);
+      if (window.omnideskPill && window.omnideskPill.setCompact) window.omnideskPill.setCompact(c);
+    }
+    stageEl.addEventListener('mouseenter', function() { hovering = true; setCompact(false); });
+    stageEl.addEventListener('mouseleave', function() { hovering = false; });
+    setInterval(function() {
+      if (isCompact || hovering || openPanel !== 'none') return;
+      var ae = document.activeElement;
+      if (ae && (ae.id === 'policySelect' || ae.id === 'promptInput')) return;
+      setCompact(true);
+    }, 900);
     var policySel = document.getElementById('policySelect');
     if (policySel) {
       policySel.addEventListener('change', function() {

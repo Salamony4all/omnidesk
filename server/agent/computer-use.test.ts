@@ -15,6 +15,8 @@ import {
   rankGoogleModels,
   resolveDesktopCoordinates,
   supportsGoogleLowThinking,
+  supportsNativeComputerUse,
+  buildGoogleInteractionComputerUseTool,
 } from './computer-use.ts';
 import { normalizeCdpAction } from '../drivers/cdp-driver.ts';
 import { runWithAbortAndTimeout } from './worker-brain.ts';
@@ -286,4 +288,32 @@ test('PriorityArbiter supports re-entrant child tool calls via parentTaskId whil
 
   parent.release();
   assert.equal(arbiter.getState().activeController, 'idle');
+});
+
+test('native Computer Use (Gemini 4 / 3.x) models and desktop tool declaration', () => {
+  assert.equal(supportsNativeComputerUse('gemini-4-hydrogen'), true);
+  assert.equal(supportsNativeComputerUse('gemini-3.5-flash-lite'), true);
+  assert.equal(supportsNativeComputerUse('gemini-4-live'), false);
+  assert.equal(supportsNativeComputerUse('gemini-2.5-flash'), false);
+  const tool = buildGoogleInteractionComputerUseTool();
+  assert.equal(tool.type, 'computer_use');
+  assert.equal(tool.environment, 'desktop');
+});
+
+test('mapComputerUseCallToOmniDeskAction handles the current Computer Use action set', () => {
+  const res = { width: 1000, height: 1000 };
+  const dbl = mapComputerUseCallToOmniDeskAction('double_click', { x: 500, y: 500, intent: 'open' }, res);
+  assert.equal(dbl?.toolName, 'desktop_action');
+  assert.equal(dbl?.args.action, 'double_click');
+  const typed = mapComputerUseCallToOmniDeskAction('type', { text: 'hi', press_enter: true }, res);
+  assert.equal(typed?.args.text, 'hi');
+  assert.equal(typed?.followUpActions?.length, 1);
+  const hk = mapComputerUseCallToOmniDeskAction('hotkey', { keys: ['control', 'c'] }, res);
+  assert.equal(hk?.args.action, 'hotkey');
+  const sc = mapComputerUseCallToOmniDeskAction('scroll', { x: 500, y: 500, direction: 'up', magnitude_in_pixels: 200 }, res);
+  assert.equal(sc?.args.delta, 200);
+  const dd = mapComputerUseCallToOmniDeskAction('drag_and_drop', { start_x: 0, start_y: 0, end_x: 1000, end_y: 1000 }, res);
+  assert.equal(dd?.args.action, 'drag');
+  const wt = mapComputerUseCallToOmniDeskAction('wait', { seconds: 2 }, res);
+  assert.equal(wt?.args.wait_ms, 2000);
 });

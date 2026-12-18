@@ -324,15 +324,16 @@ export function createDesktopOverlayController(
 
   // 2) Frameless transparent always-on-top Floating Capsule (Light default + Dark toggle)
   const pillWidth = Math.min(720, workArea.width - 32);
+  const compactWidth = 190;
   const collapsedHeight = 62;
   const actionsHeight = 286;
   const promptHeight = 440;
   const modelsHeight = 446;
 
   const pillWindow = new BrowserWindow({
-    x: Math.round(workArea.x + (workArea.width - pillWidth) / 2),
+    x: Math.round(workArea.x + (workArea.width - compactWidth) / 2),
     y: workArea.y + 8,
-    width: pillWidth,
+    width: compactWidth,
     height: collapsedHeight,
     transparent: true,
     backgroundColor: '#00000000',
@@ -424,7 +425,7 @@ export function createDesktopOverlayController(
       {
         x: bounds.x,
         y: nextY,
-        width: pillWidth,
+        width: bounds.width,
         height: targetHeight,
       },
       false,
@@ -447,6 +448,17 @@ export function createDesktopOverlayController(
     options.onPillVisibilityChanged?.(false);
   };
 
+  const handlePillCompact = (event: Electron.IpcMainEvent, compact: boolean) => {
+    if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
+    const bounds = pillWindow.getBounds();
+    const width = compact ? compactWidth : pillWidth;
+    const centerX = bounds.x + bounds.width / 2;
+    const wa = screen.getDisplayMatching(bounds).workArea;
+    const x = Math.min(Math.max(wa.x, Math.round(centerX - width / 2)), wa.x + wa.width - width);
+    pillWindow.setBounds({ x, y: bounds.y, width, height: bounds.height }, false);
+  };
+
+  ipcMain.on('omnidesk:pill-compact', handlePillCompact);
   ipcMain.on('omnidesk:pill-resize', handlePillResize);
   ipcMain.on('omnidesk:open-provider-settings', handleOpenSettings);
   ipcMain.on('omnidesk:open-console', handleOpenConsole);
@@ -553,6 +565,7 @@ export function createDesktopOverlayController(
     isPillVisible: () => !pillWindow.isDestroyed() && pillWindow.isVisible(),
     destroy: () => {
       if (edgeHideTimer) clearTimeout(edgeHideTimer);
+      ipcMain.removeListener('omnidesk:pill-compact', handlePillCompact);
       ipcMain.removeListener('omnidesk:pill-resize', handlePillResize);
       ipcMain.removeListener('omnidesk:open-provider-settings', handleOpenSettings);
       ipcMain.removeListener('omnidesk:open-console', handleOpenConsole);

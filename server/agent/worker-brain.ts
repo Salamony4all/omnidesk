@@ -15,7 +15,10 @@ import {
   buildAnthropicTools,
   buildGoogleComputerUseTools,
   buildGoogleInteractionTools,
+  buildGoogleInteractionComputerUseTool,
+  NATIVE_COMPUTER_USE_ACTIONS,
   buildOpenAiTools,
+  supportsNativeComputerUse,
   isDedicatedComputerUseModel,
   mapComputerUseCallToOmniDeskAction,
   supportsGoogleLowThinking,
@@ -433,7 +436,17 @@ export class WorkerBrain {
     model: string,
     input: WorkerPromptInput,
   ): Promise<{ text: string; stepsExecuted: number }> {
-    const tools = input.onExecuteTool ? buildGoogleInteractionTools() : undefined;
+    const nativeComputerUse = Boolean(input.onExecuteTool) && supportsNativeComputerUse(model);
+    let useNativeCU = nativeComputerUse;
+    const buildTools = () =>
+      input.onExecuteTool
+        ? [
+            ...buildGoogleInteractionTools(),
+            ...(useNativeCU ? [buildGoogleInteractionComputerUseTool()] : []),
+          ]
+        : undefined;
+    let tools = buildTools();
+    let latestSnapshot: DesktopSnapshot | null | undefined = input.snapshot;
     const { limit: maxSteps, unlimited } = resolveEffectiveMaxSteps(
       input.maxSteps,
       input.settings.maxSteps,
@@ -523,6 +536,13 @@ export class WorkerBrain {
             step -= 1;
             continue;
           }
+          if (useNativeCU && /computer[_ ]?use|environment/i.test(msg)) {
+            // Model/API rejected the native computer_use tool: keep OmniDesk's own tools.
+            useNativeCU = false;
+            tools = buildTools();
+            step -= 1;
+            continue;
+          }
           if (useTools && /tool|function/i.test(msg)) {
             useTools = false;
             step -= 1;
@@ -563,8 +583,43 @@ export class WorkerBrain {
           call.arguments && typeof call.arguments === 'object' ? call.arguments : {};
 
         let execRes: AgentToolExecutionResult;
+        let mappedCU: ReturnType<typeof mapComputerUseCallToOmniDeskAction> = null;
+        let safetyAck = false;
         try {
-          execRes = await input.onExecuteTool(call.name, callArgs);
+          const sd = (callArgs as { safety_decision?: { decision?: string; explanation?: string } })
+            .safety_decision;
+          const decision = String(sd?.decision ?? '').toLowerCase();
+          if (useNativeCU && NATIVE_COMPUTER_USE_ACTIONS.has(call.name)) {
+            if (decision === 'block' || decision === 'blocked') {
+              throw new Error(`Blocked by Gemini safety system: ${sd?.explanation ?? 'action not allowed'}`);
+            }
+            if (decision === 'require_confirmation') {
+              if (input.settings.safetyPolicy !== 'full') {
+                const ask = await input.onExecuteTool('pause_for_user', {
+                  message: `Gemini asks you to confirm: ${sd?.explanation ?? call.name}`,
+                });
+                if (!ask.ok) throw new Error('User did not confirm the flagged action.');
+              }
+              safetyAck = true;
+            }
+            mappedCU = mapComputerUseCallToOmniDeskAction(
+              call.name,
+              callArgs,
+              latestSnapshot?.resolution ?? { width: 1920, height: 1080 },
+              latestSnapshot?.virtualBounds,
+            );
+          }
+          if (mappedCU) {
+            execRes = await input.onExecuteTool(mappedCU.toolName, mappedCU.args);
+            if (execRes.ok && mappedCU.followUpActions?.length) {
+              for (const nextAct of mappedCU.followUpActions) {
+                execRes = await input.onExecuteTool(nextAct.toolName, nextAct.args);
+                if (!execRes.ok) break;
+              }
+            }
+          } else {
+            execRes = await input.onExecuteTool(call.name, callArgs);
+          }
         } catch (err) {
           execRes = {
             ok: false,
@@ -572,10 +627,11 @@ export class WorkerBrain {
             data: { error: err instanceof Error ? err.message : String(err) },
           };
         }
+        if (execRes.snapshot) latestSnapshot = execRes.snapshot;
 
         const verdict = loopGuard.record({
-          toolName: call.name,
-          args: callArgs,
+          toolName: mappedCU ? mappedCU.toolName : call.name,
+          args: mappedCU ? mappedCU.args : callArgs,
           ok: execRes.ok,
           error: typeof execRes.data?.error === 'string' ? execRes.data.error : undefined,
           exitCode: typeof execRes.data?.exitCode === 'number' ? execRes.data.exitCode : undefined,
@@ -587,12 +643,13 @@ export class WorkerBrain {
           };
         }
 
-        const resultJson = JSON.stringify(
-          buildCompactToolPayload(
+        const resultJson = JSON.stringify({
+          ...buildCompactToolPayload(
             execRes,
             verdict.action === 'warn' ? `${verdict.reason} ${verdict.hint ?? ''}`.trim() : undefined,
           ),
-        );
+          ...(safetyAck && execRes.ok ? { safety_acknowledgement: true } : {}),
+        });
         const postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
 
         if (postImg) {

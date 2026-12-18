@@ -470,6 +470,34 @@ export function buildGoogleInteractionTools(): Array<Record<string, unknown>> {
   }));
 }
 
+/**
+ * True for models that support the native `computer_use` tool through the Interactions API
+ * (Gemini 4 family, 3.8 Flash, 3.5 Flash-Lite, 3 Flash Preview) — see
+ * https://ai.google.dev/gemini-api/docs/computer-use#model-versions
+ */
+export function supportsNativeComputerUse(modelId: string | undefined | null): boolean {
+  if (!modelId) return false;
+  const id = modelId.trim().toLowerCase();
+  if (/live|tts|image|embedding|audio|transcribe|robotics|omni|gemma/.test(id)) return false;
+  return /^gemini-(4-(carbon|neon|hydrogen)|3\.8-flash|3\.5-flash-lite|3-flash-preview)/.test(id);
+}
+
+/** Native Interactions-API computer use tool targeting the Windows desktop environment. */
+export function buildGoogleInteractionComputerUseTool(): Record<string, unknown> {
+  return {
+    type: 'computer_use',
+    environment: 'desktop',
+    enable_prompt_injection_detection: true,
+  };
+}
+
+/** Names of Computer Use actions (current + legacy) that must be translated to OmniDesk actions. */
+export const NATIVE_COMPUTER_USE_ACTIONS: ReadonlySet<string> = new Set([
+  'click', 'double_click', 'triple_click', 'right_click', 'middle_click', 'move',
+  'type', 'press_key', 'hotkey', 'scroll', 'drag_and_drop', 'wait', 'take_screenshot',
+  'navigate', 'go_back', 'go_forward',
+]);
+
 export function buildGoogleComputerUseTools(): Array<Record<string, unknown>> {
   return [
     {
@@ -518,6 +546,62 @@ export function mapComputerUseCallToOmniDeskAction(
   virtualBounds?: VirtualScreenBounds,
 ): MappedOmniDeskAction | null {
   switch (name) {
+    // ---- Current Computer Use action set (Gemini 4 / 3.x, desktop environment) ----
+    case 'click':
+    case 'double_click':
+    case 'right_click':
+    case 'middle_click':
+    case 'move': {
+      const pt = denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution, virtualBounds);
+      return {
+        toolName: 'desktop_action',
+        args: { action: name, x: pt.x, y: pt.y },
+        ...(typeof args.intent === 'string' ? { note: args.intent } : {}),
+      };
+    }
+    case 'triple_click': {
+      const pt = denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution, virtualBounds);
+      return {
+        toolName: 'desktop_action',
+        args: { action: 'double_click', x: pt.x, y: pt.y },
+        followUpActions: [{ toolName: 'desktop_action', args: { action: 'click', x: pt.x, y: pt.y } }],
+      };
+    }
+    case 'type': {
+      const text = typeof args.text === 'string' ? args.text : '';
+      const followUpActions: Array<{ toolName: string; args: Record<string, unknown> }> = [];
+      if (args.press_enter === true) {
+        followUpActions.push({ toolName: 'desktop_action', args: { action: 'hotkey', keys: 'Enter' } });
+      }
+      return {
+        toolName: 'desktop_action',
+        args: { action: 'type', text },
+        ...(followUpActions.length ? { followUpActions } : {}),
+      };
+    }
+    case 'press_key': {
+      const key = typeof args.key === 'string' ? args.key : '';
+      return {
+        toolName: 'desktop_action',
+        args: { action: 'hotkey', keys: normalizeComputerUseKeys(key) || 'Enter' },
+      };
+    }
+    case 'hotkey': {
+      const raw = Array.isArray(args.keys)
+        ? args.keys.map(String).join('+')
+        : typeof args.keys === 'string'
+          ? args.keys
+          : '';
+      return {
+        toolName: 'desktop_action',
+        args: { action: 'hotkey', keys: normalizeComputerUseKeys(raw) || 'Enter' },
+      };
+    }
+    case 'take_screenshot': {
+      return { toolName: 'observe_screen', args: {} };
+    }
+
+    // ---- Legacy (computer-use-preview) action set ----
     case 'click_at': {
       const pt = denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution, virtualBounds);
       return {
@@ -574,10 +658,11 @@ export function mapComputerUseCallToOmniDeskAction(
         args: { action: 'hotkey', keys: normalizeComputerUseKeys(rawKeys) || 'Enter' },
       };
     }
+    case 'scroll':
     case 'scroll_document':
     case 'scroll_at': {
       const direction = String(args.direction || 'down').toLowerCase();
-      const magnitude = Number(args.magnitude) || 400;
+      const magnitude = Number(args.magnitude_in_pixels ?? args.magnitude) || 400;
       const isHorizontal = direction === 'left' || direction === 'right';
       const hasCoords = args.x !== undefined && args.y !== undefined;
       const pt = hasCoords
@@ -595,10 +680,15 @@ export function mapComputerUseCallToOmniDeskAction(
       };
     }
     case 'drag_and_drop': {
-      const from = denormalizeComputerUseCoords(Number(args.x), Number(args.y), resolution, virtualBounds);
+      const from = denormalizeComputerUseCoords(
+        Number(args.start_x ?? args.x),
+        Number(args.start_y ?? args.y),
+        resolution,
+        virtualBounds,
+      );
       const to = denormalizeComputerUseCoords(
-        Number(args.destination_x ?? args.to_x),
-        Number(args.destination_y ?? args.to_y),
+        Number(args.end_x ?? args.destination_x ?? args.to_x),
+        Number(args.end_y ?? args.destination_y ?? args.to_y),
         resolution,
         virtualBounds,
       );
@@ -617,6 +707,13 @@ export function mapComputerUseCallToOmniDeskAction(
       return {
         toolName: 'desktop_action',
         args: { action: 'wait', wait_ms: 5000 },
+      };
+    }
+    case 'wait': {
+      const seconds = Math.min(30, Math.max(0, Number(args.seconds) || 1));
+      return {
+        toolName: 'desktop_action',
+        args: { action: 'wait', wait_ms: Math.round(seconds * 1000) },
       };
     }
     case 'navigate': {
