@@ -1,4 +1,7 @@
-## OmniDesk MCP v1.4.0
+## OmniDesk MCP v1.4.1
+
+- Safety policy dropdown (incl. Full access) in the console and capsule.
+- Blue glowing full-screen overlay; capsule now starts top-center and hides while the console is open.
 
 **Live Screen now works independently of Live Voice.** Share your screen without microphone input, audio playback, or live tool execution. Screen sharing still sends changed frames to Gemini and requires a Google AI key.
 
@@ -17,6 +20,6 @@
 
 ### Update on Windows
 
-**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.4.0.exe`.
+**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.4.1.exe`.
 
-**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.4.0.exe`.
+**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.4.1.exe`.
