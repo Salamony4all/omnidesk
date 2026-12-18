@@ -899,7 +899,12 @@ export function buildFloatingPillHtml(): string {
         <span>▾</span>
       </button>
       <button id="promptBtn" type="button" class="ctrl icon-only" title="Chat preview & prompt">⌘</button>
-      <span id="controlOwner" style="max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+      <span id="controlOwner" style="max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+      <select id="policySelect" title="Automation safety policy" style="background:transparent;color:inherit;border:none;font:inherit;cursor:pointer;outline:none">
+        <option value="full">Full access</option>
+        <option value="confirm_risky">Confirm risky</option>
+        <option value="read_only">Read only</option>
+      </select>
       <button id="screenToggle" type="button" class="ctrl" disabled>Screen off</button>
       <button id="voiceToggle" type="button" class="ctrl" disabled>Voice off</button>
       <button id="pauseBtn" type="button" class="ctrl">Pause</button>
@@ -918,8 +923,12 @@ export function buildFloatingPillHtml(): string {
         var state = event.data;
         if (!state || typeof state !== 'object') return;
         var owner = document.getElementById('controlOwner');
-        owner.textContent = state.owner + ' · ' + state.policy;
-        owner.title = owner.textContent;
+        owner.textContent = state.owner;
+        owner.title = state.owner + ' · ' + state.policy;
+        var polSel = document.getElementById('policySelect');
+        if (polSel && state.policyValue && polSel.value !== state.policyValue && document.activeElement !== polSel) {
+          polSel.value = state.policyValue;
+        }
         ['voice','screen'].forEach(function(key) {
           var btn = document.getElementById(key + 'Toggle');
           var name = key === 'voice' ? 'Voice' : 'Screen';
@@ -1505,6 +1514,17 @@ export function buildFloatingPillHtml(): string {
         stageEl.classList.toggle('expand-down', dir === 'down');
       }
     };
+    window.__setExpandDirection('down');
+    var policySel = document.getElementById('policySelect');
+    if (policySel) {
+      policySel.addEventListener('change', function() {
+        fetch(API + '/api/settings', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ safetyPolicy: policySel.value }),
+        }).catch(function() {});
+      });
+    }
     window.__animateCapsuleEnter = function() {
       if (!stageEl) return;
       stageEl.classList.remove('entering');

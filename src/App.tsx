@@ -695,7 +695,11 @@ export default function App() {
             onAbortAll={handleAbortAll}
           />
 
-          <ControlStrip arbiter={bootstrap.arbiter} live={liveControls} />
+          <ControlStrip
+            arbiter={bootstrap.arbiter}
+            live={liveControls}
+            onChangeSafetyPolicy={handleChangeSafetyPolicy}
+          />
           <SessionsDrawer
             open={sessionsOpen}
             onClose={() => setSessionsOpen(false)}

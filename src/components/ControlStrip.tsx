@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { AudioLines, Monitor, ShieldCheck } from 'lucide-react';
-import type { ArbiterState } from '../../shared/types.ts';
+import type { ArbiterState, SafetyPolicy } from '../../shared/types.ts';
 import { controlLabel } from '../../shared/control-status.ts';
 
 export interface LiveControls {
@@ -21,10 +21,12 @@ export function ControlStrip({
   arbiter,
   live,
   compact = false,
+  onChangeSafetyPolicy,
 }: {
   arbiter: ArbiterState;
   live: LiveControls;
   compact?: boolean;
+  onChangeSafetyPolicy?: (policy: SafetyPolicy) => void;
 }) {
   const policy = { full: 'Full', confirm_risky: 'Confirm risky', read_only: 'Read only' }[
     arbiter.safetyPolicy
@@ -43,6 +45,7 @@ export function ControlStrip({
     screen: live.screen,
     observing,
     policy,
+    policyValue: arbiter.safetyPolicy,
     owner: controlLabel(arbiter),
     blockVoice: blocked,
     blockScreen: live.noVision || arbiter.hardStopped,
@@ -96,7 +99,20 @@ export function ControlStrip({
       </div>
       <span className="inline-flex items-center gap-1" title="Automation safety policy">
         <ShieldCheck size={13} />
-        {policy}
+        {onChangeSafetyPolicy ? (
+          <select
+            aria-label="Automation safety policy"
+            value={arbiter.safetyPolicy}
+            onChange={(e) => onChangeSafetyPolicy(e.target.value as SafetyPolicy)}
+            className="cursor-pointer bg-transparent font-medium focus:outline-none"
+          >
+            <option value="full">Full access (no confirmations)</option>
+            <option value="confirm_risky">Confirm risky</option>
+            <option value="read_only">Read only</option>
+          </select>
+        ) : (
+          policy
+        )}
       </span>
       {!compact && (
         <span className="flex-1 truncate text-zinc-500">

@@ -255,6 +255,15 @@ function createMainWindow(startMinimized = false): void {
     return { action: 'deny' };
   });
 
+  // The floating capsule is only shown while the full console is not on screen.
+  const syncCapsuleWithConsole = (consoleVisible: boolean) => {
+    overlayController?.setPillVisible(!consoleVisible);
+  };
+  mainWindow.on('show', () => syncCapsuleWithConsole(true));
+  mainWindow.on('restore', () => syncCapsuleWithConsole(true));
+  mainWindow.on('hide', () => syncCapsuleWithConsole(false));
+  mainWindow.on('minimize', () => syncCapsuleWithConsole(false));
+
   // Minimize to Windows System Tray while keeping MCP Streamable HTTP server running
   mainWindow.on('close', (event) => {
     if (!isQuitting) {

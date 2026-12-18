@@ -102,16 +102,16 @@ function buildEdgeGlowHtml(): string {
     border: 0px solid transparent;
   }
   #frame.background {
-    border: 3px solid rgba(245, 158, 11, 0.78);
-    box-shadow: inset 0 0 10px rgba(245, 158, 11, 0.25);
+    border: 3px solid rgba(59, 130, 246, 0.7);
+    box-shadow: inset 0 0 28px rgba(59, 130, 246, 0.35);
   }
-  #frame.foreground {
-    border: 4px solid rgba(251, 191, 36, 0.95);
-    box-shadow: inset 0 0 42px rgba(245, 158, 11, 0.45);
+  #frame.foreground, #frame.waiting_for_user {
+    border: 4px solid rgba(96, 165, 250, 0.98);
+    animation: edgeGlow 2.2s ease-in-out infinite;
   }
-  #frame.waiting_for_user {
-    border: 4px solid rgba(96, 165, 250, 0.95);
-    box-shadow: inset 0 0 46px rgba(59, 130, 246, 0.5);
+  @keyframes edgeGlow {
+    0%, 100% { box-shadow: inset 0 0 40px rgba(59, 130, 246, 0.55), inset 0 0 90px rgba(37, 99, 235, 0.3); }
+    50% { box-shadow: inset 0 0 70px rgba(96, 165, 250, 0.85), inset 0 0 140px rgba(37, 99, 235, 0.5); }
   }
   #frame.hard_stopped {
     border: 3px solid rgba(239, 68, 68, 0.85);
@@ -312,6 +312,14 @@ export function createDesktopOverlayController(
   if (typeof edgeWindow.setContentProtection === 'function') {
     edgeWindow.setContentProtection(true);
   }
+  // Windows can clamp new windows to the work area (leaving the taskbar strip uncovered); force full display bounds.
+  const fitEdgeToScreen = () => {
+    if (edgeWindow.isDestroyed()) return;
+    const b = screen.getPrimaryDisplay().bounds;
+    edgeWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height }, false);
+  };
+  fitEdgeToScreen();
+  edgeWindow.on('show', fitEdgeToScreen);
   edgeWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildEdgeGlowHtml())}`);
 
   // 2) Frameless transparent always-on-top Floating Capsule (Light default + Dark toggle)
@@ -322,8 +330,8 @@ export function createDesktopOverlayController(
   const modelsHeight = 446;
 
   const pillWindow = new BrowserWindow({
-    x: workArea.x + workArea.width - pillWidth - 16,
-    y: workArea.y + workArea.height - collapsedHeight - 16,
+    x: Math.round(workArea.x + (workArea.width - pillWidth) / 2),
+    y: workArea.y + 8,
     width: pillWidth,
     height: collapsedHeight,
     transparent: true,
@@ -357,7 +365,7 @@ export function createDesktopOverlayController(
 
   // Resize frameless transparent capsule cleanly upward (or downward near top screen edge)
   // while keeping the pill bar anchored at its exact screen Y so hover never flickers.
-  let currentExpandDirection: 'up' | 'down' = 'up';
+  let currentExpandDirection: 'up' | 'down' = 'down';
 
   const handlePillResize = (
     event: Electron.IpcMainEvent,
