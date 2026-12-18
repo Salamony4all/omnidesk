@@ -36,6 +36,7 @@ let embeddedServer: {
         activeController: string;
         activeHostName: string | null;
         overlayState: 'idle' | 'background' | 'foreground' | 'waiting_for_user';
+        safetyPolicy?: 'full' | 'confirm_risky' | 'read_only';
         hardStopped: boolean;
         hostPausedByUser: boolean;
         humanIdleYielding: boolean;
@@ -68,6 +69,7 @@ let embeddedServer: {
     };
     getSettings: () => {
       hostMode: 'direct' | 'delegate';
+      safetyPolicy?: 'full' | 'confirm_risky' | 'read_only';
       coSupportCursor?: boolean;
       updates: { channel: 'stable' | 'beta'; launchAtStartup: boolean };
     };
@@ -700,7 +702,7 @@ app.whenReady().then(async () => {
         hostPausedByUser: state.hostPausedByUser,
         humanIdleYielding: state.humanIdleYielding,
         waitingMessage: state.pauseForUser?.message ?? null,
-        safetyPolicy: state.safetyPolicy,
+        safetyPolicy: state.safetyPolicy ?? settings?.safetyPolicy,
         hostMode: settings?.hostMode ?? 'direct',
         chatBusy: state.activeController === 'text_chat',
         isInAction:
