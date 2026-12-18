@@ -16,6 +16,7 @@ import type {
   ProviderId,
   SafetyPolicy,
 } from '../../shared/types.ts';
+import { modelSetup } from '../../shared/control-status.ts';
 import { useProviders } from '../context/ProviderContext.tsx';
 
 const PROVIDER_ORDER: ProviderId[] = [
@@ -100,14 +101,14 @@ export function FloatingStatusPill({
           : isBackground
             ? 'Background'
             : arbiter.hostPausedByUser
-              ? 'Paused'
-              : 'Ready';
+              ? 'Host paused'
+              : modelSetup(providerState) ? 'Setup' : 'Ready';
 
   const dotClass = isHardStopped
     ? 'bg-red-500'
     : isWaiting
       ? 'bg-sky-500'
-      : arbiter.humanIdleYielding || isForeground || isBackground || arbiter.hostPausedByUser
+      : arbiter.humanIdleYielding || isForeground || isBackground || arbiter.hostPausedByUser || modelSetup(providerState)
         ? 'bg-amber-500'
         : 'bg-emerald-500';
 
@@ -150,7 +151,7 @@ export function FloatingStatusPill({
                 }`}
               >
                 {isPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-                {isPaused ? 'Resume' : 'Pause'}
+                {isHardStopped ? 'Clear hard stop' : isPaused ? 'Resume host' : 'Pause host'}
               </button>
               <button
                 type="button"

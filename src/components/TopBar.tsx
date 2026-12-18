@@ -18,7 +18,6 @@ interface TopBarProps {
   version: string;
   arbiter: ArbiterState;
   updateState: UpdateState;
-  liveVoiceActive: boolean;
   onAbortAll: () => void;
 }
 
@@ -35,7 +34,6 @@ export function TopBar({
   version,
   arbiter,
   updateState,
-  liveVoiceActive,
   onAbortAll,
 }: TopBarProps) {
   const hasUpdate = updateState.status === 'downloaded' || updateState.status === 'available';
@@ -127,16 +125,6 @@ export function TopBar({
           <div className="hidden sm:block">
             <HeaderModelDropdown onOpenProviderSettings={() => onSelectTab('settings')} />
           </div>
-
-          {liveVoiceActive && (
-            <span
-              className="hidden lg:inline-flex items-center gap-1 text-[11px] font-mono text-sky-600 dark:text-sky-400 px-1.5"
-              title="Live Voice active"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-sky-500" aria-hidden="true" />
-              Mic
-            </span>
-          )}
 
           <button
             type="button"

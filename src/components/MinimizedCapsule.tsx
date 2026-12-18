@@ -1,3 +1,4 @@
+import { ControlStrip, type LiveControls } from './ControlStrip.tsx';
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -70,6 +71,7 @@ const BADGE_TEXT_TONES: Record<ProviderId, string> = {
 };
 
 interface MinimizedCapsuleProps {
+  live: LiveControls;
   arbiter: ArbiterState;
   messages: ChatStreamItem[];
   recentActions: LiveActionStep[];
@@ -96,6 +98,7 @@ interface MinimizedCapsuleProps {
 }
 
 export function MinimizedCapsule({
+  live,
   arbiter,
   messages,
   recentActions,
@@ -358,6 +361,7 @@ export function MinimizedCapsule({
           }}
         />
 
+        <ControlStrip arbiter={arbiter} live={live} compact />
         {/* Main Floating Capsule Bar */}
         <div
           onDoubleClick={(e) => {
@@ -482,8 +486,8 @@ export function MinimizedCapsule({
           <button
             type="button"
             onClick={isHardStopped ? onResumeHardStop : onTogglePauseHost}
-            aria-label={isPaused ? 'Resume automation' : 'Pause automation'}
-            title={isPaused ? 'Resume' : 'Pause Host'}
+            aria-label={isHardStopped ? 'Clear hard stop' : isPaused ? 'Resume MCP host' : 'Pause MCP host'}
+            title={isHardStopped ? 'Clear hard stop' : isPaused ? 'Resume MCP host' : 'Pause MCP host'}
             className={`p-1.5 rounded-full transition-colors shrink-0 ${
               isPaused
                 ? 'text-emerald-600 bg-emerald-50 dark:text-emerald-400 dark:bg-emerald-500/15'

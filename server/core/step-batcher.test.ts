@@ -80,6 +80,8 @@ test('executeStepBatch runs sequential steps and halts immediately on DEVIATION'
   assert.equal(res.ok, false);
   assert.equal(res.completedAll, false);
   assert.equal(res.stoppedReason, 'deviation');
+  assert.deepEqual(res.recovery?.reviewSteps, [2]);
+  assert.equal(res.recovery?.firstUnattemptedStep, 3);
   assert.equal(res.executedSteps, 2);
   assert.deepEqual(executed, [0, 1]);
 });
@@ -106,6 +108,8 @@ test('executeStepBatch respects AbortSignal mid-batch', async () => {
   });
 
   assert.equal(res.stoppedReason, 'aborted');
+  assert.equal(res.recovery?.firstUnattemptedStep, 2);
+  assert.equal(res.recovery?.lastVerifiedStep, null);
   assert.equal(res.executedSteps, 1);
   assert.equal(res.completedAll, false);
 });

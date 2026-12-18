@@ -836,7 +836,7 @@ export function buildFloatingPillHtml(): string {
       </div>
       <div class="prompt-body">
         <div id="chatFeed" class="chat-feed">
-          <div class="chat-empty">Ask anything — OmniDesk sees your screen and acts directly.</div>
+          <div class="chat-empty">Describe a task for OmniDesk. Screen sharing is optional.</div>
         </div>
         <form id="promptForm" class="composer-box">
           <div id="attStrip" class="att-strip"></div>
@@ -899,6 +899,9 @@ export function buildFloatingPillHtml(): string {
         <span>▾</span>
       </button>
       <button id="promptBtn" type="button" class="ctrl icon-only" title="Chat preview & prompt">⌘</button>
+      <span id="controlOwner" style="max-width:110px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+      <button id="screenToggle" type="button" class="ctrl" disabled>Screen off</button>
+      <button id="voiceToggle" type="button" class="ctrl" disabled>Voice off</button>
       <button id="pauseBtn" type="button" class="ctrl">Pause</button>
       <button id="stopBtn" type="button" class="ctrl stop">Stop</button>
       <button id="openBtn" type="button" class="ctrl icon-only" title="Open OmniDesk Console">↗</button>
@@ -908,6 +911,33 @@ export function buildFloatingPillHtml(): string {
 
   <script>
     var API = '';
+    if (window.omnideskPill && window.BroadcastChannel) {
+      var controls = new BroadcastChannel('omni-desktop-controls');
+      var setupShown = false;
+      controls.onmessage = function(event) {
+        var state = event.data;
+        if (!state || typeof state !== 'object') return;
+        var owner = document.getElementById('controlOwner');
+        owner.textContent = state.owner + ' · ' + state.policy;
+        owner.title = owner.textContent;
+        ['voice','screen'].forEach(function(key) {
+          var btn = document.getElementById(key + 'Toggle');
+          var name = key === 'voice' ? 'Voice' : 'Screen';
+          btn.textContent = name + (state[key + 'Pending'] ? '…' : state[key] ? ' on' : ' off');
+          btn.disabled = !state[key] && (key === 'voice' ? state.blockVoice : state.blockScreen);
+          btn.setAttribute('aria-pressed', String(state[key]));
+          btn.classList.toggle('resume', state[key]);
+          btn.title = key === 'screen' && state.observing ? 'View only · Stop sharing' :
+            (state[key] ? 'Stop Live ' : 'Start Live ') + name;
+        });
+        if (state.setup && !setupShown) window.omnideskPill.openConsole();
+        setupShown = Boolean(state.setup);
+      };
+      ['voice','screen'].forEach(function(key) {
+        document.getElementById(key + 'Toggle').onclick = function() { controls.postMessage(key); };
+      });
+      controls.postMessage('sync');
+    }
     var current = {
       overlayState: 'idle',
       hardStopped: false,
@@ -1407,7 +1437,7 @@ export function buildFloatingPillHtml(): string {
       } else if (current.hostPausedByUser) {
         pill.classList.add('background');
         dot.classList.add('amber');
-        label.textContent = 'Paused';
+        label.textContent = 'Host paused';
         pauseBtn.textContent = 'Resume';
         pauseBtn.classList.add('resume');
       } else {
@@ -1415,7 +1445,12 @@ export function buildFloatingPillHtml(): string {
         pauseBtn.textContent = 'Pause';
       }
 
+      pauseBtn.textContent = current.hardStopped ? 'Resume' : current.hostPausedByUser ? 'Resume host' : 'Pause host';
       var prov = getActiveProviderItem();
+      if (label.textContent === 'Ready' && (!prov || prov.status !== 'verified' || !prov.selectedModel)) {
+        label.textContent = 'Setup';
+        dot.classList.add('amber');
+      }
       if (prov && current.providers) {
         chipBadge.textContent = prov.badge;
         chipModel.textContent = current.providers.activeModel || prov.selectedModel || 'Model';

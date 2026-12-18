@@ -21,6 +21,7 @@ import type {
 import { upsertLiveAction } from '../shared/action-stream.ts';
 import { TopBar, type ConsoleTab, type ThemeMode } from './components/TopBar.tsx';
 import { ConsoleView } from './components/ConsoleView.tsx';
+import { ControlStrip, type LiveControls } from './components/ControlStrip.tsx';
 import { MinimizedCapsule } from './components/MinimizedCapsule.tsx';
 import { InspectorDrawer } from './components/InspectorDrawer.tsx';
 import { SessionsDrawer } from './components/SessionsDrawer.tsx';
@@ -33,6 +34,7 @@ const THEME_STORAGE_KEY = 'omnidesk_theme';
 
 export default function App() {
   const [bootstrap, setBootstrap] = useState<ConsoleBootstrapState | null>(null);
+  const [liveSetup, setLiveSetup] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ConsoleTab>(() => {
     if (typeof window !== 'undefined') {
@@ -603,6 +605,33 @@ export default function App() {
     );
   }
 
+  const googleConfigured = bootstrap.settings.keyStatus.geminiConfigured ||
+    Object.values(bootstrap.providers.providers.google.slots).some(slot => slot?.configured);
+  const toggleLive = (screen: boolean) => {
+    const starting = screen ? !voice.liveScreenActive : !voice.liveActive;
+    if (starting && (bootstrap.arbiter.hardStopped || (screen ? visionDisabled : bootstrap.arbiter.activeController === 'mcp_host'))) return;
+    if (starting && !googleConfigured && !voice.liveActive && !voice.liveScreenActive) {
+      setLiveSetup(screen ? 'Live Screen' : 'Live Voice');
+      return;
+    }
+    setLiveSetup(null);
+    void (screen ? voice.toggleLiveScreen() : voice.toggleLiveVoice());
+  };
+  const liveControls: LiveControls = {
+    voice: voice.liveActive, screen: voice.liveScreenActive, noVision: visionDisabled,
+    voicePending: voice.liveActive && !voice.voiceReady,
+    screenPending: voice.liveScreenActive && !voice.screenStats,
+    tools: bootstrap.settings.voice.liveToolControl !== false,
+    toggleVoice: () => toggleLive(false), toggleScreen: () => toggleLive(true),
+    setup: googleConfigured ? null : liveSetup,
+    dismiss: () => setLiveSetup(null),
+    openSettings: () => {
+      setLiveSetup(null);
+      setCapsuleMode(false);
+      setActiveTab('settings');
+    },
+  };
+
   const handleToggleHostMode = async (hostMode: HostOperatingMode) => {
     await handleSaveSettings({ hostMode });
   };
@@ -620,6 +649,7 @@ export default function App() {
     >
       {capsuleMode ? (
         <MinimizedCapsule
+          live={liveControls}
           arbiter={bootstrap.arbiter}
           messages={bootstrap.messages.slice(-12)}
           recentActions={bootstrap.recentActions ?? []}
@@ -662,10 +692,10 @@ export default function App() {
             version={bootstrap.version}
             arbiter={bootstrap.arbiter}
             updateState={bootstrap.updateState}
-            liveVoiceActive={voice.liveActive}
             onAbortAll={handleAbortAll}
           />
 
+          <ControlStrip arbiter={bootstrap.arbiter} live={liveControls} />
           <SessionsDrawer
             open={sessionsOpen}
             onClose={() => setSessionsOpen(false)}
@@ -711,8 +741,8 @@ export default function App() {
                   liveToolStatus={voice.liveToolStatus}
                   noVision={visionDisabled}
                   onTogglePtt={voice.togglePtt}
-                  onToggleLiveVoice={voice.toggleLiveVoice}
-                  onToggleLiveScreen={voice.toggleLiveScreen}
+                  onToggleLiveVoice={liveControls.toggleVoice}
+                  onToggleLiveScreen={liveControls.toggleScreen}
                   composerValue={composerValue}
                   onComposerChange={setComposerValue}
                   showFloatingPill={bootstrap.environment !== 'packaged-exe'}

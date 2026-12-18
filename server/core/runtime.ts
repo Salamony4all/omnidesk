@@ -1089,9 +1089,13 @@ export class OmniDeskRuntime extends EventEmitter {
         case 'browser_cdp_control': {
           const cdpRes: BrowserCdpResult = await this.cdpDriver.execute({
             ...(args as unknown as BrowserCdpArgs),
+            signal: lock.signal,
             no_vision: noVision,
           });
 
+          if (cdpRes.controlAvailable === false && (expectSpec || ctx.parentTaskId)) {
+            throw new Error(cdpRes.title);
+          }
           if (expectSpec) {
             verification = await this.uiCompiler.verifyExpectation({
               expect: expectSpec,
@@ -1220,7 +1224,10 @@ export class OmniDeskRuntime extends EventEmitter {
 
       const durationMs = Date.now() - startMs;
       const summary = summarizeResult(toolName, result, verification);
-      const status = verification && !verification.verified ? 'deviation' : 'completed';
+      const outcome = result as {ok?:boolean; stoppedReason?:string} | undefined;
+      const status = lock.signal.aborted || outcome?.stoppedReason === 'aborted' ? 'aborted'
+        : (verification && !verification.verified) || outcome?.stoppedReason === 'deviation' ? 'deviation'
+        : outcome?.ok === false ? 'error' : 'completed';
 
       this.recordLiveAction({
         id: liveActionId,
@@ -1495,6 +1502,7 @@ export class OmniDeskRuntime extends EventEmitter {
     const stepsLog: string[] = [];
 
     const nav = await this.cdpDriver.execute({
+      signal,
       action: 'navigate',
       url,
       capture_console: true,
@@ -1839,6 +1847,7 @@ function summarizeResult(
     return String(r.message || `Stopped server PID ${r.pid}.`);
   }
   if (toolName === 'browser_cdp_control') {
+    if (r.controlAvailable === false) return String(r.title);
     return `Chrome CDP ${r.action} on ${r.url} ("${r.title}").${verSuffix}`;
   }
   if (toolName === 'run_command') {
@@ -1857,6 +1866,12 @@ function summarizeResult(
     const total = Number(r.totalSteps ?? done);
     const reason = typeof r.stoppedReason === 'string' ? r.stoppedReason : 'completed';
     const suffix = reason === 'completed' ? '' : ` (stopped: ${reason})`;
+    const recovery = r.recovery as {reviewSteps: number[]; firstUnattemptedStep: number | null} | undefined;
+    if (recovery) {
+      const review = recovery.reviewSteps.length ? ` Check step ${recovery.reviewSteps.join(', ')} before continuing.` : '';
+      const next = recovery.firstUnattemptedStep ? ` Step ${recovery.firstUnattemptedStep} has not started.` : '';
+      return `Attempted ${done}/${total} steps${suffix}${verSuffix}.${review}${next}`;
+    }
     return `Batched ${done}/${total} steps${suffix}${verSuffix}.`;
   }
   if (toolName === 'delegate_desktop_task' || toolName === 'delegate_browser_task') {

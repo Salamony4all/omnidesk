@@ -1,3 +1,5 @@
+import { useProviders } from '../context/ProviderContext.tsx';
+import { modelSetup } from '../../shared/control-status.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -308,6 +310,8 @@ export function ConsoleView({
     [recentActions],
   );
   const activeAction = runningActions[runningActions.length - 1] ?? null;
+  const { state: providers } = useProviders();
+  const setup = modelSetup(providers);
   const isActivelyWorking = sending || arbiter.activeController !== 'idle';
 
   // Auto-resize multi-line composer textarea cleanly up to 176px
@@ -473,11 +477,13 @@ export function ConsoleView({
           <div className="flex-1 flex flex-col items-center justify-center px-6 text-center">
             <div className="max-w-md space-y-2.5">
               <h1 className="font-display text-2xl font-semibold tracking-tight text-zinc-900 dark:text-zinc-100">
-                Ready when you are.
+                {setup || 'What would you like Omni to do?'}
               </h1>
               <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                Ask anything — OmniDesk can see your screen and act directly on your PC or browser.
+                {setup ? 'Set up a model for chat and desktop tasks. Connected MCP hosts can work independently.' :
+                  'Describe a task on your PC or browser. You can stop automation at any time.'}
               </p>
+              {setup && <button onClick={onOpenProviderSettings} className="mt-2 rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white dark:bg-white dark:text-zinc-900">Open provider settings</button>}
             </div>
           </div>
         ) : (
@@ -947,7 +953,7 @@ export function ConsoleView({
                 <span className="font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
                   {screenStats
                     ? `Live Screen (${screenStats.resolution}) · ${screenStats.framesSent} sent / ${screenStats.framesSkipped} skipped${screenStats.savedTokens > 0 ? ` · ~${screenStats.savedTokens} tok saved` : ''}`
-                    : 'Live Screen active (diff-gated 1 FPS)'}
+                    : 'Waiting for the first screen frame…'}
                 </span>
               )}
               {liveToolStatus && (
@@ -1097,6 +1103,7 @@ export function ConsoleView({
                 <button
                   type="button"
                   onClick={onToggleLiveVoice}
+                  disabled={!liveActive && (arbiter.hardStopped || arbiter.activeController === 'mcp_host')}
                   aria-label={liveActive ? 'Stop Live Voice session' : 'Start Live Voice session'}
                   aria-pressed={liveActive}
                   title={
@@ -1119,7 +1126,7 @@ export function ConsoleView({
                     type="button"
                     data-testid="live-screen-toggle"
                     onClick={onToggleLiveScreen}
-                    disabled={noVision}
+                    disabled={!liveScreenActive && (noVision || arbiter.hardStopped)}
                     aria-label={
                       liveScreenActive
                         ? 'Stop diff-gated Live Screen stream'

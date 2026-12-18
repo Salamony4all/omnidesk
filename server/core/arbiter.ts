@@ -161,7 +161,7 @@ export class PriorityArbiter extends EventEmitter {
       this.state.hardStopped = false;
     }
     if (paused && this.state.activeController === 'mcp_host') {
-      this.abortActive('MCP host paused by console user');
+      this.abortActive('MCP host paused by console user', true);
     } else {
       this.touch();
     }
@@ -657,7 +657,7 @@ export class PriorityArbiter extends EventEmitter {
     return false;
   }
 
-  abortActive(reason = 'Aborted by user'): ArbiterState {
+  abortActive(reason = 'Aborted by user', preserveObservation = false): ArbiterState {
     if (this.pendingConfirmResolver) {
       this.pendingConfirmResolver(false);
       this.pendingConfirmResolver = null;
@@ -683,7 +683,7 @@ export class PriorityArbiter extends EventEmitter {
     this.state.liveVoiceActive = false;
     this.state.voiceSuspendedByMcp = false;
     this.touch();
-    this.emit('aborted', { reason });
+    this.emit('aborted', { reason, preserveObservation });
     return this.getState();
   }
 

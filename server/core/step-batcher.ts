@@ -70,6 +70,12 @@ export interface BatchExecutionSummary {
   totalDurationMs: number;
   results: BatchStepExecutionRecord[];
   finalVerification?: VerificationOutcome;
+  recovery?: {
+    lastVerifiedStep: number | null;
+    firstUnattemptedStep: number | null;
+    reviewSteps: number[];
+    guidance: string;
+  };
 }
 
 export interface BatchStepExecutorOutput {
@@ -265,6 +271,7 @@ export async function executeStepBatch(params: {
     results.length === input.steps.length &&
     results.every((r) => r.ok);
 
+  const lastVerified = results.filter((r) => r.ok && r.verification?.verified).at(-1);
   return {
     ok: completedAll,
     totalSteps: input.steps.length,
@@ -274,5 +281,16 @@ export async function executeStepBatch(params: {
     totalDurationMs: Date.now() - batchStartMs,
     results,
     ...(finalVerification ? { finalVerification } : {}),
+    ...(!completedAll
+      ? {
+          recovery: {
+            lastVerifiedStep: lastVerified ? lastVerified.index + 1 : null,
+            firstUnattemptedStep: results.length < input.steps.length ? results.length + 1 : null,
+            reviewSteps: results.filter((r) => !r.ok).map((r) => r.index + 1),
+            guidance:
+              'Step numbers start at 1. Inspect current state before continuing. Resolve uncertain outcomes and submit only remaining work. Never replay a completed action.',
+          },
+        }
+      : {}),
   };
 }

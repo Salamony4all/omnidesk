@@ -40,6 +40,7 @@ export function useVoice({
   const [liveActive, setLiveActive] = useState(false);
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
   const [idleRemainingSec, setIdleRemainingSec] = useState(idleTimeoutSec);
+  const [voiceReady, setVoiceReady] = useState(false);
   const [liveScreenActive, setLiveScreenActive] = useState(false);
   const [liveScreenMode, setLiveScreenMode] = useState<'native' | 'browser_capture' | null>(null);
   const [screenStats, setScreenStats] = useState<LiveScreenStats | null>(null);
@@ -222,7 +223,7 @@ export function useVoice({
         }
 
         const captureAndSend = () => {
-          if (generation !== captureGeneration.current) return;
+          if (generation !== captureGeneration.current || noVisionRef.current) return;
           if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
           if (!video.videoWidth || !video.videoHeight) return;
           const scale = Math.min(1, maxWidth / video.videoWidth);
@@ -270,6 +271,7 @@ export function useVoice({
   }, []);
 
   const stopAudio = useCallback(() => {
+    setVoiceReady(false);
     micGeneration.current++;
     stopPlayback();
     if (countdownTimerRef.current) {
@@ -362,8 +364,10 @@ export function useVoice({
     stopAudio();
     screenOnlyRef.current = true;
     setLiveScreenOnly(true);
+    setLiveToolStatus(null);
     setLiveStatus(null);
-    if (connected.current) wsRef.current?.send(JSON.stringify({ type: 'voice', enabled: false }));
+    if (connected.current && wsRef.current?.readyState === WebSocket.OPEN)
+      wsRef.current.send(JSON.stringify({ type: 'voice', enabled: false }));
   }, [stopAudio, stopLiveVoice]);
 
   const startMic = useCallback(async () => {
@@ -384,54 +388,67 @@ export function useVoice({
       setIdleRemainingSec(remainingRef.current);
     }, 1000);
 
-    // Attempt microphone capture (gracefully stay in transcript-only bridge if headless/denied)
+    // Only enable live control once microphone access has succeeded.
     try {
-      if (navigator.mediaDevices?.getUserMedia) {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
-        if (generation !== micGeneration.current) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        mediaStreamRef.current = stream;
-        const inputCtx = new AudioContext({ sampleRate: 16000 });
-        inputAudioCtxRef.current = inputCtx;
-        const source = inputCtx.createMediaStreamSource(stream);
-        const processor = inputCtx.createScriptProcessor(4096, 1, 1);
-        processorRef.current = processor;
-
-        processor.onaudioprocess = (ev) => {
-          if (
-            generation !== micGeneration.current ||
-            !wsRef.current ||
-            wsRef.current.readyState !== WebSocket.OPEN
-          )
-            return;
-          const float32 = ev.inputBuffer.getChannelData(0);
-          let energy = 0;
-          const pcm16 = new Int16Array(float32.length);
-          for (let i = 0; i < float32.length; i++) {
-            const s = Math.max(-1, Math.min(1, float32[i]));
-            energy += Math.abs(s);
-            pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-          }
-          if (energy / float32.length > 0.015) {
-            remainingRef.current = idleTimeoutRef.current;
-            setIdleRemainingSec(idleTimeoutRef.current);
-          }
-          const bytes = new Uint8Array(pcm16.buffer);
-          let bin = '';
-          for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-          wsRef.current.send(JSON.stringify({ audio: btoa(bin) }));
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('No microphone support');
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+      if (generation !== micGeneration.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      mediaStreamRef.current = stream;
+      for (const track of stream.getAudioTracks()) {
+        track.onended = () => {
+          if (generation !== micGeneration.current) return;
+          disableVoice();
+          onStatusMessage('Microphone disconnected. Live Voice stopped.');
         };
+      }
+      const inputCtx = new AudioContext({ sampleRate: 16000 });
+      inputAudioCtxRef.current = inputCtx;
+      const source = inputCtx.createMediaStreamSource(stream);
+      const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
 
-        source.connect(processor);
-        processor.connect(inputCtx.destination);
+      processor.onaudioprocess = (ev) => {
+        if (
+          generation !== micGeneration.current ||
+          !connected.current ||
+          !wsRef.current ||
+          wsRef.current.readyState !== WebSocket.OPEN
+        )
+          return;
+        const float32 = ev.inputBuffer.getChannelData(0);
+        let energy = 0;
+        const pcm16 = new Int16Array(float32.length);
+        for (let i = 0; i < float32.length; i++) {
+          const s = Math.max(-1, Math.min(1, float32[i]));
+          energy += Math.abs(s);
+          pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        if (energy / float32.length > 0.015) {
+          remainingRef.current = idleTimeoutRef.current;
+          setIdleRemainingSec(idleTimeoutRef.current);
+        }
+        const bytes = new Uint8Array(pcm16.buffer);
+        let bin = '';
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        wsRef.current.send(JSON.stringify({ audio: btoa(bin) }));
+      };
+
+      source.connect(processor);
+      processor.connect(inputCtx.destination);
+      if (connected.current && wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'voice', enabled: true }));
       }
     } catch {
       if (generation !== micGeneration.current) return;
-      setLiveStatus('Live Voice connected (mic unavailable — yields to MCP)');
+      disableVoice();
+      onStatusMessage(
+        'Microphone unavailable. Allow microphone access and start Live Voice again.',
+      );
     }
   }, [disableVoice, onStatusMessage]);
 
@@ -460,7 +477,12 @@ export function useVoice({
               setLiveScreenMode(msg.screenMode);
             }
             connected.current = true;
-            ws.send(JSON.stringify({ type: 'voice', enabled: !screenOnlyRef.current }));
+            ws.send(
+              JSON.stringify({
+                type: 'voice',
+                enabled: !screenOnlyRef.current && Boolean(processorRef.current),
+              }),
+            );
             if (screenRequested.current) {
               ws.send(
                 JSON.stringify({
@@ -470,6 +492,8 @@ export function useVoice({
                 }),
               );
             }
+          } else if (msg.type === 'voice_status') {
+            setVoiceReady(Boolean(msg.active) && !screenOnlyRef.current);
           } else if (msg.type === 'screen_status') {
             const active = Boolean(msg.active);
             if (active && !screenRequested.current) return;
@@ -478,9 +502,7 @@ export function useVoice({
             if (msg.mode === 'native' || msg.mode === 'browser_capture') {
               setLiveScreenMode(msg.mode);
             }
-            if (msg.stats) {
-              setScreenStats(msg.stats as LiveScreenStats);
-            }
+            setScreenStats(null);
             if (active && msg.mode === 'browser_capture') {
               const targetRes: LiveScreenResolution =
                 msg.resolution === 'high' ? 'high' : liveScreenResolutionRef.current;
@@ -503,6 +525,7 @@ export function useVoice({
           } else if (msg.type === 'tool_status') {
             remainingRef.current = idleTimeoutRef.current;
             setIdleRemainingSec(idleTimeoutRef.current);
+            if (screenOnlyRef.current) return;
             if (msg.status === 'running') {
               setLiveToolStatus(`Running ${msg.name}...`);
             } else {
@@ -514,15 +537,16 @@ export function useVoice({
             playPcm24k(msg.data);
           } else if (msg.type === 'interrupted') {
             stopPlayback();
-          } else if (
-            msg.type === 'yielded' ||
-            msg.type === 'idle_timeout' ||
-            msg.type === 'aborted'
-          ) {
+          } else if (msg.type === 'yielded') {
+            disableVoice();
+            onStatusMessage(msg.reason || 'Voice paused while the MCP host has control.');
+          } else if (msg.type === 'idle_timeout' || msg.type === 'aborted') {
             stopLiveVoice(true);
             onStatusMessage(msg.reason || 'Live Voice paused.');
           } else if (msg.type === 'error') {
-            onStatusMessage(`Live Voice error: ${msg.message}`);
+            onStatusMessage(
+              `${screenOnlyRef.current ? 'Live Screen' : 'Live Voice'}: ${msg.message}`,
+            );
           }
         } catch {
           // ignore malformed packets
@@ -531,8 +555,9 @@ export function useVoice({
 
       ws.onerror = () => {
         if (wsRef.current !== ws) return;
+        const mode = screenOnlyRef.current ? 'Live Screen' : 'Live Voice';
         stopLiveVoice(true);
-        onStatusMessage('Live Voice WebSocket could not connect.');
+        onStatusMessage(`${mode} could not connect. Check your connection and try again.`);
       };
 
       ws.onclose = () => {
@@ -544,6 +569,7 @@ export function useVoice({
       if (!screenOnlyRef.current) await startMic();
     },
     [
+      disableVoice,
       onStatusMessage,
       playPcm24k,
       startBrowserScreenCapture,
@@ -560,7 +586,6 @@ export function useVoice({
     screenOnlyRef.current = false;
     setLiveScreenOnly(false);
     setLiveStatus(connected.current ? 'Live Voice connected' : 'Connecting Live Voice...');
-    if (connected.current) wsRef.current.send(JSON.stringify({ type: 'voice', enabled: true }));
     await startMic();
   }, [disableVoice, startLiveVoice, startMic]);
 
@@ -577,6 +602,7 @@ export function useVoice({
 
     const nextEnabled = !screenRequested.current;
     if (!nextEnabled && screenOnlyRef.current) return stopLiveVoice(true);
+    setScreenStats(null);
     screenRequested.current = nextEnabled;
     setLiveScreenActive(nextEnabled);
     if (!nextEnabled) {
@@ -595,6 +621,10 @@ export function useVoice({
   }, [onStatusMessage, startLiveVoice, stopBrowserScreenCapture, stopLiveVoice]);
 
   useEffect(() => {
+    if (noVision && screenRequested.current) void toggleLiveScreen();
+  }, [noVision, toggleLiveScreen]);
+
+  useEffect(() => {
     return () => {
       stopPtt();
       stopLiveVoice(true);
@@ -604,6 +634,7 @@ export function useVoice({
   return {
     pttActive,
     liveActive: liveActive && !liveScreenOnly,
+    voiceReady,
     liveStatus: liveScreenOnly ? null : liveStatus,
     idleRemainingSec,
     liveScreenActive,

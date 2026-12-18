@@ -372,7 +372,7 @@ export function SettingsView({
                       Optional Voice
                     </h2>
                     <p className="text-xs text-zinc-500 mt-0.5">
-                      Off on launch. Automatically yields whenever a Priority 1 MCP host acquires control.
+                      Voice stops when an MCP host takes control. Screen sharing stays on in view-only mode until you stop it or the session ends.
                     </p>
                   </div>
 

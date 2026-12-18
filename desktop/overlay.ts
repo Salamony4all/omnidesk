@@ -315,7 +315,7 @@ export function createDesktopOverlayController(
   edgeWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildEdgeGlowHtml())}`);
 
   // 2) Frameless transparent always-on-top Floating Capsule (Light default + Dark toggle)
-  const pillWidth = 492;
+  const pillWidth = Math.min(720, workArea.width - 32);
   const collapsedHeight = 62;
   const actionsHeight = 286;
   const promptHeight = 440;

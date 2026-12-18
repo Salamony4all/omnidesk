@@ -59,8 +59,14 @@ function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
       parameters: {
         type: Type.OBJECT,
         properties: {
-          window_title: { type: Type.STRING, description: 'Optional target window title substring.' },
-          force_ocr: { type: Type.BOOLEAN, description: 'Force WinRT OCR fallback if UIA is sparse.' },
+          window_title: {
+            type: Type.STRING,
+            description: 'Optional target window title substring.',
+          },
+          force_ocr: {
+            type: Type.BOOLEAN,
+            description: 'Force WinRT OCR fallback if UIA is sparse.',
+          },
         },
       },
     },
@@ -94,7 +100,10 @@ function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
           y: { type: Type.NUMBER },
           to_x: { type: Type.NUMBER },
           to_y: { type: Type.NUMBER },
-          coord_space: { type: Type.STRING, description: 'normalized_1000, screenshot, or screen.' },
+          coord_space: {
+            type: Type.STRING,
+            description: 'normalized_1000, screenshot, or screen.',
+          },
           text: { type: Type.STRING },
           keys: { type: Type.STRING, description: 'Hotkey chord like Ctrl+L, Alt+Tab, Enter.' },
           window_title: { type: Type.STRING },
@@ -181,6 +190,7 @@ function summarizeLiveToolOutput(result: unknown): Record<string, unknown> {
     return {
       ok: Boolean((result as { ok?: boolean }).ok ?? true),
       summary: (result as { summary?: string }).summary ?? serialized.slice(0, 3600) + '...',
+      ...(clone.recovery ? { recovery: clone.recovery } : {}),
       truncated: true,
     };
   }
@@ -190,28 +200,18 @@ function summarizeLiveToolOutput(result: unknown): Record<string, unknown> {
 export async function attachLiveVoiceSession(
   clientWs: WebSocket,
   runtime: OmniDeskRuntime,
+  liveAi = getLiveAiClient(runtime),
 ): Promise<void> {
   const settings = runtime.getSettings();
-  const arbiterState = runtime.arbiter.getState();
-
-  if (arbiterState.activeController === 'mcp_host') {
-    clientWs.send(
-      JSON.stringify({
-        type: 'yielded',
-        reason: `Priority 1 MCP host (${arbiterState.activeHostName ?? 'MCP Client'}) currently holds control.`,
-      }),
-    );
-    clientWs.close(1000, 'Yielded to MCP host');
+  if (runtime.arbiter.getState().hardStopped) {
+    clientWs.close(1008, 'Hard stop active');
     return;
   }
-
-  const liveAi = getLiveAiClient(runtime);
   if (!liveAi) {
     clientWs.send(
       JSON.stringify({
         type: 'error',
-        message:
-          'Google AI API key is required for Gemini Live Voice. Configure a key in Settings or set GEMINI_API_KEY.',
+        message: 'Add a Google AI key in Settings to use Gemini Live.',
       }),
     );
     clientWs.close(1008, 'Google AI API key required');
@@ -241,12 +241,11 @@ export async function attachLiveVoiceSession(
   let nativeScreenTimer: ReturnType<typeof setInterval> | null = null;
   let captureInFlight = false;
   let closed = false;
-  let voiceEnabled = true;
+  let voiceEnabled = false;
   let receivedAudio = false;
 
-  runtime.arbiter.setLiveVoiceActive(true);
   runtime.pushSystemMessage(
-    `Live session opened (${settings.voice.liveModel} · idle timeout ${settings.voice.idleTimeoutSec}s${liveToolControl ? ' · non-blocking tools ON' : ''}). Yields immediately to any Priority 1 MCP host.`,
+    `Live session opened (${settings.voice.liveModel} · idle timeout ${settings.voice.idleTimeoutSec}s${liveToolControl ? ' · non-blocking tools ON' : ''}). Screen sharing is view-only while voice is off.`,
   );
 
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -300,7 +299,14 @@ export async function attachLiveVoiceSession(
         resolution: screenResolution,
         noVision: currentSettings.noVision,
       });
-      if (!frame || closed || !screenStreaming || !geminiSession) return;
+      if (
+        !frame ||
+        closed ||
+        !screenStreaming ||
+        !geminiSession ||
+        isVisionDisabled(runtime.getSettings().noVision)
+      )
+        return;
 
       const decision = frameGate.evaluate(frame.base64Jpeg);
       if (decision.shouldSend) {
@@ -397,21 +403,35 @@ export async function attachLiveVoiceSession(
     }
     runtime.arbiter.off('voice_yield', onYield);
     runtime.arbiter.off('aborted', onAbort);
-    runtime.arbiter.setLiveVoiceActive(false);
+    if (voiceEnabled && runtime.arbiter.getState().activeController === 'live_voice') {
+      runtime.arbiter.abortActive('Voice session ended', true);
+    } else if (voiceEnabled) runtime.arbiter.setLiveVoiceActive(false);
     if (reason) {
       runtime.pushSystemMessage(reason);
     }
   };
 
-  const onYield = (payload: { reason: string }) => {
-    if (clientWs.readyState === clientWs.OPEN) {
-      safeSendClient({ type: 'yielded', reason: payload.reason });
-      clientWs.close(1000, 'Yielded to MCP host');
+  function muteVoice() {
+    voiceEnabled = false;
+    if (receivedAudio) {
+      receivedAudio = false;
+      try {
+        geminiSession?.sendRealtimeInput({ audioStreamEnd: true });
+      } catch {
+        // The upstream stream may already be closing.
+      }
     }
-    cleanup(payload.reason);
+  }
+
+  const onYield = (payload: { reason: string }) => {
+    if (!voiceEnabled) return;
+    muteVoice();
+    safeSendClient({ type: 'yielded', reason: payload.reason });
+    // The client keeps an explicitly requested screen stream, or closes a voice-only session.
   };
 
-  const onAbort = () => {
+  const onAbort = ({ preserveObservation }: { preserveObservation?: boolean } = {}) => {
+    if (preserveObservation && !voiceEnabled && screenStreaming) return;
     if (clientWs.readyState === clientWs.OPEN) {
       safeSendClient({ type: 'aborted', reason: 'Emergency stop triggered.' });
       clientWs.close(1000, 'Aborted');
@@ -433,6 +453,26 @@ export async function attachLiveVoiceSession(
     const callId = call.id || `live_${Date.now()}`;
     if (!toolName || closed || !geminiSession) return;
 
+    if (
+      !voiceEnabled ||
+      !liveToolControl ||
+      runtime.getSettings().voice.liveToolControl === false ||
+      runtime.arbiter.getState().activeController === 'mcp_host'
+    ) {
+      geminiSession.sendToolResponse({
+        functionResponses: [
+          {
+            id: callId,
+            name: toolName,
+            response: {
+              ok: false,
+              error: 'Live control is off. No action was taken.',
+            },
+          },
+        ],
+      });
+      return;
+    }
     resetIdleTimer();
     safeSendClient({ type: 'tool_status', id: callId, name: toolName, status: 'running' });
 
@@ -539,7 +579,7 @@ export async function attachLiveVoiceSession(
         systemInstruction:
           'You are OmniDesk MCP live voice & screen operator. Be concise, fluid, and technical. ' +
           'When Live Screen video frames are active, observe them naturally without narrating unchanged frames. ' +
-          'When executing multi-step PC actions, prefer batching with run_steps. Always acknowledge that Priority 1 MCP hosts hold higher priority.',
+          'When executing multi-step PC actions, prefer batching with run_steps. When a batch stops, inspect the current state and use its recovery information. Never repeat a completed action or retry an uncertain submission. Yield silently to MCP hosts.',
       },
       callbacks: {
         onmessage: (message: LiveServerMessage) => {
@@ -594,6 +634,8 @@ export async function attachLiveVoiceSession(
           });
         },
         onclose: () => {
+          if (!closed && clientWs.readyState === clientWs.OPEN)
+            clientWs.close(1000, 'Live session ended');
           cleanup();
         },
       },
@@ -611,11 +653,10 @@ export async function attachLiveVoiceSession(
       liveToolControl,
       message: `Connected to ${targetModel} (16kHz in / 24kHz out${liveToolControl ? ' · non-blocking tools' : ''}).`,
     });
-
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     safeSendClient({ type: 'error', message: msg });
-    cleanup(`Live Voice failed to connect: ${msg}`);
+    cleanup(`Live session failed to connect: ${msg}`);
     clientWs.close(1011, 'Gemini Live error');
     return;
   }
@@ -630,16 +671,23 @@ export async function attachLiveVoiceSession(
         enabled?: boolean;
         resolution?: LiveScreenResolution;
       };
-      if (msg.type === 'ping') return;
+      if (closed || msg.type === 'ping') return;
 
       if (msg.type === 'voice') {
         const enabled = msg.enabled === true;
-        const endingAudio = voiceEnabled && !enabled;
-        voiceEnabled = enabled;
-        if (endingAudio && receivedAudio) {
-          receivedAudio = false;
-          geminiSession?.sendRealtimeInput({ audioStreamEnd: true });
+        if (enabled && !voiceEnabled) {
+          voiceEnabled = true;
+          // The arbiter synchronously emits voice_yield if a host already owns control.
+          runtime.arbiter.setLiveVoiceActive(true);
+        } else if (!enabled && voiceEnabled) {
+          muteVoice();
+          if (runtime.arbiter.getState().activeController === 'live_voice') {
+            runtime.arbiter.abortActive('Voice control stopped', true);
+          } else {
+            runtime.arbiter.setLiveVoiceActive(false);
+          }
         }
+        safeSendClient({ type: 'voice_status', active: voiceEnabled });
         return;
       }
 
@@ -679,7 +727,7 @@ export async function attachLiveVoiceSession(
           reason: decision.reason,
           stats: decision.stats,
         });
-      } else if (msg.text && geminiSession) {
+      } else if (msg.text && voiceEnabled && geminiSession) {
         resetIdleTimer();
         runtime.pushVoiceTranscript('user', msg.text);
         geminiSession.sendRealtimeInput({ text: msg.text });
@@ -688,5 +736,4 @@ export async function attachLiveVoiceSession(
       // Ignore malformed frames
     }
   });
-
 }

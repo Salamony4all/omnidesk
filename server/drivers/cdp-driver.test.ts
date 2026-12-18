@@ -23,6 +23,7 @@ test('browser control reuses approval, protects existing tabs and never retries 
   assert.ok(address && typeof address !== 'string');
   fs.writeFileSync(path.join(dir, 'DevToolsActivePort'), address.port + '\n/devtools/browser/test');
   process.env.OMNIDESK_BROWSER_USER_DATA = dir;
+  let delayedLookups = 0;
   let connections = 0,
     clicks = 0,
     reads = 0;
@@ -53,7 +54,13 @@ test('browser control reuses approval, protects existing tabs and never retries 
         }
       }
       if (method === 'Runtime.evaluate') {
-        if (params.expression.includes('el.click()')) {
+        if (params.expression.includes('#later')) {
+          result = { result: { value: ++delayedLookups === 1 ? 'disabled' : 'clicked' } };
+        } else if (params.expression.includes('#missing'))
+          result = { result: { value: 'not_found' } };
+        else if (params.expression.includes('#rejected'))
+          result = { result: { value: 'value_not_retained' } };
+        else if (params.expression.includes('el.click()')) {
           clicks++;
           error = { message: 'Click interrupted' };
         } else if (++reads === 1) error = { message: 'Transient read failure' };
@@ -76,6 +83,24 @@ test('browser control reuses approval, protects existing tabs and never retries 
     /Click interrupted/,
   );
   assert.equal(clicks, 1);
+  assert.equal(
+    (await driver.execute({ action: 'click', selector: '#later' })).evalResult,
+    'clicked',
+  );
+  assert.equal(delayedLookups, 2);
+  const stop = new AbortController();
+  stop.abort();
+  await assert.rejects(
+    driver.execute({ action: 'click', selector: 'button', signal: stop.signal }),
+    /abort/i,
+  );
+  assert.equal(clicks, 1);
+  await assert.rejects(driver.execute({ action: 'click', selector: '#missing' }), /not_found/);
+  await assert.rejects(
+    driver.execute({ action: 'fill', selector: '#rejected', text: 'test' }),
+    /value_not_retained/,
+  );
+  await assert.rejects(driver.execute({ action: 'click' }), /requires a selector/);
   await assert.rejects(
     driver.execute({ action: 'navigate', url: 'https://example.org/fail' }),
     /Navigation rejected/,

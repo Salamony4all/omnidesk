@@ -27,6 +27,7 @@ export interface BrowserCdpArgs {
   capture_console?: boolean;
   capture_network?: boolean;
   no_vision?: boolean;
+  signal?: AbortSignal;
 }
 
 export interface BrowserCdpResult {
@@ -111,6 +112,7 @@ export class BrowserCdpDriver {
   }
 
   async execute(args: BrowserCdpArgs): Promise<BrowserCdpResult> {
+    args.signal?.throwIfAborted();
     const normalizedAction = normalizeCdpAction(args.action);
     const normalizedArgs: BrowserCdpArgs = { ...args, action: normalizedAction };
 
@@ -122,6 +124,11 @@ export class BrowserCdpDriver {
 
     if (normalizedAction === 'navigate' && !normalizedArgs.url)
       throw new Error('Navigation requires a URL.');
+    if ((normalizedAction === 'click' || normalizedAction === 'fill') && !args.selector?.trim()) {
+      throw new Error(`Browser ${normalizedAction} requires a selector.`);
+    }
+    if (normalizedAction === 'evaluate' && !args.script?.trim())
+      throw new Error('Evaluation requires a script.');
     if (normalizedArgs.url) {
       normalizedArgs.url = this.validateNavigationUrl(normalizedArgs.url);
     }
@@ -172,6 +179,7 @@ export class BrowserCdpDriver {
         normalizedArgs.url &&
         String(err).includes('DEFAULT_BROWSER_CDP_UNAVAILABLE')
       ) {
+        args.signal?.throwIfAborted();
         return this.openInDefaultBrowser(normalizedArgs.url);
       }
       throw err;
@@ -610,6 +618,7 @@ export class BrowserCdpDriver {
       let finalUrl = currentUrl;
       let finalTitle = currentTitle;
 
+      args.signal?.throwIfAborted();
       if (args.action === 'navigate' && args.url) {
         // Wait for the real load event (capped) instead of a fixed sleep, and surface
         // failures (DNS, refused, cert) instead of reporting an error page as success.
@@ -631,24 +640,65 @@ export class BrowserCdpDriver {
           stop();
         }
         finalUrl = args.url;
-      } else if (args.action === 'click' && args.selector) {
-        const expr = `(() => { const el = document.querySelector(${JSON.stringify(args.selector)}); if (!el) return 'not_found'; el.click(); return 'clicked'; })()`;
-        const r = await t.send('Runtime.evaluate', { expression: expr, returnByValue: true });
-        evalResult = r?.result?.value;
-      } else if (args.action === 'fill' && args.selector) {
-        const expr = `(() => { const el = document.querySelector(${JSON.stringify(args.selector)}); if (!el) return 'not_found'; el.value = ${JSON.stringify(args.text ?? '')}; el.dispatchEvent(new Event('input', { bubbles: true })); return 'filled'; })()`;
-        const r = await t.send('Runtime.evaluate', { expression: expr, returnByValue: true });
-        evalResult = r?.result?.value;
+      } else if (args.action === 'click' || args.action === 'fill') {
+        // Dispatch the action at most once. A failed result requires a fresh observation.
+        const selector = JSON.stringify(args.selector);
+        const operation =
+          args.action === 'click'
+            ? "el.click(); return 'clicked';"
+            : `
+            const value = ${JSON.stringify(args.text ?? '')};
+            if (el.readOnly) return 'read_only';
+            if (el.isContentEditable) el.textContent = value;
+            else {
+              const proto = [HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement]
+                .find(ctor => el instanceof ctor)?.prototype;
+              if (!proto || el.type === 'file') return 'unsupported_field';
+              Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+            }
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            const current = document.querySelector(${selector});
+            return current && (current.isContentEditable ? current.textContent : current.value) === value
+              ? 'filled' : 'value_not_retained';`;
+        const expression = `(() => {
+          const el = document.querySelector(${selector});
+          if (!el) return 'not_found';
+          if (el.matches(':disabled') || el.closest('[inert], [aria-disabled="true"]')) return 'disabled';
+          ${operation}
+        })()`;
+        // Only retry when the script explicitly returned before the mutation.
+        // A lost reply, exception or rejected value is never safe to replay.
+        let r;
+        for (const delay of [0, 100, 250, 450]) {
+          if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+          args.signal?.throwIfAborted();
+          r = await t.send('Runtime.evaluate', { expression, returnByValue: true });
+          evalResult = r?.result?.value;
+          if (r?.exceptionDetails || (evalResult !== 'not_found' && evalResult !== 'disabled'))
+            break;
+        }
+        if (
+          r?.exceptionDetails ||
+          evalResult !== (args.action === 'click' ? 'clicked' : 'filled')
+        ) {
+          throw new Error(
+            `Browser ${args.action} failed: ${r?.exceptionDetails?.text ?? evalResult ?? 'no result'} (${args.selector}). Inspect the page before continuing.`,
+          );
+        }
       } else if (args.action === 'evaluate' && args.script) {
         const r = await t.send('Runtime.evaluate', {
           expression: args.script,
           returnByValue: true,
           awaitPromise: true,
         });
+        if (r?.exceptionDetails)
+          throw new Error(`Browser evaluation failed: ${r.exceptionDetails.text}`);
         evalResult = r?.result?.value;
       } else if (args.action === 'screenshot') {
         const cap = await t.send('Page.captureScreenshot', { format: 'jpeg', quality: 72 });
-        if (cap?.data) screenshotDataUrl = `data:image/jpeg;base64,${cap.data}`;
+        if (!cap?.data) throw new Error('Browser returned an empty screenshot.');
+        screenshotDataUrl = `data:image/jpeg;base64,${cap.data}`;
       }
 
       const metaRes = await t.send('Runtime.evaluate', {

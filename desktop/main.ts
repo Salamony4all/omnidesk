@@ -241,7 +241,7 @@ function createMainWindow(startMinimized = false): void {
   });
   mainWindow.setMenuBarVisibility(false);
 
-  mainWindow.loadURL(`http://127.0.0.1:${DESKTOP_PORT}`);
+  mainWindow.loadURL(`http://127.0.0.1:${DESKTOP_PORT}/?desktopConsole=1`);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     try {
