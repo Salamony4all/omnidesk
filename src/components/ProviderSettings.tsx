@@ -338,7 +338,7 @@ export function ProviderSettings() {
                   Active Tier Preference
                 </div>
                 <p className="text-xs text-zinc-500 mt-0.5">
-                  Auto-Fallback starts on Free Tier and switches to Billed Tier on HTTP 429.
+                  Free Tier prioritizes high-limit fast models first and falls back down to top limited models on 429/503; Auto-Fallback switches to Billed Tier if all Free models hit limits.
                 </p>
               </div>
               <div className="inline-flex items-center gap-0.5 bg-zinc-100 dark:bg-white/[0.04] p-0.5 rounded-lg shrink-0 self-start">

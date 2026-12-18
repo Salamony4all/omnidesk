@@ -26,6 +26,9 @@ export type ModelCapabilityTag =
   | 'Live'
   | 'Gemma'
   | 'Free'
+  | 'Fast'
+  | 'High Limit'
+  | 'Limited'
   | 'Reasoning'
   | 'Local';
 

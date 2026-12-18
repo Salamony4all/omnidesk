@@ -12,7 +12,8 @@ import type {
   ProviderVerificationTelemetry,
 } from '../../shared/types.ts';
 import { ensureDataDir, safeResolveInside } from './env-sanitizer.ts';
-import { pickPreferredGoogleModel } from '../agent/computer-use.ts';
+import { pickPreferredGoogleModel, rankGoogleModels } from '../agent/computer-use.ts';
+import { classifyGoogleModel } from '../agent/google-model-priority.ts';
 
 interface EncryptedSecret {
   iv: string;
@@ -343,18 +344,32 @@ export class ProviderStore {
     }
 
     if (Array.isArray(params.models) && params.models.length > 0) {
-      entry.models = params.models;
-      const stillValid = params.models.some((m) => m.id === entry.selectedModel);
-      if (!entry.selectedModel || !stillValid) {
-        const hasBilledKey = Boolean(entry.slots.billed?.secret);
-        const effectiveGoogleTier =
-          entry.googleTierPreference === 'free' || (!hasBilledKey && entry.googleTierPreference !== 'billed')
-            ? 'free'
-            : entry.googleTierPreference;
-        entry.selectedModel =
-          params.provider === 'google'
-            ? pickPreferredGoogleModel(params.models, effectiveGoogleTier)
-            : params.models[0].id;
+      if (params.provider === 'google') {
+        const hasBilledKey = Boolean(this.resolveSecret('google', 'billed').key);
+        const effectiveGoogleTier: GoogleTierPreference =
+          entry.googleTierPreference === 'billed' && hasBilledKey
+            ? 'billed'
+            : entry.googleTierPreference === 'free' || !hasBilledKey
+              ? 'free'
+              : 'free';
+        entry.models = rankGoogleModels(
+          params.models.map((m) => {
+            const tierTags = classifyGoogleModel(m.id).tierTags;
+            const mergedTags = [...tierTags, ...(m.tags ?? []).filter((t) => !tierTags.includes(t))];
+            return { ...m, tags: mergedTags };
+          }),
+          effectiveGoogleTier,
+        );
+        const stillValid = entry.models.some((m) => m.id === entry.selectedModel);
+        if (!entry.selectedModel || !stillValid) {
+          entry.selectedModel = pickPreferredGoogleModel(entry.models, effectiveGoogleTier);
+        }
+      } else {
+        entry.models = params.models;
+        const stillValid = params.models.some((m) => m.id === entry.selectedModel);
+        if (!entry.selectedModel || !stillValid) {
+          entry.selectedModel = params.models[0].id;
+        }
       }
     }
 
@@ -389,6 +404,11 @@ export class ProviderStore {
         ['free', 'billed', 'auto'].includes(patch.googleTierPreference)
       ) {
         entry.googleTierPreference = patch.googleTierPreference;
+        if (entry.models.length > 0) {
+          const rankTier: GoogleTierPreference =
+            patch.googleTierPreference === 'billed' ? 'billed' : 'free';
+          entry.models = rankGoogleModels(entry.models, rankTier);
+        }
       }
     }
 
@@ -543,6 +563,23 @@ export class ProviderStore {
                 ? 'auto'
                 : undefined;
 
+          const effectiveRankTier: GoogleTierPreference =
+            googleTierPref === 'billed' && Boolean(cleanedSlots.billed?.secret) ? 'billed' : 'free';
+          const prioritizedModels =
+            id === 'google' && sanitizedModels.length > 0
+              ? rankGoogleModels(
+                  sanitizedModels.map((m) => {
+                    const tierTags = classifyGoogleModel(m.id).tierTags;
+                    const existing = Array.isArray(m.tags) ? m.tags : [];
+                    return {
+                      ...m,
+                      tags: [...tierTags, ...existing.filter((t) => !tierTags.includes(t))],
+                    };
+                  }),
+                  effectiveRankTier,
+                )
+              : sanitizedModels;
+
           let selectedModel = hadSimulatedSlot
             ? ''
             : typeof incoming.selectedModel === 'string'
@@ -550,16 +587,11 @@ export class ProviderStore {
               : '';
           if (
             id === 'google' &&
-            sanitizedModels.length > 0 &&
+            prioritizedModels.length > 0 &&
             (/^(antigravity|deep-research)-/i.test(selectedModel) ||
-              (selectedModel && !sanitizedModels.some((m) => m.id === selectedModel)))
+              (selectedModel && !prioritizedModels.some((m) => m.id === selectedModel)))
           ) {
-            const hasBilledKey = Boolean(cleanedSlots.billed?.secret);
-            const effectiveTier =
-              googleTierPref === 'free' || (!hasBilledKey && googleTierPref !== 'billed')
-                ? 'free'
-                : googleTierPref;
-            selectedModel = pickPreferredGoogleModel(sanitizedModels, effectiveTier);
+            selectedModel = pickPreferredGoogleModel(prioritizedModels, effectiveRankTier);
           }
 
           merged.providers[id] = {
@@ -571,7 +603,7 @@ export class ProviderStore {
             selectedModel,
             ...(googleTierPref ? { googleTierPreference: googleTierPref } : {}),
             slots: cleanedSlots,
-            models: sanitizedModels,
+            models: prioritizedModels,
           };
         }
       }

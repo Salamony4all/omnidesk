@@ -1,4 +1,8 @@
 import type { DiscoveredModel, RuntimeMode } from '../../shared/types.ts';
+import {
+  pickBestGoogleModelForTier,
+  rankGoogleModelsByTier,
+} from './google-model-priority.ts';
 
 export interface ScreenResolution {
   width: number;
@@ -767,7 +771,7 @@ export function supportsGoogleLowThinking(modelId: string | undefined | null): b
   const id = modelId.trim().toLowerCase();
   if (isDedicatedComputerUseModel(id)) return false;
   if (/flash-lite|gemma|embedding|live|tts|image|omni|transcribe|robotics/i.test(id)) return false;
-  return /^gemini-(4|3(\.\d+)?)-/i.test(id);
+  return /^gemini-(4|3(\.\d+)?|helium)(-|$)/i.test(id);
 }
 
 /**
@@ -807,78 +811,26 @@ export function buildBackendSystemInstruction(options: {
 }
 
 /**
- * Picks the best modern default Google AI model from a discovered model list,
- * avoiding deprecated models (gemini-2.5-flash, gemini-2.0-*, gemini-1.5-*) and
- * avoiding dedicated computer-use-only models as the initial fallback default.
+ * Picks the best modern default Google AI model from a discovered model list.
+ * On Free/Auto tier: prioritizes highest free-tier rate limit, speed, and quality first,
+ * leaving strictly limited flagship/Pro models as end-of-chain fallbacks.
+ * On Billed tier: prioritizes highest capability and speed first.
  */
 export function pickPreferredGoogleModel(
   models: DiscoveredModel[],
   tier?: 'free' | 'billed' | 'auto',
 ): string {
-  if (!models.length) return '';
-  const preferredOrder =
-    tier === 'free'
-      ? [
-          'gemini-3.5-flash-lite',
-          'gemini-4-hydrogen',
-          'gemini-3.5-flash',
-          'gemini-3-flash',
-        ]
-      : [
-          'gemini-4-hydrogen',
-          'gemini-4-neon',
-          'gemini-3.5-flash',
-          'gemini-3.5-flash-lite',
-          'gemini-3-flash',
-          'gemini-3-pro',
-        ];
-  for (const target of preferredOrder) {
-    const exact = models.find((m) => m.id === target);
-    if (exact) return exact.id;
-  }
-  const modernChat = models.find(
-    (m) =>
-      /^gemini-(4|3\.)/i.test(m.id) &&
-      !isDedicatedComputerUseModel(m.id) &&
-      !/(tts|transcribe|image|live|embedding|audio|robotics|omni)/i.test(m.id),
-  );
-  if (modernChat) return modernChat.id;
-
-  const anySafeChat = models.find(
-    (m) =>
-      /^gemini-/i.test(m.id) &&
-      !/^gemini-(1\.5|2\.0|2\.5-flash$)/i.test(m.id) &&
-      !isDedicatedComputerUseModel(m.id) &&
-      !/(tts|transcribe|image|live|embedding|audio|robotics|omni)/i.test(m.id),
-  );
-  return anySafeChat?.id ?? models[0].id;
+  return pickBestGoogleModelForTier(models, tier ?? 'free');
 }
 
 /**
- * Orders discovered Google AI models so modern general + computer-use models
- * appear at the top of the model selector instead of buried alphabetically.
+ * Orders discovered Google AI models according to tier priority:
+ * Free/Auto places high-free-limit fast models first and top strictly-limited models
+ * toward the end of the fallback chain; Billed places top capability models first.
  */
-export function rankGoogleModels(models: DiscoveredModel[]): DiscoveredModel[] {
-  const score = (id: string): number => {
-    const lower = id.toLowerCase();
-    if (lower === 'gemini-4-hydrogen') return 100;
-    if (lower === 'gemini-4-neon') return 98;
-    if (lower === 'gemini-4-carbon') return 95;
-    if (lower === 'gemini-3.5-flash') return 92;
-    if (lower === 'gemini-3.5-flash-lite') return 90;
-    if (isDedicatedComputerUseModel(lower)) return 88;
-    if (/^gemini-4/i.test(lower) && !/(live|tts|image|omni|transcribe)/i.test(lower)) return 85;
-    if (/^gemini-3/i.test(lower) && !/(live|tts|image|omni|transcribe)/i.test(lower)) return 80;
-    if (/^gemini-2\.5-pro/i.test(lower)) return 70;
-    if (/^gemma-4|^gemma-3/i.test(lower)) return 60;
-    if (/^gemini-2\.5-flash$/i.test(lower)) return 15; // deprecated for new users
-    if (/^gemini-(1\.5|2\.0)/i.test(lower)) return 5;
-    return 40;
-  };
-
-  return [...models].sort((a, b) => {
-    const diff = score(b.id) - score(a.id);
-    if (diff !== 0) return diff;
-    return a.id.localeCompare(b.id);
-  });
+export function rankGoogleModels(
+  models: DiscoveredModel[],
+  tier?: 'free' | 'billed' | 'auto',
+): DiscoveredModel[] {
+  return rankGoogleModelsByTier(models, tier ?? 'free');
 }

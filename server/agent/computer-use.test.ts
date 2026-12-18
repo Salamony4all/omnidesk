@@ -245,17 +245,30 @@ test('runWithAbortAndTimeout rejects immediately on AbortSignal and enforces har
   );
 });
 
-test('pickPreferredGoogleModel & rankGoogleModels prioritize modern models over deprecated ones', () => {
+test('pickPreferredGoogleModel & rankGoogleModels prioritize free-tier limit/speed on Free and flagship quality on Billed', () => {
   const sample: DiscoveredModel[] = [
     { id: 'computer-use-preview', label: 'Computer Use', provider: 'google', tags: ['Computer Use', 'Vision'] },
-    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', provider: 'google', tags: ['Vision'] },
+    { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash', provider: 'google', tags: ['Vision'] },
+    { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon', provider: 'google', tags: ['Vision'] },
     { id: 'gemini-3.5-flash', label: 'Gemini 3.5 Flash', provider: 'google', tags: ['Vision'] },
+    { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', provider: 'google', tags: ['Vision'] },
     { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', provider: 'google', tags: ['Vision'] },
   ];
-  assert.equal(pickPreferredGoogleModel(sample), 'gemini-4-hydrogen');
-  const ranked = rankGoogleModels(sample);
-  assert.equal(ranked[0].id, 'gemini-4-hydrogen');
-  assert.equal(ranked[ranked.length - 1].id, 'gemini-2.5-flash');
+  assert.equal(pickPreferredGoogleModel(sample, 'free'), 'gemini-3.5-flash-lite');
+  assert.equal(pickPreferredGoogleModel(sample, 'billed'), 'gemini-4-hydrogen');
+
+  const freeRanked = rankGoogleModels(sample, 'free');
+  assert.equal(freeRanked[0].id, 'gemini-3.5-flash-lite');
+  assert.equal(freeRanked[freeRanked.length - 1].id, 'gemini-2.0-flash');
+  assert.ok(
+    freeRanked.findIndex((m) => m.id === 'gemini-3.5-flash') <
+      freeRanked.findIndex((m) => m.id === 'gemini-4-carbon'),
+    'Strictly limited flagship models should be placed after faster free-tier models',
+  );
+
+  const billedRanked = rankGoogleModels(sample, 'billed');
+  assert.equal(billedRanked[0].id, 'gemini-4-hydrogen');
+  assert.equal(billedRanked[billedRanked.length - 1].id, 'gemini-2.0-flash');
 });
 
 test('PriorityArbiter supports re-entrant child tool calls via parentTaskId while blocking concurrent chat', () => {

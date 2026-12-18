@@ -149,7 +149,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.5 — Fixed Gemini Computer Use HTTP 400 (image/png post-action snapshots + PNG-safe multi-step pruning), compact active throbber capsule with hover-to-expand controls, refined screen edge glow, and wired Live Voice + optional Local ASR.',
+        'OmniDesk MCP v1.4.5 — Prioritized Google Free-tier model selection & automatic multi-model fallback with cooldowns and fast thinking tuning, Gemini Computer Use HTTP 400 (image/png) fix, compact active throbber capsule with hover-to-expand controls, refined screen edge glow, and wired Live Voice + optional Local ASR.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -1754,6 +1754,26 @@ export class OmniDeskRuntime extends EventEmitter {
         prompt,
         signal: lock.signal,
         maxSteps: settings.maxSteps,
+        onModelFallback: ({ fromModel, toModel, reason, keySlot }) => {
+          const reasonLabel = reason.replace(/_/g, ' ');
+          const summary = `Switched ${fromModel} → ${toModel} (${reasonLabel}, ${keySlot} tier)`;
+          this.recordLiveAction({
+            id: `fallback_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            toolName: 'model_fallback',
+            label: `Switching to ${toModel}`,
+            status: 'completed',
+            startedAt: new Date().toISOString(),
+            durationMs: 0,
+          });
+          this.auditLogger.record({
+            source: 'text_chat',
+            toolName: 'model_fallback',
+            status: 'completed',
+            argsSummary: `${fromModel} -> ${toModel}`,
+            resultSummary: summary,
+          });
+          this.broadcast('audit', this.auditLogger.list(80));
+        },
         onExecuteTool: async (toolName, toolArgs) => {
           if (toolName === 'observe_screen') {
             const wantShot = toolArgs.include_screenshot !== false && !noVision;

@@ -15,6 +15,7 @@ import {
   type ProviderStore,
 } from '../core/provider-store.ts';
 import { isDedicatedComputerUseModel, rankGoogleModels } from '../agent/computer-use.ts';
+import { classifyGoogleModel } from '../agent/google-model-priority.ts';
 
 export interface LiveVerificationResponse {
   ok: boolean;
@@ -153,7 +154,10 @@ export function validateOllamaUrl(rawUrl: string): string {
   return parsed.toString().replace(/\/+$/, '');
 }
 
-export function parseGoogleModels(payload: unknown): DiscoveredModel[] {
+export function parseGoogleModels(
+  payload: unknown,
+  tier: 'free' | 'billed' | 'auto' = 'free',
+): DiscoveredModel[] {
   const modelsArr = Array.isArray((payload as { models?: unknown[] })?.models)
     ? ((payload as { models: Array<Record<string, unknown>> }).models)
     : [];
@@ -177,15 +181,23 @@ export function parseGoogleModels(payload: unknown): DiscoveredModel[] {
     if (!supportsGen) continue;
 
     const tags: ModelCapabilityTag[] = [];
+    const addTag = (tag: ModelCapabilityTag) => {
+      if (!tags.includes(tag)) tags.push(tag);
+    };
     const lower = id.toLowerCase();
+    const profile = classifyGoogleModel(id);
+
+    for (const tierTag of profile.tierTags) {
+      addTag(tierTag);
+    }
     if (isDedicatedComputerUseModel(lower)) {
-      tags.push('Computer Use');
+      addTag('Computer Use');
     }
     if (methods.includes('bidiGenerateContent') || lower.includes('live')) {
-      tags.push('Live');
+      addTag('Live');
     }
     if (lower.includes('gemma')) {
-      tags.push('Gemma');
+      addTag('Gemma');
     }
     if (
       lower.includes('gemini') ||
@@ -195,7 +207,7 @@ export function parseGoogleModels(payload: unknown): DiscoveredModel[] {
       lower.includes('gemma-4') ||
       isDedicatedComputerUseModel(lower)
     ) {
-      tags.push('Vision');
+      addTag('Vision');
     }
 
     const label =
@@ -205,7 +217,7 @@ export function parseGoogleModels(payload: unknown): DiscoveredModel[] {
 
     result.push({ id, label, provider: 'google', tags, contextWindow });
   }
-  return rankGoogleModels(result);
+  return rankGoogleModels(result, tier);
 }
 
 export function parseAnthropicModels(payload: unknown): DiscoveredModel[] {

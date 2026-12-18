@@ -134,6 +134,10 @@ export function formatLiveActionLabel(
       return 'Delegating desktop task';
     case 'delegate_browser_task':
       return 'Delegating browser task';
+    case 'model_fallback': {
+      const toModel = typeof args.toModel === 'string' ? args.toModel.trim() : '';
+      return toModel ? `Switching to ${truncate(toModel, 26)}` : 'Switching fallback model';
+    }
     default:
       return toolName.replace(/_/g, ' ');
   }

@@ -21,8 +21,14 @@ import {
   supportsNativeComputerUse,
   isDedicatedComputerUseModel,
   mapComputerUseCallToOmniDeskAction,
-  supportsGoogleLowThinking,
 } from './computer-use.ts';
+import {
+  buildGoogleFallbackChain,
+  GoogleModelCooldownTracker,
+  isGoogleFallbackableError,
+  resolveGoogleThinkingLevel,
+  type GoogleThinkingLevel,
+} from './google-model-priority.ts';
 import { StepLoopGuard, resolveEffectiveMaxSteps } from './loop-guard.ts';
 
 export interface ConversationTurn {
@@ -53,6 +59,12 @@ export interface WorkerPromptInput {
   sessionMemory?: string;
   screenContextText?: string;
   onExecuteTool?: AgentToolExecutor;
+  onModelFallback?: (info: {
+    fromModel: string;
+    toModel: string;
+    reason: string;
+    keySlot: string;
+  }) => void;
   signal?: AbortSignal;
   maxSteps?: number;
 }
@@ -63,6 +75,8 @@ export interface WorkerResponse {
   modelUsed: string;
   tierUsed?: string;
   fallbackUsed?: boolean;
+  fallbackFrom?: string;
+  fallbackReason?: string;
   stepsExecuted?: number;
 }
 
@@ -72,7 +86,32 @@ function isRateLimitError(err: unknown): boolean {
 }
 
 const CLOUD_STEP_TIMEOUT_MS = 90_000;
+const FREE_FALLBACK_STEP0_TIMEOUT_MS = 35_000;
 const LOCAL_STEP_TIMEOUT_MS = 90_000;
+
+/**
+ * Strips model-specific opaque thought blocks / thought signatures from prior
+ * Interactions API steps when switching to a different fallback Gemini model mid-loop.
+ */
+function stripThoughtArtifactsForModelSwitch(
+  steps: Array<Record<string, unknown>>,
+): Array<Record<string, unknown>> {
+  const cleaned: Array<Record<string, unknown>> = [];
+  for (const step of steps) {
+    if (!step || typeof step !== 'object') continue;
+    if (step.type === 'thought') continue;
+    const copy: Record<string, unknown> = { ...step };
+    if ('thought_signature' in copy) delete copy.thought_signature;
+    if ('signature' in copy) delete copy.signature;
+    if (Array.isArray(copy.content)) {
+      copy.content = (copy.content as Array<Record<string, unknown>>).filter(
+        (b) => b && b.type !== 'thought',
+      );
+    }
+    cleaned.push(copy);
+  }
+  return cleaned;
+}
 
 /**
  * Runs an async model request with immediate cancellation when `parentSignal`
@@ -348,28 +387,70 @@ function buildCompactToolPayload(
   };
 }
 
-function formatGoogleErrorMessage(err: unknown, model: string, tierUsed: string): Error {
+function formatGoogleErrorMessage(
+  err: unknown,
+  model: string,
+  tierUsed: string,
+  attemptedModels?: string[],
+): Error {
   const raw = err instanceof Error ? err.message : String(err);
+  const triedSuffix =
+    attemptedModels && attemptedModels.length > 1
+      ? ` (tried fallback chain: ${attemptedModels.join(' -> ')})`
+      : '';
   if (isDedicatedComputerUseModel(model) && isRateLimitError(err)) {
     return new Error(
-      `Google's dedicated Computer Use model (${model}) has 0 free-tier quota on the "${tierUsed}" key. Switch Google Tier to Billed (or Auto with a Billed key saved in Settings -> Providers & Models), or switch to gemini-4-hydrogen / gemini-3.5-flash which also have full autonomous desktop & vision tools.`,
+      `Google's dedicated Computer Use model (${model}) has 0 free-tier quota on the "${tierUsed}" key${triedSuffix}. Switch Google Tier to Billed (or Auto with a Billed key saved in Settings -> Providers & Models), or switch to gemini-3.5-flash-lite / gemini-helium.`,
     );
   }
   if (/\b404\b|no longer available/i.test(raw)) {
     return new Error(
-      `Model "${model}" is not available on this API key (${raw.slice(0, 180)}). Switch to gemini-4-hydrogen, gemini-3.5-flash, or gemini-3.5-flash-lite from the model selector.`,
+      `Model "${model}" is not available on this API key${triedSuffix} (${raw.slice(0, 180)}).`,
     );
+  }
+  if (triedSuffix && !raw.includes('tried fallback chain:')) {
+    return new Error(`${raw}${triedSuffix}`);
   }
   return err instanceof Error ? err : new Error(raw);
 }
 
+export interface WorkerBrainOptions {
+  googleCooldowns?: GoogleModelCooldownTracker;
+  createGoogleClient?: (apiKey: string) => GoogleGenAI;
+  freeStep0TimeoutMs?: number;
+}
+
 export class WorkerBrain {
+  private readonly googleCooldowns: GoogleModelCooldownTracker;
+  private readonly createGoogleClient: (apiKey: string) => GoogleGenAI;
+  private readonly freeStep0TimeoutMs: number;
+
+  constructor(options?: WorkerBrainOptions) {
+    this.googleCooldowns = options?.googleCooldowns ?? new GoogleModelCooldownTracker();
+    this.freeStep0TimeoutMs = options?.freeStep0TimeoutMs ?? FREE_FALLBACK_STEP0_TIMEOUT_MS;
+    this.createGoogleClient =
+      options?.createGoogleClient ??
+      ((apiKey: string) =>
+        new GoogleGenAI({
+          apiKey,
+          httpOptions: {
+            headers: { 'User-Agent': 'OmniDesk-MCP/1.4.5' },
+            timeout: CLOUD_STEP_TIMEOUT_MS,
+          },
+        }));
+  }
+
+  getGoogleCooldownTracker(): GoogleModelCooldownTracker {
+    return this.googleCooldowns;
+  }
+
   async generateText(input: WorkerPromptInput): Promise<WorkerResponse> {
     if (input.providerStore) {
       const pub = input.providerStore.getPublicState();
       const activeProvider = pub.activeProvider;
       const entry = pub.providers[activeProvider];
-      const activeModel = entry.selectedModel || input.settings.geminiModel || 'gemini-4-hydrogen';
+      const activeModel =
+        entry.selectedModel || input.settings.geminiModel || 'gemini-3.5-flash-lite';
 
       switch (activeProvider) {
         case 'google':
@@ -393,7 +474,7 @@ export class WorkerBrain {
     if (input.settings.provider === 'gemini') {
       return this.callGoogleWithTierFallback(
         input,
-        input.settings.geminiModel || 'gemini-4-hydrogen',
+        input.settings.geminiModel || 'gemini-3.5-flash-lite',
       );
     }
     if (input.settings.provider === 'openai-compatible') {
@@ -413,7 +494,7 @@ export class WorkerBrain {
 
   private async callGoogleWithTierFallback(
     input: WorkerPromptInput,
-    model: string,
+    requestedModel: string,
   ): Promise<WorkerResponse> {
     const candidates = input.providerStore
       ? input.providerStore.resolveExecutionKeys('google')
@@ -427,37 +508,106 @@ export class WorkerBrain {
       );
     }
 
-    const useComputerUseProtocol = isDedicatedComputerUseModel(model);
+    const discoveredGoogleModels = input.providerStore?.getPublicState().providers.google.models;
+    const allAttemptedModels: string[] = [];
     let lastErr: unknown = null;
 
     for (let i = 0; i < candidates.length; i += 1) {
       const candidate = candidates[i];
+      const keySlot: 'free' | 'billed' = candidate.slot === 'billed' ? 'billed' : 'free';
+      const fallbackChain = buildGoogleFallbackChain({
+        selectedModel: requestedModel,
+        availableModels: discoveredGoogleModels,
+        keySlot,
+        cooldownTracker: this.googleCooldowns,
+      });
+
+      const ai = this.createGoogleClient(candidate.key);
+      let chainToRun = [...fallbackChain];
+
+      // If the leading model is a dedicated Computer Use model (generateContent protocol),
+      // try it first and fall back to general Interactions models if it hits 0-free-quota/429/503.
+      if (chainToRun.length > 0 && isDedicatedComputerUseModel(chainToRun[0])) {
+        const cuModel = chainToRun[0];
+        allAttemptedModels.push(cuModel);
+        try {
+          const result = await this.runGoogleComputerUseLoop(ai, cuModel, input);
+          this.googleCooldowns.markSucceeded(keySlot, cuModel);
+          return {
+            ...result,
+            providerUsed: 'google',
+            modelUsed: cuModel,
+            tierUsed: keySlot,
+            fallbackUsed: i > 0 || cuModel !== requestedModel,
+          };
+        } catch (err) {
+          if (input.signal?.aborted) {
+            throw new Error('Task aborted.');
+          }
+          const classification = isGoogleFallbackableError(err);
+          lastErr = formatGoogleErrorMessage(err, cuModel, keySlot, allAttemptedModels);
+          if (!classification.fallbackable) {
+            throw lastErr;
+          }
+          this.googleCooldowns.markFailed(
+            keySlot,
+            cuModel,
+            classification.cooldownMs,
+            classification.reason,
+          );
+          chainToRun = chainToRun.slice(1).filter((m) => !isDedicatedComputerUseModel(m));
+          if (chainToRun.length > 0) {
+            input.onModelFallback?.({
+              fromModel: cuModel,
+              toModel: chainToRun[0],
+              reason: classification.reason,
+              keySlot,
+            });
+          } else if (i < candidates.length - 1) {
+            continue;
+          } else {
+            throw lastErr;
+          }
+        }
+      }
+
+      const interactionChain = chainToRun.filter((m) => !isDedicatedComputerUseModel(m));
+      if (interactionChain.length === 0) {
+        continue;
+      }
+
       try {
-        const ai = new GoogleGenAI({
-          apiKey: candidate.key,
-          httpOptions: {
-            headers: { 'User-Agent': 'OmniDesk-MCP/1.4.5' },
-            timeout: CLOUD_STEP_TIMEOUT_MS,
-          },
-        });
-
-        const result = useComputerUseProtocol
-          ? await this.runGoogleComputerUseLoop(ai, model, input)
-          : await this.runGoogleInteractionsLoop(ai, model, input);
-
+        const result = await this.runGoogleInteractionsLoop(
+          ai,
+          interactionChain,
+          keySlot,
+          input,
+          allAttemptedModels,
+        );
+        this.googleCooldowns.markSucceeded(keySlot, result.modelUsed);
+        const switchedModel = result.modelUsed !== requestedModel;
         return {
-          ...result,
+          text: result.text,
+          stepsExecuted: result.stepsExecuted,
           providerUsed: 'google',
-          modelUsed: model,
-          tierUsed: candidate.slot,
-          fallbackUsed: i > 0,
+          modelUsed: result.modelUsed,
+          tierUsed: keySlot,
+          fallbackUsed: i > 0 || switchedModel,
+          ...(switchedModel ? { fallbackFrom: requestedModel } : {}),
+          ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
         };
       } catch (err) {
         if (input.signal?.aborted) {
           throw new Error('Task aborted.');
         }
-        lastErr = formatGoogleErrorMessage(err, model, candidate.slot);
-        if (i < candidates.length - 1 && isRateLimitError(err)) {
+        const classification = isGoogleFallbackableError(err);
+        lastErr = formatGoogleErrorMessage(
+          err,
+          allAttemptedModels[allAttemptedModels.length - 1] ?? requestedModel,
+          keySlot,
+          allAttemptedModels,
+        );
+        if (i < candidates.length - 1 && classification.fallbackable) {
           continue;
         }
         throw lastErr;
@@ -468,16 +618,29 @@ export class WorkerBrain {
   }
 
   /**
-   * Standard Gemini 3 / 3.5 / 4 multi-step agent loop via `ai.interactions.create`
-   * with full multimodal vision input and native OmniDesk tool calling.
+   * Standard Gemini 2.5 / 3 / 3.5 / 4 multi-step agent loop via `ai.interactions.create`
+   * with full multimodal vision input, native OmniDesk tool calling, and automatic
+   * prioritized model fallback (high-free-limit fast models -> balanced -> top limited models).
    */
   private async runGoogleInteractionsLoop(
     ai: GoogleGenAI,
-    model: string,
+    modelChain: string[],
+    keySlot: 'free' | 'billed',
     input: WorkerPromptInput,
-  ): Promise<{ text: string; stepsExecuted: number }> {
-    const nativeComputerUse = Boolean(input.onExecuteTool) && supportsNativeComputerUse(model);
-    let useNativeCU = nativeComputerUse;
+    attemptedTracker?: string[],
+  ): Promise<{
+    text: string;
+    stepsExecuted: number;
+    modelUsed: string;
+    fallbackReason?: string;
+  }> {
+    let modelIndex = 0;
+    let currentModel = modelChain[0] || 'gemini-3.5-flash-lite';
+    if (attemptedTracker && !attemptedTracker.includes(currentModel)) {
+      attemptedTracker.push(currentModel);
+    }
+
+    let useNativeCU = Boolean(input.onExecuteTool) && supportsNativeComputerUse(currentModel);
     const buildTools = () =>
       input.onExecuteTool
         ? [
@@ -529,7 +692,8 @@ export class WorkerBrain {
 
     let useTools = Boolean(tools);
     let useImage = initialImages.length > 0;
-    let useLowThinking = supportsGoogleLowThinking(model);
+    let thinkingLevel: GoogleThinkingLevel = resolveGoogleThinkingLevel(currentModel);
+    let lastFallbackReason: string | undefined;
 
     let transcriptSteps: Array<Record<string, unknown>> = [
       ...historySteps,
@@ -550,29 +714,38 @@ export class WorkerBrain {
 
       pruneGoogleInteractionImages(transcriptSteps, 2);
 
+      const hasMoreFallbacks = modelIndex < modelChain.length - 1;
+      const stepTimeoutMs =
+        step === 0 && keySlot === 'free' && hasMoreFallbacks
+          ? this.freeStep0TimeoutMs
+          : CLOUD_STEP_TIMEOUT_MS;
+
       let interaction: any;
       try {
         interaction = await runWithAbortAndTimeout(
           input.signal,
-          CLOUD_STEP_TIMEOUT_MS,
+          stepTimeoutMs,
           (sig) =>
             ai.interactions.create(
               {
-                model: model || 'gemini-4-hydrogen',
+                model: currentModel,
                 input: transcriptSteps as any,
                 system_instruction: effectiveSystemInstruction,
                 ...(useTools && tools ? { tools: tools as any } : {}),
-                ...(useLowThinking ? { generation_config: { thinking_level: 'low' as const } } : {}),
+                ...(thinkingLevel ? { generation_config: { thinking_level: thinkingLevel } } : {}),
                 store: false,
               },
               { signal: sig } as any,
             ),
         );
       } catch (err) {
+        if (input.signal?.aborted) {
+          throw new Error('Task aborted.');
+        }
         const msg = err instanceof Error ? err.message : String(err);
         if (step === 0 && /\b400\b|INVALID_ARGUMENT/i.test(msg)) {
-          if (useLowThinking && /thinking/i.test(msg)) {
-            useLowThinking = false;
+          if (thinkingLevel && /thinking/i.test(msg)) {
+            thinkingLevel = thinkingLevel === 'minimal' ? 'low' : null;
             step -= 1;
             continue;
           }
@@ -598,6 +771,51 @@ export class WorkerBrain {
             continue;
           }
         }
+
+        // Automatic prioritized model fallback on 429 / 503 / high demand / timeout / 404 / quota limit
+        const fallbackCheck = isGoogleFallbackableError(err);
+        if (fallbackCheck.fallbackable) {
+          this.googleCooldowns.markFailed(
+            keySlot,
+            currentModel,
+            fallbackCheck.cooldownMs,
+            fallbackCheck.reason,
+          );
+          if (modelIndex < modelChain.length - 1) {
+            const failedModel = currentModel;
+            modelIndex += 1;
+            currentModel = modelChain[modelIndex];
+            lastFallbackReason = fallbackCheck.reason;
+            if (attemptedTracker && !attemptedTracker.includes(currentModel)) {
+              attemptedTracker.push(currentModel);
+            }
+
+            // Re-evaluate per-model capabilities for the fallback model
+            thinkingLevel = resolveGoogleThinkingLevel(currentModel);
+            useNativeCU = Boolean(input.onExecuteTool) && supportsNativeComputerUse(currentModel);
+            tools = buildTools();
+            useTools = Boolean(tools);
+            if (step > 0) {
+              transcriptSteps = stripThoughtArtifactsForModelSwitch(transcriptSteps);
+            } else {
+              useImage = initialImages.length > 0;
+              transcriptSteps = [
+                ...historySteps,
+                { type: 'user_input', content: buildCurrentUserBlocks(useImage) },
+              ];
+            }
+
+            input.onModelFallback?.({
+              fromModel: failedModel,
+              toModel: currentModel,
+              reason: fallbackCheck.reason,
+              keySlot,
+            });
+            step -= 1;
+            continue;
+          }
+        }
+
         throw err;
       }
 
@@ -607,10 +825,13 @@ export class WorkerBrain {
       ) as Array<{ id: string; name: string; arguments?: Record<string, unknown> }>;
 
       if (functionCalls.length === 0 || !input.onExecuteTool) {
-        const text =
-          interaction.output_text?.trim() ||
-          'Done.';
-        return { text, stepsExecuted };
+        const text = interaction.output_text?.trim() || 'Done.';
+        return {
+          text,
+          stepsExecuted,
+          modelUsed: currentModel,
+          fallbackReason: lastFallbackReason,
+        };
       }
 
       // Preserve prior model steps (including thought signatures & tool calls)
@@ -680,6 +901,8 @@ export class WorkerBrain {
           return {
             text: `Stopped automatically to prevent an infinite loop: ${verdict.reason} ${verdict.hint ?? ''}`.trim(),
             stepsExecuted,
+            modelUsed: currentModel,
+            fallbackReason: lastFallbackReason,
           };
         }
 
@@ -749,6 +972,8 @@ export class WorkerBrain {
         ? `Paused after ${maxSteps} autonomous steps (safety ceiling reached). Let me know if you want me to continue.`
         : `Reached the maximum of ${maxSteps} autonomous steps for this request. Let me know if you want me to continue.`,
       stepsExecuted,
+      modelUsed: currentModel,
+      fallbackReason: lastFallbackReason,
     };
   }
 
