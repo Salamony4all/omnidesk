@@ -1,10 +1,22 @@
-## What's New in OmniDesk MCP v1.3.0
+## OmniDesk MCP v1.4.0
 
-- **Batched Local Execution (`run_steps`)**: Execute up to 64 sequential desktop, browser CDP, clipboard, or UI steps in a single round-trip without intermediate screenshots, halting immediately on error, safety block, or UI deviation.
-- **Diff-Gated Live Screen + Non-Blocking Voice**: Stream your screen into Gemini Live at up to 1 FPS with local frame-diff gating (0 tokens sent on unchanged frames, selectable Low ~66 tok/frame or High ~258 tok/frame), sliding-window context compression, and non-blocking live tool execution while speaking.
-- **Windows Safety & Smooth Input**: Overlays are excluded from screenshots (`setContentProtection`), `Ctrl+Alt+Esc` joins `Ctrl+Shift+Esc` as a global emergency stop, held modifier keys and mouse buttons release automatically on abort, and mouse drags use smooth cubic Bezier trajectories.
-- **Cleaner Chat Composer & RTL Support**: Removed the toolbar bullet icon, enabled `Alt+Enter` (alongside `Shift+Enter`) for new lines, and added automatic Right-to-Left (RTL) support for Arabic, Hebrew, Persian, Urdu, and other RTL languages.
+**Live Screen now works independently of Live Voice.** Share your screen without microphone input, audio playback, or live tool execution. Screen sharing still sends changed frames to Gemini and requires a Google AI key.
 
-### Downloads
-- **Windows Installer (`OmniDesk-MCP-Setup-1.3.0.exe`)** — Recommended (Start Menu, system tray, and automatic updates).
-- **Windows Portable (`OmniDesk-MCP-Portable-1.3.0.exe`)** — Run directly from any folder with no install.
+### Control and handoffs
+
+- See who has control, which safety policy applies, and whether screen sharing and voice are on in the console and floating capsule.
+- Keep sharing in view-only mode when an MCP host takes control. Audio stops immediately and stays off until you restart voice.
+- Read one transcript entry per speaker turn. Missing credentials now lead directly to provider settings.
+
+### Browser and automation
+
+- Reuse an approved browser connection and protect existing tabs from unintended navigation. Opening a URL without a controllable browser now reports that page control is unavailable.
+- Wait briefly for missing or disabled controls. OmniDesk checks filled values and avoids repeating clicks after an uncertain result.
+- Verify browser-only batches in the original tab without taking a final desktop snapshot. Interrupted batches report completed steps, uncertain outcomes, and remaining work.
+- Stop pending waits and prevent overlapping requests from replacing the active task.
+
+### Update on Windows
+
+**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.4.0.exe`.
+
+**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.4.0.exe`.

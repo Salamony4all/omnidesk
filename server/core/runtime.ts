@@ -69,7 +69,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.3.0';
+export const OMNIDESK_VERSION = '1.4.0';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -141,7 +141,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.3.0 — Batched local step execution (run_steps), diff-gated Live Screen streaming with non-blocking Gemini Live tools, overlay capture protection, Ctrl+Alt+Esc abort + modifier release, smooth Bezier drags, Alt+Enter newlines, and automatic RTL language support.',
+        'OmniDesk MCP v1.4.0 — Independent screen and voice controls, view-only sharing during MCP handoffs, browser verification, and faster cancellation of pending actions.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

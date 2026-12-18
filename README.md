@@ -1,27 +1,31 @@
-# OmniDesk MCP (v1.3.0)
+# OmniDesk MCP (v1.4.0)
 
-Local-first Windows 11 Computer Use & Browser Control MCP Server + Desktop Console, with a floating status capsule, live multi-provider model switcher, diff-gated Live Screen voice control, and automatic GitHub updates.
+OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, and manage voice and screen sharing from the floating capsule.
 
 ## Download for Windows 10 / 11
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.3.0.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.3.0/OmniDesk-MCP-Setup-1.3.0.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.3.0.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.3.0/OmniDesk-MCP-Portable-1.3.0.exe) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.0.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.0/OmniDesk-MCP-Setup-1.4.0.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.0.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.0/OmniDesk-MCP-Portable-1.4.0.exe) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
 
-## What's New in v1.3.0
+## Updating an existing copy
 
-- **Batched Local Execution (`run_steps`)** — Run up to 64 sequential desktop, browser, clipboard, or UI actions in a single round-trip with instant halt on error or UI deviation.
-- **Diff-Gated Live Screen & Voice** — Stream changed screen frames into Gemini Live at up to 1 FPS (0 tokens on static frames, Low ~66 / High ~258 tok/frame) with non-blocking tool execution while you speak.
-- **Safety & Input Hardening** — Overlays excluded from captures, `Ctrl+Shift+Esc` and `Ctrl+Alt+Esc` global emergency stops, automatic modifier-key release on abort, and smooth cubic Bezier mouse drags.
-- **Composer & RTL Support** — `Alt+Enter` / `Shift+Enter` for new lines and automatic Right-to-Left (RTL) support for Arabic, Hebrew, Persian, Urdu, and other RTL scripts.
+For an installed copy, open **Settings → Updates & Shell → Check Updates**. Choose **Download**, wait for the download to finish, then select **Restart & Install** after active tasks finish. If you use the portable edition, close it and replace the executable with the new portable download.
+
+## What's New in v1.4.0
+
+- **Independent live controls.** Start Live Screen without opening the microphone. The console and capsule show who has control, the safety policy, and which live features are running.
+- **Quieter handoffs.** When an MCP host takes control, audio stops and screen sharing continues in view-only mode. Voice stays off until you restart it. Chat groups transcript fragments by speaker and turn.
+- **Browser control.** OmniDesk reuses an approved browser connection, waits briefly for delayed controls, and checks that form fields retain their values. Browser-only batches verify the result in the original tab and skip the final desktop snapshot.
+- **Stop and recovery.** A second MCP request cannot take over a running task. Stop interrupts pending waits, and interrupted batches report which steps need review before you continue.
 
 ## Key Features
 
-- **Priority Control Model** — Connected MCP hosts (Claude Desktop, Codex/ChatGPT, Google Antigravity) hold Priority 1 control; local Text Console is Priority 2; optional Voice + Live Screen is Priority 3 and yields automatically.
+- **Priority Control Model** — MCP hosts have first priority, followed by local chat and then voice. Passive sharing can continue during a handoff.
 - **16 MCP Tools (`stdio` & HTTP)** — UI Automation compiler (`compile_ui`, `find_element`, `smart_click`), batched `run_steps`, desktop & Chrome/Edge CDP control, clipboard, shell/filesystem, `pause_for_user`, and background dev servers.
 - **Multi-Provider Keys & Live Switcher** — Encrypted local keys for Google AI (Free/Billed auto-fallback), Anthropic, Ollama, OpenRouter, NVIDIA NIM, and OpenAI-compatible endpoints, mirrored live across Settings, Header, and Floating Capsule.
 - **Built-in Safeguards** — Cheapest-first observation (UIA → WinRT OCR → optional screenshot), `NO_VISION` privacy mode, 1s human-idle yield, password redaction, and `Win+L` / `Ctrl+Alt+Del` hard blocks.
@@ -64,4 +68,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Push a version tag matching `package.json` and `desktop/package.json` (for example `v1.3.0`) or trigger **Release Windows Installer (.exe)** manually in GitHub Actions. The workflow builds the installers, publishes them to GitHub Releases, and attaches `RELEASE_NOTES.md` automatically.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.0`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases. Verify that the update manifest names the new installer.
