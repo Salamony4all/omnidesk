@@ -32,6 +32,8 @@ export interface NativeDesktopCaptureResult {
 export type NativeDesktopCaptureProvider = (options: {
   includeScreenshot: boolean;
   windowTitle?: string;
+  maxWidth?: number;
+  jpegQuality?: number;
 }) => Promise<NativeDesktopCaptureResult>;
 
 export interface NativeClipboardProvider {
@@ -241,6 +243,85 @@ export class WindowsDesktopDriver {
       // Fall back to last known active window if PowerShell is unavailable
     }
     return this.lastSnapshot?.activeWindow ?? '';
+  }
+
+  /**
+   * Releases any potentially held keyboard modifier keys (Ctrl, Shift, Alt, Win)
+   * and mouse buttons on emergency abort / kill-switch trigger. Safe no-op on Unix.
+   */
+  async releaseModifierKeys(): Promise<void> {
+    if (this.runtimeMode === 'unix-host') return;
+    const scriptPath = resolvePowershellScriptPath('desktop-action.ps1');
+    try {
+      await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+        {
+          env: {
+            ...sanitizeChildEnv(),
+            OMNIDESK_PAYLOAD_JSON: JSON.stringify({ action: 'release_modifiers' }),
+          },
+          windowsHide: true,
+          timeout: 3_000,
+        },
+      );
+    } catch {
+      // Best-effort safety release; never throw during emergency abort
+    }
+  }
+
+  /**
+   * Captures a single fast JPEG frame for diff-gated Gemini Live screen streaming.
+   * Uses Electron's native C++ desktopCapturer when available (640px for low-token ~66 tok/frame,
+   * 1280px for high-res ~258 tok/frame). Returns null when unavailable or when NO_VISION is active.
+   */
+  async captureLiveFrame(options: {
+    resolution: 'low' | 'high';
+    noVision?: boolean;
+  }): Promise<{
+    base64Jpeg: string;
+    width: number;
+    height: number;
+    activeWindow: string;
+  } | null> {
+    if (isVisionDisabled(Boolean(options.noVision))) {
+      return null;
+    }
+    const maxWidth = options.resolution === 'high' ? 1280 : 640;
+    const jpegQuality = options.resolution === 'high' ? 68 : 54;
+
+    if (this.nativeCaptureProvider) {
+      const native = await this.nativeCaptureProvider({
+        includeScreenshot: true,
+        maxWidth,
+        jpegQuality,
+      });
+      if (!native.screenshotDataUrl) return null;
+      const base64Jpeg = native.screenshotDataUrl.replace(/^data:image\/[^;]+;base64,/i, '');
+      return {
+        base64Jpeg,
+        width: native.screenshotSize?.width ?? maxWidth,
+        height: native.screenshotSize?.height ?? Math.round((maxWidth * 9) / 16),
+        activeWindow: native.activeWindow || 'Desktop',
+      };
+    }
+
+    if (this.runtimeMode === 'unix-host') {
+      return null;
+    }
+
+    const snap = await this.getDesktopState({
+      include_ui_tree: false,
+      include_screenshot: true,
+      no_vision: options.noVision,
+    });
+    if (!snap.screenshotDataUrl) return null;
+    return {
+      base64Jpeg: snap.screenshotDataUrl.replace(/^data:image\/[^;]+;base64,/i, ''),
+      width: snap.screenshotSize?.width ?? snap.resolution.width,
+      height: snap.screenshotSize?.height ?? snap.resolution.height,
+      activeWindow: snap.activeWindow,
+    };
   }
 
   async getClipboardText(): Promise<string> {

@@ -1,5 +1,7 @@
 import type { ChatImageAttachment } from './types.ts';
 
+export type TextDirection = 'rtl' | 'ltr' | 'auto';
+
 export interface ComposerEditResult {
   value: string;
   selectionStart: number;
@@ -12,10 +14,92 @@ const ALLOWED_IMAGE_DATA_URL_RE =
 export const MAX_CHAT_ATTACHMENTS = 4;
 export const MAX_ATTACHMENT_DATA_URL_CHARS = 8_500_000; // ~6MB binary image
 
+// Unicode strong Right-to-Left script code-point intervals [start, end] (UAX #9)
+const RTL_CODEPOINT_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x0590, 0x05ff], // Hebrew
+  [0x0600, 0x06ff], // Arabic (incl. Persian/Urdu)
+  [0x0700, 0x074f], // Syriac
+  [0x0750, 0x077f], // Arabic Supplement
+  [0x0780, 0x07bf], // Thaana
+  [0x07c0, 0x07ff], // N'Ko
+  [0x0800, 0x083f], // Samaritan
+  [0x0840, 0x085f], // Mandaic
+  [0x0870, 0x089f], // Arabic Extended-B
+  [0x08a0, 0x08ff], // Arabic Extended-A
+  [0xfb1d, 0xfdff], // Hebrew & Arabic Presentation Forms-A
+  [0xfe70, 0xfeff], // Arabic Presentation Forms-B
+  [0x10800, 0x10fff], // Ancient RTL scripts
+  [0x1e800, 0x1efff], // Mende Kikakui, Adlam, Arabic Math
+];
+
+// Unicode strong Left-to-Right script code-point intervals [start, end]
+const LTR_CODEPOINT_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x0041, 0x005a], // Basic Latin uppercase
+  [0x0061, 0x007a], // Basic Latin lowercase
+  [0x00c0, 0x02af], // Latin Extended / IPA
+  [0x0370, 0x052f], // Greek, Coptic, Cyrillic
+  [0x0530, 0x058f], // Armenian
+  [0x0900, 0x1fff], // Indic, Thai, Tibetan, Georgian, Greek Extended
+  [0x3040, 0x30ff], // Hiragana, Katakana
+  [0x3400, 0x9fff], // CJK Unified Ideographs
+  [0xac00, 0xd7af], // Hangul Syllables
+];
+
+function isInCodePointRanges(
+  codePoint: number,
+  ranges: ReadonlyArray<readonly [number, number]>,
+): boolean {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const [start, end] = ranges[mid];
+    if (codePoint < start) {
+      hi = mid - 1;
+    } else if (codePoint > end) {
+      lo = mid + 1;
+    } else {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Handles Shift+Enter newline insertion in the multi-line chat composer with
+ * Pure UAX #9 first-strong-character directional classifier using binary search
+ * over Unicode script intervals. Ignores neutral punctuation, numbers, emojis,
+ * and Markdown list/heading prefixes so Arabic/Hebrew/Persian/Urdu text resolves
+ * cleanly to 'rtl' and Latin/Cyrillic/CJK text resolves to 'ltr'.
+ */
+export function detectTextDirection(text: string): TextDirection {
+  if (!text) return 'auto';
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    if (isInCodePointRanges(cp, RTL_CODEPOINT_RANGES)) return 'rtl';
+    if (isInCodePointRanges(cp, LTR_CODEPOINT_RANGES)) return 'ltr';
+  }
+  return 'auto';
+}
+
+/**
+ * Returns true when a keydown event should insert a newline instead of submitting
+ * the chat prompt (supports both Alt+Enter and Shift+Enter, never while IME composing).
+ */
+export function isComposerNewlineKey(event: {
+  key: string;
+  altKey?: boolean;
+  shiftKey?: boolean;
+  isComposing?: boolean;
+}): boolean {
+  if (event.key !== 'Enter' || event.isComposing) return false;
+  return Boolean(event.altKey || event.shiftKey);
+}
+
+/**
+ * Handles Alt+Enter / Shift+Enter newline insertion in the multi-line chat composer with
  * automatic continuation of bullet (`- `, `* `, `• `) and numbered (`1. `) lists.
- * Pressing Shift+Enter on an empty bullet exits the list cleanly.
+ * Pressing the newline shortcut on an empty bullet exits the list cleanly.
  */
 export function applyComposerNewline(
   value: string,

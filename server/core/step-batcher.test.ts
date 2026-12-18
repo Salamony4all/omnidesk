@@ -1,0 +1,111 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  executeStepBatch,
+  MAX_BATCH_STEPS,
+  normalizeRunStepsInput,
+} from './step-batcher.ts';
+
+test('normalizeRunStepsInput validates bounds, rejects nesting, and normalizes shorthand args', () => {
+  assert.throws(() => normalizeRunStepsInput({ steps: [] }), /non-empty/i);
+  assert.throws(
+    () => normalizeRunStepsInput({ steps: [{ tool: 'run_steps', args: {} }] }),
+    /cannot nest/i,
+  );
+  assert.throws(
+    () => normalizeRunStepsInput({ steps: [{ tool: 'unknown_tool' }] }),
+    /unsupported tool/i,
+  );
+
+  const tooMany = Array.from({ length: MAX_BATCH_STEPS + 1 }, () => ({
+    tool: 'wait',
+    wait_ms: 10,
+  }));
+  assert.throws(() => normalizeRunStepsInput({ steps: tooMany }), /at most 64/i);
+
+  const normalized = normalizeRunStepsInput({
+    steps: [
+      { tool: 'desktop_action', action: 'click', x: 500, y: 400, coord_space: 'norm_1000' },
+      { tool: 'desktop_action', args: { action: 'type', text: 'hello' } },
+      { tool: 'wait', wait_ms: 120 },
+    ],
+    delay_between_ms: 25,
+  });
+
+  assert.equal(normalized.steps.length, 3);
+  assert.equal(normalized.steps[0].args.action, 'click');
+  assert.equal(normalized.steps[0].args.x, 500);
+  assert.equal(normalized.steps[1].args.text, 'hello');
+  assert.equal(normalized.delayBetweenMs, 25);
+});
+
+test('executeStepBatch runs sequential steps and halts immediately on DEVIATION', async () => {
+  const input = normalizeRunStepsInput({
+    steps: [
+      { tool: 'desktop_action', args: { action: 'focus_window', window_title: 'Notepad' } },
+      {
+        tool: 'desktop_action',
+        args: { action: 'type', text: 'test' },
+        expect: { text_present: 'MISSING' },
+      },
+      { tool: 'desktop_action', args: { action: 'hotkey', keys: 'Enter' } },
+    ],
+    delay_between_ms: 0,
+  });
+
+  const executed: number[] = [];
+  const res = await executeStepBatch({
+    input,
+    sleep: async () => {},
+    executeStep: async (step) => {
+      executed.push(step.index);
+      if (step.index === 1) {
+        return {
+          ok: true,
+          summary: 'Typed text',
+          verification: {
+            verified: false,
+            status: 'DEVIATION',
+            checkedVia: 'ui_tree',
+            expected: { text_present: 'MISSING' },
+            observed: { summary: 'Expected text not found' },
+            timestamp: new Date().toISOString(),
+          },
+        };
+      }
+      return { ok: true, summary: `Step ${step.index} done` };
+    },
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.completedAll, false);
+  assert.equal(res.stoppedReason, 'deviation');
+  assert.equal(res.executedSteps, 2);
+  assert.deepEqual(executed, [0, 1]);
+});
+
+test('executeStepBatch respects AbortSignal mid-batch', async () => {
+  const controller = new AbortController();
+  const input = normalizeRunStepsInput({
+    steps: [
+      { tool: 'wait', wait_ms: 10 },
+      { tool: 'wait', wait_ms: 10 },
+      { tool: 'wait', wait_ms: 10 },
+    ],
+    delay_between_ms: 0,
+  });
+
+  const res = await executeStepBatch({
+    input,
+    signal: controller.signal,
+    sleep: async () => {},
+    executeStep: async (step) => {
+      if (step.index === 0) controller.abort();
+      return { ok: true, summary: 'ok' };
+    },
+  });
+
+  assert.equal(res.stoppedReason, 'aborted');
+  assert.equal(res.executedSteps, 1);
+  assert.equal(res.completedAll, false);
+});

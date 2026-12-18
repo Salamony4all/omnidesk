@@ -60,6 +60,7 @@ import {
   selectReleaseForChannel,
   type GitHubReleaseRecord,
 } from './updater-utils.ts';
+import { executeStepBatch, normalizeRunStepsInput } from './step-batcher.ts';
 
 export interface DesktopUpdateHandlers {
   checkNow: () => Promise<void>;
@@ -68,7 +69,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.2.3';
+export const OMNIDESK_VERSION = '1.3.0';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -140,7 +141,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.2.3 — Precision normalized cursor targeting, titlebar close guard, smooth capsule transition with separate AI cursor, rich multi-line bullet composer, and screenshot upload support.',
+        'OmniDesk MCP v1.3.0 — Batched local step execution (run_steps), diff-gated Live Screen streaming with non-blocking Gemini Live tools, overlay capture protection, Ctrl+Alt+Esc abort + modifier release, smooth Bezier drags, Alt+Enter newlines, and automatic RTL language support.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -157,6 +158,8 @@ export class OmniDeskRuntime extends EventEmitter {
     });
 
     this.arbiter.on('aborted', ({ reason }) => {
+      // Always release any potentially held OS modifier keys / mouse buttons on emergency abort
+      void this.windowsDriver.releaseModifierKeys();
       let changed = false;
       this.liveActions = this.liveActions.map((step) => {
         if (step.status === 'running') {
@@ -975,12 +978,14 @@ export class OmniDeskRuntime extends EventEmitter {
             this.broadcast('verification', verification);
           }
 
-          const snap = await this.windowsDriver.getDesktopState({
-            include_ui_tree: true,
-            include_screenshot: !noVision,
-            no_vision: noVision,
-          });
-          this.broadcast('snapshot', snap);
+          if (!args._skipPostSnapshot) {
+            const snap = await this.windowsDriver.getDesktopState({
+              include_ui_tree: true,
+              include_screenshot: !noVision,
+              no_vision: noVision,
+            });
+            this.broadcast('snapshot', snap);
+          }
 
           result = {
             ...actRes,
@@ -993,6 +998,78 @@ export class OmniDeskRuntime extends EventEmitter {
                 }
               : {}),
           };
+          break;
+        }
+        case 'run_steps': {
+          const normalizedBatch = normalizeRunStepsInput(args);
+          const batchSummary = await executeStepBatch({
+            input: normalizedBatch,
+            signal: lock.signal,
+            executeStep: async (step) => {
+              const targetTool = step.tool === 'wait' ? 'desktop_action' : step.tool;
+              const stepArgs: Record<string, unknown> =
+                step.tool === 'wait'
+                  ? { action: 'wait', wait_ms: Number(step.args.wait_ms) || 500 }
+                  : { ...step.args };
+              if (targetTool === 'desktop_action') {
+                stepArgs._skipPostSnapshot = true;
+              }
+              const stepResult = (await this.executeTool(targetTool, stepArgs, {
+                source: ctx.source,
+                hostName: ctx.hostName,
+                mode: ctx.mode,
+                parentTaskId: lock.taskId,
+                policyOverride: ctx.policyOverride,
+                userPrompt: ctx.userPrompt,
+              })) as Record<string, unknown> | undefined;
+
+              const stepVer =
+                stepResult && typeof stepResult === 'object' && stepResult.verification
+                  ? (stepResult.verification as VerificationOutcome)
+                  : undefined;
+
+              return {
+                ok: stepResult?.ok !== false,
+                summary:
+                  step.label ||
+                  (typeof stepResult?.summary === 'string'
+                    ? stepResult.summary
+                    : summarizeResult(targetTool, stepResult, stepVer)),
+                verification: stepVer,
+                rawResult: stepResult,
+              };
+            },
+            verifyFinalExpect: async (finalExpect) => {
+              const finalVer = await this.uiCompiler.verifyExpectation({
+                expect: finalExpect,
+                provider: this.createObservationProvider(),
+                noVision,
+              });
+              this.lastVerification = finalVer;
+              this.broadcast('verification', finalVer);
+              return finalVer;
+            },
+          });
+
+          if (batchSummary.finalVerification) {
+            verification = batchSummary.finalVerification;
+          }
+
+          // Capture a single fresh desktop snapshot once after the whole batch finishes
+          if (this.windowsDriver.getRuntimeMode() !== 'unix-host' && !lock.signal.aborted) {
+            try {
+              const finalSnap = await this.windowsDriver.getDesktopState({
+                include_ui_tree: true,
+                include_screenshot: !noVision,
+                no_vision: noVision,
+              });
+              this.broadcast('snapshot', finalSnap);
+            } catch {
+              // Ignore snapshot errors after batch completion
+            }
+          }
+
+          result = batchSummary;
           break;
         }
         case 'start_background_server': {
@@ -1773,6 +1850,13 @@ function summarizeResult(
   }
   if (toolName === 'file_system') {
     return String(r.summary || `File system ${String(r.action ?? 'operation')} completed.`);
+  }
+  if (toolName === 'run_steps') {
+    const done = Number(r.executedSteps ?? 0);
+    const total = Number(r.totalSteps ?? done);
+    const reason = typeof r.stoppedReason === 'string' ? r.stoppedReason : 'completed';
+    const suffix = reason === 'completed' ? '' : ` (stopped: ${reason})`;
+    return `Batched ${done}/${total} steps${suffix}${verSuffix}.`;
   }
   if (toolName === 'delegate_desktop_task' || toolName === 'delegate_browser_task') {
     return String(r.report || 'Delegated worker task completed.');

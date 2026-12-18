@@ -25,6 +25,10 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
     liveModel: 'gemini-4-live',
     idleTimeoutSec: 60,
     voiceName: 'Zephyr',
+    liveScreenEnabled: false,
+    liveScreenResolution: 'low',
+    liveScreenDiffThreshold: 0.025,
+    liveToolControl: true,
   },
   updates: {
     channel: 'stable',
@@ -89,6 +93,14 @@ export class SettingsStore {
       Math.max(Number(next.voice.idleTimeoutSec) || 60, 15),
       600,
     );
+    next.voice.liveScreenEnabled = Boolean(next.voice.liveScreenEnabled);
+    next.voice.liveScreenResolution =
+      next.voice.liveScreenResolution === 'high' ? 'high' : 'low';
+    const rawDiff = Number(next.voice.liveScreenDiffThreshold);
+    next.voice.liveScreenDiffThreshold = Number.isFinite(rawDiff)
+      ? Math.min(Math.max(Number(rawDiff.toFixed(3)), 0.005), 0.25)
+      : 0.025;
+    next.voice.liveToolControl = next.voice.liveToolControl !== false;
     if (Array.isArray(next.allowedLocalhostPorts)) {
       next.allowedLocalhostPorts = next.allowedLocalhostPorts
         .map((p) => Number(p))

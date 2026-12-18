@@ -393,7 +393,7 @@ export class WorkerBrain {
         const ai = new GoogleGenAI({
           apiKey: candidate.key,
           httpOptions: {
-            headers: { 'User-Agent': 'OmniDesk-MCP/1.2.3' },
+            headers: { 'User-Agent': 'OmniDesk-MCP/1.3.0' },
             timeout: CLOUD_STEP_TIMEOUT_MS,
           },
         });

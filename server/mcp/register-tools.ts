@@ -395,5 +395,47 @@ export function createOmniDeskMcpServer(
     },
   );
 
+  // 16. Batched Local Step Execution (up to 64 actions in 1 round-trip, stops on first error/DEVIATION)
+  server.tool(
+    'run_steps',
+    'Execute up to 64 sequential local desktop/browser/clipboard/wait actions in one round-trip at native speed without intermediate screenshots. Immediately halts on safety block, error, or reactive DEVIATION.',
+    {
+      steps: z
+        .array(
+          z.object({
+            tool: z.enum([
+              'desktop_action',
+              'smart_click',
+              'browser_cdp_control',
+              'clipboard_control',
+              'compile_ui',
+              'wait',
+            ]),
+            args: z.record(z.string(), z.unknown()).optional(),
+            expect: expectSchema,
+            label: z.string().optional(),
+          }),
+        )
+        .min(1)
+        .max(64)
+        .describe('Ordered list of 1 to 64 local steps to execute sequentially'),
+      stop_on_error: z.boolean().optional().default(true),
+      stop_on_deviation: z.boolean().optional().default(true),
+      delay_between_ms: z.number().min(0).max(2000).optional().default(40),
+      final_expect: expectSchema,
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('run_steps', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
   return server;
 }

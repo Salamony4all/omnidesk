@@ -309,6 +309,9 @@ export function createDesktopOverlayController(
   edgeWindow.setMenu(null);
   edgeWindow.setAlwaysOnTop(true, 'screen-saver');
   edgeWindow.setIgnoreMouseEvents(true, { forward: true });
+  if (typeof edgeWindow.setContentProtection === 'function') {
+    edgeWindow.setContentProtection(true);
+  }
   edgeWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildEdgeGlowHtml())}`);
 
   // 2) Frameless transparent always-on-top Floating Capsule (Light default + Dark toggle)
@@ -347,6 +350,9 @@ export function createDesktopOverlayController(
   });
   pillWindow.setMenu(null);
   pillWindow.setAlwaysOnTop(true, 'screen-saver');
+  if (typeof pillWindow.setContentProtection === 'function') {
+    pillWindow.setContentProtection(true);
+  }
   pillWindow.loadURL(`http://127.0.0.1:${port}/capsule-overlay`).catch(() => {});
 
   // Resize frameless transparent capsule cleanly upward (or downward near top screen edge)

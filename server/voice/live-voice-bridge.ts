@@ -1,6 +1,18 @@
-import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
+import {
+  Behavior,
+  GoogleGenAI,
+  InteractionStatus,
+  Modality,
+  ThinkingLevel,
+  Type,
+  type FunctionDeclaration,
+  type LiveServerMessage,
+} from '@google/genai';
 import type { WebSocket } from 'ws';
+import type { LiveScreenResolution } from '../../shared/types.ts';
 import type { OmniDeskRuntime } from '../core/runtime.ts';
+import { isVisionDisabled } from '../core/safety.ts';
+import { AdaptiveFrameGate } from './frame-diff-gate.ts';
 
 // Dedicated module-scope v1beta client required for Gemini Live API (BidiGenerateContent)
 let liveAiClient: GoogleGenAI | null = null;
@@ -21,13 +33,156 @@ function getLiveAiClient(runtime: OmniDeskRuntime): GoogleGenAI | null {
       apiVersion: 'v1beta',
       httpOptions: {
         headers: {
-          'User-Agent': 'OmniDesk-MCP/1.2.3',
+          'User-Agent': 'OmniDesk-MCP/1.3.0',
         },
       },
     });
     cachedLiveKey = apiKey;
   }
   return liveAiClient;
+}
+
+/**
+ * Non-blocking Gemini Live tool declarations.
+ * Every declaration sets Behavior.NON_BLOCKING so Gemini Live can speak and respond
+ * fluidly while local Windows / browser actions execute asynchronously.
+ */
+function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
+  return [
+    {
+      name: 'compile_ui',
+      behavior: Behavior.NON_BLOCKING,
+      description:
+        'Compile the active Windows desktop window into fresh stable element_id references via UIAutomation and WinRT OCR.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          window_title: { type: Type.STRING, description: 'Optional target window title substring.' },
+          force_ocr: { type: Type.BOOLEAN, description: 'Force WinRT OCR fallback if UIA is sparse.' },
+        },
+      },
+    },
+    {
+      name: 'smart_click',
+      behavior: Behavior.NON_BLOCKING,
+      description: 'Click a visible Windows UI element by its element_id or text label.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          element_id: { type: Type.STRING, description: 'Element ID returned by compile_ui.' },
+          label: { type: Type.STRING, description: 'Visible text label of the button or control.' },
+          double_click: { type: Type.BOOLEAN, description: 'Set true to double-click.' },
+        },
+      },
+    },
+    {
+      name: 'desktop_action',
+      behavior: Behavior.NON_BLOCKING,
+      description:
+        'Execute a single Windows desktop mouse, keyboard, window focus, or app launch action.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: {
+            type: Type.STRING,
+            description:
+              'One of: click, double_click, right_click, move, drag, scroll, type, hotkey, focus_window, launch_app, wait.',
+          },
+          x: { type: Type.NUMBER },
+          y: { type: Type.NUMBER },
+          to_x: { type: Type.NUMBER },
+          to_y: { type: Type.NUMBER },
+          coord_space: { type: Type.STRING, description: 'normalized_1000, screenshot, or screen.' },
+          text: { type: Type.STRING },
+          keys: { type: Type.STRING, description: 'Hotkey chord like Ctrl+L, Alt+Tab, Enter.' },
+          window_title: { type: Type.STRING },
+          delta: { type: Type.NUMBER },
+          wait_ms: { type: Type.NUMBER },
+        },
+        required: ['action'],
+      },
+    },
+    {
+      name: 'run_steps',
+      behavior: Behavior.NON_BLOCKING,
+      description:
+        'Execute 1 to 64 sequential local actions (desktop_action, smart_click, browser_cdp_control, clipboard_control, compile_ui, wait) in a single fast round-trip without intermediate screenshots.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          steps: {
+            type: Type.ARRAY,
+            description: 'Ordered list of local steps to execute sequentially.',
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                tool: {
+                  type: Type.STRING,
+                  description:
+                    'desktop_action, smart_click, browser_cdp_control, clipboard_control, compile_ui, or wait.',
+                },
+                args: { type: Type.OBJECT, description: 'Tool arguments.' },
+                delay_ms: { type: Type.NUMBER, description: 'Optional delay after step (ms).' },
+              },
+              required: ['tool'],
+            },
+          },
+          stop_on_error: { type: Type.BOOLEAN },
+        },
+        required: ['steps'],
+      },
+    },
+    {
+      name: 'browser_cdp_control',
+      behavior: Behavior.NON_BLOCKING,
+      description:
+        'Control Chrome or Edge directly via CDP (navigate, click, type, press_key, scroll, read_dom, screenshot).',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: { type: Type.STRING },
+          url: { type: Type.STRING },
+          selector: { type: Type.STRING },
+          text: { type: Type.STRING },
+          key: { type: Type.STRING },
+        },
+        required: ['action'],
+      },
+    },
+    {
+      name: 'pause_for_user',
+      behavior: Behavior.NON_BLOCKING,
+      description:
+        'Pause automation and ask the user to complete a login, CAPTCHA, 2FA, or confirmation step.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          message: { type: Type.STRING, description: 'Clear instructions for the user.' },
+        },
+        required: ['message'],
+      },
+    },
+  ];
+}
+
+function summarizeLiveToolOutput(result: unknown): Record<string, unknown> {
+  if (!result || typeof result !== 'object') {
+    return { ok: true, result: result ?? null };
+  }
+  const clone: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(result as Record<string, unknown>)) {
+    if (key === 'screenshotDataUrl' || key === 'base64Jpeg') continue;
+    clone[key] = val;
+  }
+  const serialized = JSON.stringify(clone);
+  if (serialized.length > 4000) {
+    return {
+      ok: Boolean((result as { ok?: boolean }).ok ?? true),
+      summary: (result as { summary?: string }).summary ?? serialized.slice(0, 3600) + '...',
+      truncated: true,
+    };
+  }
+  return clone;
 }
 
 export async function attachLiveVoiceSession(
@@ -61,30 +216,168 @@ export async function attachLiveVoiceSession(
     return;
   }
 
+  const initialResolution: LiveScreenResolution =
+    settings.voice.liveScreenResolution === 'high' ? 'high' : 'low';
+  const diffThreshold =
+    typeof settings.voice.liveScreenDiffThreshold === 'number'
+      ? settings.voice.liveScreenDiffThreshold
+      : 0.025;
+  const liveToolControl = settings.voice.liveToolControl !== false;
+
+  const frameGate = new AdaptiveFrameGate({
+    minIntervalMs: 1000,
+    changeThreshold: diffThreshold,
+    resolution: initialResolution,
+  });
+
+  const canCaptureNatively =
+    runtime.windowsDriver.getRuntimeMode() !== 'unix-host' ||
+    runtime.windowsDriver.hasNativeCaptureProvider();
+
+  let screenStreaming = false;
+  let screenResolution: LiveScreenResolution = initialResolution;
+  let nativeScreenTimer: ReturnType<typeof setInterval> | null = null;
+  let captureInFlight = false;
+  let closed = false;
+
   runtime.arbiter.setLiveVoiceActive(true);
   runtime.pushSystemMessage(
-    `Live Voice session opened (${settings.voice.liveModel} · idle timeout ${settings.voice.idleTimeoutSec}s). Yields immediately to any Priority 1 MCP host.`,
+    `Live Voice session opened (${settings.voice.liveModel} · idle timeout ${settings.voice.idleTimeoutSec}s${liveToolControl ? ' · non-blocking tools ON' : ''}). Yields immediately to any Priority 1 MCP host.`,
   );
 
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let geminiSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
 
+  const safeSendClient = (payload: Record<string, unknown>) => {
+    if (!closed && clientWs.readyState === clientWs.OPEN) {
+      clientWs.send(JSON.stringify(payload));
+    }
+  };
+
   const resetIdleTimer = () => {
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
       if (clientWs.readyState === clientWs.OPEN) {
-        clientWs.send(
-          JSON.stringify({
-            type: 'idle_timeout',
-            reason: `Live Voice auto-disconnected after ${settings.voice.idleTimeoutSec}s of silence.`,
-          }),
-        );
+        safeSendClient({
+          type: 'idle_timeout',
+          reason: `Live Voice auto-disconnected after ${settings.voice.idleTimeoutSec}s of silence.`,
+        });
         clientWs.close(1000, 'Idle timeout');
       }
     }, settings.voice.idleTimeoutSec * 1000);
   };
 
+  const stopNativeScreenPump = () => {
+    if (nativeScreenTimer) {
+      clearInterval(nativeScreenTimer);
+      nativeScreenTimer = null;
+    }
+    captureInFlight = false;
+    screenStreaming = false;
+  };
+
+  const runNativeScreenTick = async () => {
+    if (closed || !screenStreaming || !geminiSession || captureInFlight) return;
+    const currentSettings = runtime.getSettings();
+    if (isVisionDisabled(currentSettings.noVision)) {
+      stopNativeScreenPump();
+      safeSendClient({
+        type: 'screen_status',
+        active: false,
+        reason: 'VISION_DISABLED',
+        message: 'Live Screen stopped because NO_VISION is enabled.',
+      });
+      return;
+    }
+
+    captureInFlight = true;
+    try {
+      const frame = await runtime.windowsDriver.captureLiveFrame({
+        resolution: screenResolution,
+        noVision: currentSettings.noVision,
+      });
+      if (!frame || closed || !screenStreaming || !geminiSession) return;
+
+      const decision = frameGate.evaluate(frame.base64Jpeg);
+      if (decision.shouldSend) {
+        geminiSession.sendRealtimeInput({
+          video: { data: frame.base64Jpeg, mimeType: 'image/jpeg' },
+        });
+      }
+      safeSendClient({
+        type: 'screen_stats',
+        active: true,
+        mode: 'native',
+        reason: decision.reason,
+        stats: decision.stats,
+      });
+    } catch {
+      // Skip transient capture errors without dropping the voice session
+    } finally {
+      captureInFlight = false;
+    }
+  };
+
+  const setLiveScreenState = (enabled: boolean, requestedRes?: LiveScreenResolution) => {
+    if (requestedRes === 'low' || requestedRes === 'high') {
+      screenResolution = requestedRes;
+      frameGate.updateConfig({ resolution: screenResolution });
+    }
+
+    const currentSettings = runtime.getSettings();
+    if (enabled && isVisionDisabled(currentSettings.noVision)) {
+      stopNativeScreenPump();
+      safeSendClient({
+        type: 'screen_status',
+        active: false,
+        reason: 'VISION_DISABLED',
+        message: 'Live Screen is blocked while NO_VISION privacy mode is enabled.',
+      });
+      return;
+    }
+
+    if (!enabled) {
+      stopNativeScreenPump();
+      safeSendClient({
+        type: 'screen_status',
+        active: false,
+        mode: canCaptureNatively ? 'native' : 'browser_capture',
+        stats: frameGate.getStats(),
+      });
+      return;
+    }
+
+    frameGate.reset();
+    screenStreaming = true;
+
+    if (canCaptureNatively) {
+      if (nativeScreenTimer) clearInterval(nativeScreenTimer);
+      safeSendClient({
+        type: 'screen_status',
+        active: true,
+        mode: 'native',
+        resolution: screenResolution,
+        stats: frameGate.getStats(),
+      });
+      void runNativeScreenTick();
+      nativeScreenTimer = setInterval(() => {
+        void runNativeScreenTick();
+      }, 1000);
+    } else {
+      safeSendClient({
+        type: 'screen_status',
+        active: true,
+        mode: 'browser_capture',
+        resolution: screenResolution,
+        stats: frameGate.getStats(),
+      });
+    }
+  };
+
   const cleanup = (reason?: string) => {
+    if (closed) return;
+    closed = true;
+    stopNativeScreenPump();
     if (idleTimer) {
       clearTimeout(idleTimer);
       idleTimer = null;
@@ -107,7 +400,7 @@ export async function attachLiveVoiceSession(
 
   const onYield = (payload: { reason: string }) => {
     if (clientWs.readyState === clientWs.OPEN) {
-      clientWs.send(JSON.stringify({ type: 'yielded', reason: payload.reason }));
+      safeSendClient({ type: 'yielded', reason: payload.reason });
       clientWs.close(1000, 'Yielded to MCP host');
     }
     cleanup(payload.reason);
@@ -115,7 +408,7 @@ export async function attachLiveVoiceSession(
 
   const onAbort = () => {
     if (clientWs.readyState === clientWs.OPEN) {
-      clientWs.send(JSON.stringify({ type: 'aborted', reason: 'Emergency stop triggered.' }));
+      safeSendClient({ type: 'aborted', reason: 'Emergency stop triggered.' });
       clientWs.close(1000, 'Aborted');
     }
     cleanup();
@@ -125,9 +418,85 @@ export async function attachLiveVoiceSession(
   runtime.arbiter.on('aborted', onAbort);
   resetIdleTimer();
 
+  const executeLiveToolCall = async (call: {
+    id?: string;
+    name?: string;
+    args?: Record<string, unknown>;
+  }) => {
+    const toolName = call.name;
+    const callId = call.id || `live_${Date.now()}`;
+    if (!toolName || closed || !geminiSession) return;
+
+    resetIdleTimer();
+    safeSendClient({ type: 'tool_status', id: callId, name: toolName, status: 'running' });
+
+    try {
+      const toolResult = await runtime.executeTool(
+        toolName,
+        (call.args ?? {}) as Record<string, unknown>,
+        {
+          source: 'live_voice',
+          hostName: 'Gemini Live',
+        },
+      );
+      if (closed || !geminiSession) return;
+
+      const resultObj =
+        toolResult && typeof toolResult === 'object'
+          ? (toolResult as Record<string, unknown>)
+          : null;
+      const isOk = resultObj && typeof resultObj.ok === 'boolean' ? resultObj.ok : true;
+      const errorText =
+        resultObj && typeof resultObj.error === 'string' ? resultObj.error : undefined;
+
+      safeSendClient({
+        type: 'tool_status',
+        id: callId,
+        name: toolName,
+        status: isOk ? 'completed' : 'error',
+      });
+
+      // Strictly omit `scheduling` for gemini-4-live non-blocking tool responses
+      geminiSession.sendToolResponse({
+        functionResponses: [
+          {
+            id: callId,
+            name: toolName,
+            response: {
+              ok: isOk,
+              ...(errorText ? { error: errorText } : {}),
+              output: summarizeLiveToolOutput(toolResult),
+            },
+          },
+        ],
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (closed || !geminiSession) return;
+      safeSendClient({
+        type: 'tool_status',
+        id: callId,
+        name: toolName,
+        status: 'error',
+        error: message,
+      });
+      geminiSession.sendToolResponse({
+        functionResponses: [
+          {
+            id: callId,
+            name: toolName,
+            response: { ok: false, error: message },
+          },
+        ],
+      });
+    }
+  };
+
   try {
     const targetModel =
       settings.voice.liveModel === 'gemini-3.8-live' ? 'gemini-4-live' : settings.voice.liveModel;
+
+    const functionDeclarations = liveToolControl ? buildLiveFunctionDeclarations() : [];
 
     geminiSession = await liveAi.live.connect({
       model: targetModel,
@@ -135,54 +504,77 @@ export async function attachLiveVoiceSession(
         responseModalities: [Modality.AUDIO],
         inputAudioTranscription: {},
         outputAudioTranscription: {},
+        contextWindowCompression: {
+          slidingWindow: {},
+        },
+        ...(liveToolControl
+          ? {
+              thinkingConfig: {
+                thinkingLevel: ThinkingLevel.LOW,
+              },
+              tools: [{ functionDeclarations }],
+            }
+          : {}),
         speechConfig: {
           voiceConfig: {
             prebuiltVoiceConfig: { voiceName: settings.voice.voiceName || 'Zephyr' },
           },
         },
         systemInstruction:
-          'You are OmniDesk MCP voice operator. Be concise, technical, and acknowledge that external MCP hosts always hold higher priority.',
+          'You are OmniDesk MCP live voice & screen operator. Be concise, fluid, and technical. ' +
+          'When Live Screen video frames are active, observe them naturally without narrating unchanged frames. ' +
+          'When executing multi-step PC actions, prefer batching with run_steps. Always acknowledge that Priority 1 MCP hosts hold higher priority.',
       },
       callbacks: {
         onmessage: (message: LiveServerMessage) => {
-          if (clientWs.readyState !== clientWs.OPEN) return;
+          if (closed || clientWs.readyState !== clientWs.OPEN) return;
+
+          if (message.toolCall?.functionCalls && message.toolCall.functionCalls.length > 0) {
+            for (const fnCall of message.toolCall.functionCalls) {
+              void executeLiveToolCall(fnCall);
+            }
+          }
+
           const content = message.serverContent;
+          if (content?.interactionStatus) {
+            safeSendClient({
+              type: 'interaction_status',
+              status:
+                content.interactionStatus === InteractionStatus.IN_PROGRESS
+                  ? 'in_progress'
+                  : 'idle',
+            });
+          }
+
           if (content?.inputTranscription?.text) {
+            resetIdleTimer();
             runtime.pushVoiceTranscript('user', content.inputTranscription.text);
-            clientWs.send(
-              JSON.stringify({
-                type: 'input_transcript',
-                text: content.inputTranscription.text,
-              }),
-            );
+            safeSendClient({
+              type: 'input_transcript',
+              text: content.inputTranscription.text,
+            });
           }
           if (content?.outputTranscription?.text) {
             runtime.pushVoiceTranscript('assistant', content.outputTranscription.text);
-            clientWs.send(
-              JSON.stringify({
-                type: 'output_transcript',
-                text: content.outputTranscription.text,
-              }),
-            );
+            safeSendClient({
+              type: 'output_transcript',
+              text: content.outputTranscription.text,
+            });
           }
           for (const part of content?.modelTurn?.parts ?? []) {
             if (part.inlineData?.data) {
-              clientWs.send(JSON.stringify({ type: 'audio', data: part.inlineData.data }));
+              safeSendClient({ type: 'audio', data: part.inlineData.data });
             }
           }
           if (content?.interrupted) {
-            clientWs.send(JSON.stringify({ type: 'interrupted' }));
+            safeSendClient({ type: 'interrupted' });
           }
         },
         onerror: (err: unknown) => {
-          if (clientWs.readyState === clientWs.OPEN) {
-            clientWs.send(
-              JSON.stringify({
-                type: 'error',
-                message: err instanceof Error ? err.message : 'Gemini Live stream error',
-              }),
-            );
-          }
+          safeSendClient({
+            type: 'error',
+            message: err instanceof Error ? err.message : 'Gemini Live stream error',
+          });
         },
         onclose: () => {
           cleanup();
@@ -190,17 +582,21 @@ export async function attachLiveVoiceSession(
       },
     });
 
-    clientWs.send(
-      JSON.stringify({
-        type: 'status',
-        connected: true,
-        model: targetModel,
-        message: `Connected to ${targetModel} (16kHz in / 24kHz out).`,
-      }),
-    );
+    safeSendClient({
+      type: 'status',
+      connected: true,
+      model: targetModel,
+      screenMode: canCaptureNatively ? 'native' : 'browser_capture',
+      liveToolControl,
+      message: `Connected to ${targetModel} (16kHz in / 24kHz out${liveToolControl ? ' · non-blocking tools' : ''}).`,
+    });
+
+    if (settings.voice.liveScreenEnabled && !isVisionDisabled(settings.noVision)) {
+      setLiveScreenState(true, initialResolution);
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    clientWs.send(JSON.stringify({ type: 'error', message: msg }));
+    safeSendClient({ type: 'error', message: msg });
     cleanup(`Live Voice failed to connect: ${msg}`);
     clientWs.close(1011, 'Gemini Live error');
     return;
@@ -213,19 +609,47 @@ export async function attachLiveVoiceSession(
         audio?: string;
         video?: string;
         text?: string;
+        enabled?: boolean;
+        resolution?: LiveScreenResolution;
       };
       if (msg.type === 'ping') return;
-      resetIdleTimer();
+
+      if (msg.type === 'live_screen') {
+        resetIdleTimer();
+        setLiveScreenState(Boolean(msg.enabled), msg.resolution);
+        return;
+      }
 
       if (msg.audio && geminiSession) {
+        resetIdleTimer();
         geminiSession.sendRealtimeInput({
           audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
         });
       } else if (msg.video && geminiSession) {
-        geminiSession.sendRealtimeInput({
-          video: { data: msg.video, mimeType: 'image/jpeg' },
+        if (isVisionDisabled(runtime.getSettings().noVision)) {
+          safeSendClient({
+            type: 'screen_status',
+            active: false,
+            reason: 'VISION_DISABLED',
+            message: 'Live Screen frame rejected because NO_VISION is enabled.',
+          });
+          return;
+        }
+        const decision = frameGate.evaluate(msg.video);
+        if (decision.shouldSend) {
+          geminiSession.sendRealtimeInput({
+            video: { data: msg.video, mimeType: 'image/jpeg' },
+          });
+        }
+        safeSendClient({
+          type: 'screen_stats',
+          active: true,
+          mode: 'browser_capture',
+          reason: decision.reason,
+          stats: decision.stats,
         });
       } else if (msg.text && geminiSession) {
+        resetIdleTimer();
         runtime.pushVoiceTranscript('user', msg.text);
         geminiSession.sendRealtimeInput({ text: msg.text });
       }

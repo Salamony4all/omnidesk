@@ -7,11 +7,12 @@ import {
   ChevronDown,
   ChevronRight,
   ImagePlus,
-  List,
   Loader2,
   Mic,
   MicOff,
   Minimize2,
+  Monitor,
+  MonitorOff,
   PanelRight,
   Plus,
   Radio,
@@ -27,6 +28,7 @@ import type {
   ChatStreamItem,
   HostOperatingMode,
   LiveActionStep,
+  LiveScreenStats,
   SafetyPolicy,
 } from '../../shared/types.ts';
 import {
@@ -35,8 +37,9 @@ import {
 } from '../../shared/action-stream.ts';
 import {
   applyComposerNewline,
+  detectTextDirection,
+  isComposerNewlineKey,
   MAX_CHAT_ATTACHMENTS,
-  toggleBulletListAtSelection,
 } from '../../shared/composer-utils.ts';
 import {
   extractClipboardImageFiles,
@@ -67,8 +70,13 @@ interface ConsoleViewProps {
   liveActive: boolean;
   liveStatus: string | null;
   idleRemainingSec: number;
+  liveScreenActive?: boolean;
+  screenStats?: LiveScreenStats | null;
+  liveToolStatus?: string | null;
+  noVision?: boolean;
   onTogglePtt: () => void;
   onToggleLiveVoice: () => void;
+  onToggleLiveScreen?: () => void;
   composerValue: string;
   onComposerChange: (val: string) => void;
   showFloatingPill?: boolean;
@@ -94,7 +102,8 @@ function renderInlineFormatting(line: string, keyPrefix: string) {
       return (
         <code
           key={`${keyPrefix}-${idx}`}
-          className="font-mono text-[12px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-white/[0.08] text-zinc-800 dark:text-zinc-200"
+          dir="ltr"
+          className="font-mono text-[12px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-white/[0.08] text-zinc-800 dark:text-zinc-200 inline-block"
         >
           {token.slice(1, -1)}
         </code>
@@ -114,7 +123,8 @@ function FormattedMessageText({ text }: { text: string }) {
           return (
             <pre
               key={`code-${bIdx}`}
-              className="text-xs font-mono bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.08] rounded-xl p-3 overflow-x-auto text-zinc-800 dark:text-zinc-200"
+              dir="ltr"
+              className="text-xs font-mono text-left bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.08] rounded-xl p-3 overflow-x-auto text-zinc-800 dark:text-zinc-200"
             >
               {inner.trim()}
             </pre>
@@ -129,12 +139,14 @@ function FormattedMessageText({ text }: { text: string }) {
               if (/^-{3,}$/.test(trimmed)) {
                 return <hr key={`hr-${lIdx}`} className="border-zinc-200 dark:border-white/[0.08] my-2" />;
               }
+              const lineDir = detectTextDirection(trimmed);
               const headingMatch = trimmed.match(/^#{1,3}\s+(.+)$/);
               if (headingMatch) {
                 return (
                   <div
                     key={`h-${lIdx}`}
-                    className="font-medium text-zinc-900 dark:text-zinc-100 pt-1"
+                    dir={lineDir}
+                    className="font-medium text-zinc-900 dark:text-zinc-100 pt-1 text-start [unicode-bidi:plaintext]"
                   >
                     {renderInlineFormatting(headingMatch[1], `h-${bIdx}-${lIdx}`)}
                   </div>
@@ -143,9 +155,13 @@ function FormattedMessageText({ text }: { text: string }) {
               const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/);
               if (bulletMatch) {
                 return (
-                  <div key={`li-${lIdx}`} className="flex items-start gap-2 pl-1">
+                  <div
+                    key={`li-${lIdx}`}
+                    dir={lineDir}
+                    className="flex items-start gap-2 ps-1 text-start"
+                  >
                     <span className="text-zinc-400 select-none">•</span>
-                    <span className="flex-1">
+                    <span className="flex-1 [unicode-bidi:plaintext]">
                       {renderInlineFormatting(bulletMatch[1], `li-${bIdx}-${lIdx}`)}
                     </span>
                   </div>
@@ -154,18 +170,26 @@ function FormattedMessageText({ text }: { text: string }) {
               const numMatch = trimmed.match(/^(\d+)\.\s+(.+)$/);
               if (numMatch) {
                 return (
-                  <div key={`ol-${lIdx}`} className="flex items-start gap-2 pl-1">
+                  <div
+                    key={`ol-${lIdx}`}
+                    dir={lineDir}
+                    className="flex items-start gap-2 ps-1 text-start"
+                  >
                     <span className="text-zinc-400 font-mono text-xs pt-0.5 select-none">
                       {numMatch[1]}.
                     </span>
-                    <span className="flex-1">
+                    <span className="flex-1 [unicode-bidi:plaintext]">
                       {renderInlineFormatting(numMatch[2], `ol-${bIdx}-${lIdx}`)}
                     </span>
                   </div>
                 );
               }
               return (
-                <p key={`p-${lIdx}`} className="whitespace-pre-wrap">
+                <p
+                  key={`p-${lIdx}`}
+                  dir={lineDir}
+                  className="whitespace-pre-wrap text-start [unicode-bidi:plaintext]"
+                >
                   {renderInlineFormatting(rawLine, `p-${bIdx}-${lIdx}`)}
                 </p>
               );
@@ -179,33 +203,46 @@ function FormattedMessageText({ text }: { text: string }) {
 
 function UserMessageText({ text }: { text: string }) {
   const lines = text.split('\n');
+  const blockDir = detectTextDirection(text);
   return (
-    <div className="space-y-1 text-sm leading-relaxed text-zinc-900 dark:text-white break-words">
+    <div
+      dir={blockDir}
+      className="space-y-1 text-sm leading-relaxed text-zinc-900 dark:text-white break-words text-start"
+    >
       {lines.map((rawLine, idx) => {
         const trimmed = rawLine.trim();
         if (!trimmed) return <div key={`u-sp-${idx}`} className="h-1.5" />;
+        const lineDir = detectTextDirection(trimmed);
         const bulletMatch = rawLine.match(/^(\s*)[-*•]\s+(.+)$/);
         if (bulletMatch) {
           return (
-            <div key={`u-li-${idx}`} className="flex items-start gap-2">
+            <div key={`u-li-${idx}`} dir={lineDir} className="flex items-start gap-2 text-start">
               <span className="text-zinc-400 dark:text-zinc-400 select-none">•</span>
-              <span className="flex-1 whitespace-pre-wrap">{bulletMatch[2]}</span>
+              <span className="flex-1 whitespace-pre-wrap [unicode-bidi:plaintext]">
+                {bulletMatch[2]}
+              </span>
             </div>
           );
         }
         const numMatch = rawLine.match(/^(\s*)(\d+)\.\s+(.+)$/);
         if (numMatch) {
           return (
-            <div key={`u-ol-${idx}`} className="flex items-start gap-2">
+            <div key={`u-ol-${idx}`} dir={lineDir} className="flex items-start gap-2 text-start">
               <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400 pt-0.5 select-none">
                 {numMatch[2]}.
               </span>
-              <span className="flex-1 whitespace-pre-wrap">{numMatch[3]}</span>
+              <span className="flex-1 whitespace-pre-wrap [unicode-bidi:plaintext]">
+                {numMatch[3]}
+              </span>
             </div>
           );
         }
         return (
-          <p key={`u-p-${idx}`} className="whitespace-pre-wrap">
+          <p
+            key={`u-p-${idx}`}
+            dir={lineDir}
+            className="whitespace-pre-wrap text-start [unicode-bidi:plaintext]"
+          >
             {rawLine}
           </p>
         );
@@ -236,8 +273,13 @@ export function ConsoleView({
   liveActive,
   liveStatus,
   idleRemainingSec,
+  liveScreenActive = false,
+  screenStats = null,
+  liveToolStatus = null,
+  noVision = false,
   onTogglePtt,
   onToggleLiveVoice,
+  onToggleLiveScreen,
   composerValue,
   onComposerChange,
   showFloatingPill = true,
@@ -350,18 +392,7 @@ export function ConsoleView({
     }
   };
 
-  const handleInsertBulletList = () => {
-    const el = textareaRef.current;
-    const start = el?.selectionStart ?? composerValue.length;
-    const end = el?.selectionEnd ?? composerValue.length;
-    const next = toggleBulletListAtSelection(composerValue, start, end);
-    onComposerChange(next.value);
-    requestAnimationFrame(() => {
-      if (!textareaRef.current) return;
-      textareaRef.current.focus();
-      textareaRef.current.setSelectionRange(next.selectionStart, next.selectionEnd);
-    });
-  };
+  const composerDir = useMemo(() => detectTextDirection(composerValue), [composerValue]);
 
   const submitCurrentPrompt = async () => {
     const trimmed = composerValue.trim();
@@ -381,7 +412,14 @@ export function ConsoleView({
   const handleComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== 'Enter') return;
     if (e.nativeEvent.isComposing) return;
-    if (e.shiftKey) {
+    if (
+      isComposerNewlineKey({
+        key: e.key,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+        isComposing: e.nativeEvent.isComposing,
+      })
+    ) {
       e.preventDefault();
       const el = e.currentTarget;
       const next = applyComposerNewline(
@@ -730,7 +768,11 @@ export function ConsoleView({
                     </div>
 
                     {isUser ? (
-                      <div className="space-y-2 max-w-full">
+                      <div
+                        className={`space-y-2 max-w-full flex flex-col ${
+                          detectTextDirection(item.text) === 'rtl' ? 'items-end' : 'items-start'
+                        }`}
+                      >
                         {item.attachments && item.attachments.length > 0 && (
                           <div className="flex flex-wrap gap-2">
                             {item.attachments.map((att) => (
@@ -895,8 +937,25 @@ export function ConsoleView({
       {/* Multi-line + Screenshot Rounded Composer */}
       <div className="px-5 sm:px-8 pt-2 pb-5 bg-white dark:bg-[#09090B]">
         <div className="relative max-w-2xl mx-auto">
-          {liveStatus && liveActive && (
-            <p className="text-[11px] text-sky-600 dark:text-sky-400 px-2 pb-1.5">{liveStatus}</p>
+          {liveActive && (liveStatus || liveScreenActive || liveToolStatus) && (
+            <div
+              data-testid="live-session-status-line"
+              className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-sky-600 dark:text-sky-400 px-2 pb-1.5"
+            >
+              {liveStatus && <span>{liveStatus}</span>}
+              {liveScreenActive && (
+                <span className="font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
+                  {screenStats
+                    ? `Live Screen (${screenStats.resolution}) · ${screenStats.framesSent} sent / ${screenStats.framesSkipped} skipped${screenStats.savedTokens > 0 ? ` · ~${screenStats.savedTokens} tok saved` : ''}`
+                    : 'Live Screen active (diff-gated 1 FPS)'}
+                </span>
+              )}
+              {liveToolStatus && (
+                <span className="font-mono text-amber-600 dark:text-amber-400">
+                  {liveToolStatus}
+                </span>
+              )}
+            </div>
           )}
           {attachmentNotice && (
             <p className="text-[11px] text-amber-600 dark:text-amber-400 px-2 pb-1.5">
@@ -974,13 +1033,14 @@ export function ConsoleView({
             <textarea
               ref={textareaRef}
               id="console-prompt-input"
+              dir={composerDir}
               rows={1}
               value={composerValue}
               onChange={(e) => onComposerChange(e.target.value)}
               onKeyDown={handleComposerKeyDown}
               onPaste={handleComposerPaste}
-              placeholder="Ask OmniDesk anything... (Shift+Enter for new line, paste or drop screenshots)"
-              className="w-full resize-none bg-transparent px-1 py-0.5 text-sm leading-relaxed text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none max-h-44 overflow-y-auto"
+              placeholder="Ask OmniDesk anything... (Alt+Enter or Shift+Enter for new line, paste or drop screenshots)"
+              className="w-full resize-none bg-transparent px-1 py-0.5 text-sm leading-relaxed text-start [unicode-bidi:plaintext] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none max-h-44 overflow-y-auto"
             />
 
             <div className="flex items-center justify-between gap-2 pt-1.5 mt-1 border-t border-zinc-200/50 dark:border-white/[0.06]">
@@ -1012,22 +1072,11 @@ export function ConsoleView({
                   <ImagePlus className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Screenshot</span>
                 </button>
-
-                <button
-                  type="button"
-                  data-testid="console-bullet-list-btn"
-                  onClick={handleInsertBulletList}
-                  aria-label="Toggle bullet list"
-                  title="Insert or toggle bullet list (- item)"
-                  className="w-7 h-7 rounded-full inline-flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
-                >
-                  <List className="w-3.5 h-3.5" />
-                </button>
               </div>
 
               <div className="flex items-center gap-1">
                 <span className="hidden md:inline text-[10.5px] text-zinc-400 dark:text-zinc-500 pr-1.5 select-none">
-                  Shift+Enter · new line
+                  Alt+Enter · new line
                 </span>
 
                 <button
@@ -1064,6 +1113,39 @@ export function ConsoleView({
                   <Radio className="w-3.5 h-3.5" />
                   {liveActive && <span className="font-mono text-[11px]">{idleRemainingSec}s</span>}
                 </button>
+
+                {onToggleLiveScreen && (
+                  <button
+                    type="button"
+                    data-testid="live-screen-toggle"
+                    onClick={onToggleLiveScreen}
+                    disabled={noVision}
+                    aria-label={
+                      liveScreenActive
+                        ? 'Stop diff-gated Live Screen stream'
+                        : 'Start diff-gated Live Screen stream'
+                    }
+                    aria-pressed={liveScreenActive}
+                    title={
+                      noVision
+                        ? 'Live Screen disabled (NO_VISION privacy mode active)'
+                        : liveScreenActive
+                          ? 'Live Screen ON — diff-gated 1 FPS (click to stop)'
+                          : 'Start Live Screen (diff-gated 1 FPS · 0 tokens on unchanged frames)'
+                    }
+                    className={`w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors shrink-0 disabled:opacity-35 disabled:cursor-not-allowed ${
+                      liveScreenActive
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                        : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    {liveScreenActive ? (
+                      <MonitorOff className="w-3.5 h-3.5" />
+                    ) : (
+                      <Monitor className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                )}
 
                 {sending ? (
                   <button

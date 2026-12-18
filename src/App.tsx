@@ -104,8 +104,15 @@ export default function App() {
     });
   }, []);
 
+  const visionDisabled = Boolean(
+    bootstrap?.settings.noVision || bootstrap?.settings.keyStatus.visionForcedDisabledByEnv,
+  );
+
   const voice = useVoice({
     idleTimeoutSec: bootstrap?.settings.voice.idleTimeoutSec ?? 60,
+    liveScreenDefault: Boolean(bootstrap?.settings.voice.liveScreenEnabled),
+    liveScreenResolution: bootstrap?.settings.voice.liveScreenResolution ?? 'low',
+    noVision: visionDisabled,
     onDictationText: (text) => setComposerValue(text),
     onStatusMessage: appendLocalNotice,
   });
@@ -699,8 +706,13 @@ export default function App() {
                   liveActive={voice.liveActive}
                   liveStatus={voice.liveStatus}
                   idleRemainingSec={voice.idleRemainingSec}
+                  liveScreenActive={voice.liveScreenActive}
+                  screenStats={voice.screenStats}
+                  liveToolStatus={voice.liveToolStatus}
+                  noVision={visionDisabled}
                   onTogglePtt={voice.togglePtt}
                   onToggleLiveVoice={voice.toggleLiveVoice}
+                  onToggleLiveScreen={voice.toggleLiveScreen}
                   composerValue={composerValue}
                   onComposerChange={setComposerValue}
                   showFloatingPill={bootstrap.environment !== 'packaged-exe'}

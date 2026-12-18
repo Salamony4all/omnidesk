@@ -471,6 +471,26 @@ public static class OmniDeskWin32Input {
             SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf(typeof(INPUT)));
         }
     }
+
+    public static void ReleaseAllModifiers() {
+        ushort[] vks = new ushort[] {
+            0x11, 0xA2, 0xA3, // Ctrl, LCtrl, RCtrl
+            0x10, 0xA0, 0xA1, // Shift, LShift, RShift
+            0x12, 0xA4, 0xA5, // Alt, LAlt, RAlt
+            0x5B, 0x5C        // LWin, RWin
+        };
+        List<INPUT> inputs = new List<INPUT>();
+        foreach (ushort vk in vks) {
+            uint flags = KEYEVENTF_KEYUP | (IsExtendedKey(vk) ? KEYEVENTF_EXTENDEDKEY : 0);
+            inputs.Add(new INPUT {
+                type = INPUT_KEYBOARD,
+                u = new INPUTUNION { ki = new KEYBDINPUT { wVk = vk, wScan = 0, dwFlags = flags } }
+            });
+        }
+        SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+        mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, UIntPtr.Zero);
+    }
 }
 "@
 
@@ -654,11 +674,35 @@ switch ($action) {
         $toY = if ($null -ne $payload.to_y) { [int]$payload.to_y } else { $y }
         [void][OmniDeskWin32Input]::SetCursorPos($x, $y)
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 50
-        [void][OmniDeskWin32Input]::SetCursorPos($toX, $toY)
-        Start-Sleep -Milliseconds 50
+        Start-Sleep -Milliseconds 35
+        # Smooth 14-step cubic Bezier trajectory with smoothstep easing (prevents dropped drags)
+        $steps = 14
+        $dx = [double]($toX - $x)
+        $dy = [double]($toY - $y)
+        $dist = [Math]::Sqrt($dx * $dx + $dy * $dy)
+        $nx = if ($dist -gt 0) { -$dy / $dist } else { 0.0 }
+        $ny = if ($dist -gt 0) { $dx / $dist } else { 0.0 }
+        $arc = [Math]::Min(32.0, $dist * 0.06)
+        $p1x = $x + $dx * 0.33 + $nx * $arc
+        $p1y = $y + $dy * 0.33 + $ny * $arc
+        $p2x = $x + $dx * 0.67 + $nx * ($arc * 0.5)
+        $p2y = $y + $dy * 0.67 + $ny * ($arc * 0.5)
+        for ($i = 1; $i -le $steps; $i++) {
+            $u = [double]$i / [double]$steps
+            $t = $u * $u * (3.0 - 2.0 * $u)
+            $mt = 1.0 - $t
+            $curX = [int][Math]::Round($mt*$mt*$mt*$x + 3*$mt*$mt*$t*$p1x + 3*$mt*$t*$t*$p2x + $t*$t*$t*$toX)
+            $curY = [int][Math]::Round($mt*$mt*$mt*$y + 3*$mt*$mt*$t*$p1y + 3*$mt*$t*$t*$p2y + $t*$t*$t*$toY)
+            [void][OmniDeskWin32Input]::SetCursorPos($curX, $curY)
+            Start-Sleep -Milliseconds 12
+        }
+        Start-Sleep -Milliseconds 25
         [OmniDeskWin32Input]::mouse_event([OmniDeskWin32Input]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
-        $summary = "Dragged from ($x, $y) to ($toX, $toY)"
+        $summary = "Smooth-dragged from ($x, $y) to ($toX, $toY)"
+    }
+    'release_modifiers' {
+        [OmniDeskWin32Input]::ReleaseAllModifiers()
+        $summary = "Released all held keyboard modifiers and mouse buttons"
     }
     'scroll' {
         $deltaY = if ($null -ne $payload.delta) { [int]$payload.delta } elseif ($null -ne $payload.delta_y) { [int]$payload.delta_y } else { $null }

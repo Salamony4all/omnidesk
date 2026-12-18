@@ -124,6 +124,12 @@ export function formatLiveActionLabel(
       return 'Stopping background server';
     case 'pause_for_user':
       return 'Waiting for your input';
+    case 'run_steps': {
+      const count = Array.isArray(args.steps) ? args.steps.length : 0;
+      return count > 0
+        ? `Running ${count} batched ${count === 1 ? 'step' : 'steps'}`
+        : 'Running batched steps';
+    }
     case 'delegate_desktop_task':
       return 'Delegating desktop task';
     case 'delegate_browser_task':

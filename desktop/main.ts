@@ -100,6 +100,8 @@ let embeddedServer: {
         provider: (options: {
           includeScreenshot: boolean;
           windowTitle?: string;
+          maxWidth?: number;
+          jpegQuality?: number;
         }) => Promise<{
           activeWindow: string;
           windows: Array<{
@@ -274,7 +276,7 @@ function buildTrayMenu(checkForUpdates: () => void): Menu {
         : 'Status: Ready · 127.0.0.1:3840';
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '1.2.3'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '1.3.0'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -363,7 +365,7 @@ function createTray(checkForUpdates: () => void): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.2.3'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.3.0'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(checkForUpdates));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
@@ -430,14 +432,22 @@ app.whenReady().then(async () => {
   // Register Electron's native C++ desktopCapturer so screen vision (including multi-monitor
   // stitching) & open-window listing work natively with zero PowerShell / zero Defender AMSI blocks.
   embeddedServer?.runtime.windowsDriver?.setNativeCaptureProvider?.(
-    async ({ includeScreenshot, windowTitle }) => {
+    async ({ includeScreenshot, windowTitle, maxWidth, jpegQuality }) => {
       const allDisplays = screen.getAllDisplays();
       const layout = computeVirtualDesktopLayout(allDisplays);
       const virtualBounds = layout.virtualBounds;
       const physWidth = virtualBounds.width;
       const physHeight = virtualBounds.height;
 
-      const maxCanvasWidth = layout.displays.length > 1 ? 1600 : 1280;
+      const defaultMaxW = layout.displays.length > 1 ? 1600 : 1280;
+      const maxCanvasWidth =
+        typeof maxWidth === 'number' && maxWidth >= 320 && maxWidth <= 1920
+          ? Math.round(maxWidth)
+          : defaultMaxW;
+      const quality =
+        typeof jpegQuality === 'number' && jpegQuality >= 35 && jpegQuality <= 90
+          ? Math.round(jpegQuality)
+          : 68;
       const scale = Math.min(1, maxCanvasWidth / Math.max(1, physWidth));
       const canvasWidth = Math.max(1, Math.round(physWidth * scale));
       const canvasHeight = Math.max(1, Math.round(physHeight * scale));
@@ -522,7 +532,7 @@ app.whenReady().then(async () => {
               width: canvasWidth,
               height: canvasHeight,
             });
-            const jpegBuf = stitchedImg.toJPEG(68);
+            const jpegBuf = stitchedImg.toJPEG(quality);
             screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
             screenshotSize = { width: canvasWidth, height: canvasHeight };
           }
@@ -535,7 +545,7 @@ app.whenReady().then(async () => {
             screenSources[0];
           if (primarySource && !primarySource.thumbnail.isEmpty()) {
             const sz = primarySource.thumbnail.getSize();
-            const jpegBuf = primarySource.thumbnail.toJPEG(68);
+            const jpegBuf = primarySource.thumbnail.toJPEG(quality);
             screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
             screenshotSize = { width: sz.width, height: sz.height };
           }
@@ -755,10 +765,18 @@ app.whenReady().then(async () => {
     syncOverlayAndTray();
   });
 
-  // Global Windows emergency abort hotkey
-  globalShortcut.register('CommandOrControl+Shift+Escape', () => {
-    embeddedServer?.runtime.arbiter.abortActive('Global emergency hotkey (Ctrl+Shift+Esc)');
-  });
+  // Global Windows emergency abort hotkeys (also releases any held modifier keys via runtime abort hook)
+  const registerKillShortcut = (accel: string, label: string) => {
+    try {
+      globalShortcut.register(accel, () => {
+        embeddedServer?.runtime.arbiter.abortActive(`Global emergency hotkey (${label})`);
+      });
+    } catch {
+      // Ignore if shortcut is already claimed by another desktop app
+    }
+  };
+  registerKillShortcut('CommandOrControl+Shift+Escape', 'Ctrl+Shift+Esc');
+  registerKillShortcut('CommandOrControl+Alt+Escape', 'Ctrl+Alt+Esc');
 });
 
 app.on('will-quit', () => {

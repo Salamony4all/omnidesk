@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, ExternalLink, RefreshCw, RotateCcw } from 'lucide-react';
-import type { UpdateState, WorkerSettings } from '../../shared/types.ts';
+import type { LiveScreenResolution, UpdateState, WorkerSettings } from '../../shared/types.ts';
 import { ProviderSettings } from './ProviderSettings.tsx';
 
 interface SettingsViewProps {
@@ -39,6 +39,16 @@ export function SettingsView({
   const [liveModel, setLiveModel] = useState(settings.voice.liveModel);
   const [idleTimeoutSec, setIdleTimeoutSec] = useState(String(settings.voice.idleTimeoutSec));
   const [voiceName, setVoiceName] = useState(settings.voice.voiceName);
+  const [liveScreenResolution, setLiveScreenResolution] = useState<LiveScreenResolution>(
+    settings.voice.liveScreenResolution === 'high' ? 'high' : 'low',
+  );
+  const [liveScreenDiffThreshold, setLiveScreenDiffThreshold] = useState(
+    String(settings.voice.liveScreenDiffThreshold ?? 0.025),
+  );
+  const [liveScreenEnabled, setLiveScreenEnabled] = useState(
+    Boolean(settings.voice.liveScreenEnabled),
+  );
+  const [liveToolControl, setLiveToolControl] = useState(settings.voice.liveToolControl !== false);
   const [channel, setChannel] = useState(settings.updates.channel);
   const [launchAtStartup, setLaunchAtStartup] = useState(settings.updates.launchAtStartup);
   const [autoObserveScreen, setAutoObserveScreen] = useState(settings.autoObserveScreen !== false);
@@ -57,6 +67,10 @@ export function SettingsView({
     setLiveModel(settings.voice.liveModel);
     setIdleTimeoutSec(String(settings.voice.idleTimeoutSec));
     setVoiceName(settings.voice.voiceName);
+    setLiveScreenResolution(settings.voice.liveScreenResolution === 'high' ? 'high' : 'low');
+    setLiveScreenDiffThreshold(String(settings.voice.liveScreenDiffThreshold ?? 0.025));
+    setLiveScreenEnabled(Boolean(settings.voice.liveScreenEnabled));
+    setLiveToolControl(settings.voice.liveToolControl !== false);
     setChannel(settings.updates.channel);
     setLaunchAtStartup(settings.updates.launchAtStartup);
     setAutoObserveScreen(settings.autoObserveScreen !== false);
@@ -71,6 +85,10 @@ export function SettingsView({
       .split(/[,\s]+/)
       .map((s) => Number(s.trim()))
       .filter((n) => Number.isInteger(n) && n > 0 && n <= 65535);
+    const parsedDiffThreshold = Number(liveScreenDiffThreshold);
+    const clampedDiffThreshold = Number.isFinite(parsedDiffThreshold)
+      ? Math.min(Math.max(parsedDiffThreshold, 0.005), 0.25)
+      : 0.025;
 
     await onSaveSettings({
       hostMode,
@@ -88,6 +106,10 @@ export function SettingsView({
         liveModel,
         idleTimeoutSec: Number(idleTimeoutSec) || 60,
         voiceName: voiceName.trim() || 'Zephyr',
+        liveScreenResolution,
+        liveScreenDiffThreshold: clampedDiffThreshold,
+        liveScreenEnabled,
+        liveToolControl,
       },
       updates: {
         channel,
@@ -434,6 +456,101 @@ export function SettingsView({
                         className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-44"
                       />
                     </div>
+
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <label
+                          htmlFor="voice-screen-resolution"
+                          className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                        >
+                          Live Screen Default Resolution
+                        </label>
+                        <p className="text-xs text-zinc-500 mt-0.5">
+                          Low uses ~66 tokens per changed frame; High uses ~258 tokens for dense text.
+                        </p>
+                      </div>
+                      <select
+                        id="voice-screen-resolution"
+                        value={liveScreenResolution}
+                        onChange={(e) =>
+                          setLiveScreenResolution(e.target.value as LiveScreenResolution)
+                        }
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-64 shrink-0"
+                      >
+                        <option value="low" className="bg-white dark:bg-[#111114]">
+                          Low (~66 tok/frame · Default)
+                        </option>
+                        <option value="high" className="bg-white dark:bg-[#111114]">
+                          High (~258 tok/frame · Sharp)
+                        </option>
+                      </select>
+                    </div>
+
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <label
+                          htmlFor="voice-diff-threshold"
+                          className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                        >
+                          Diff-Gate Sensitivity (L1 Delta)
+                        </label>
+                        <p className="text-xs text-zinc-500 mt-0.5">
+                          Static frames below this threshold are skipped locally for 0 tokens (0.005–0.25).
+                        </p>
+                      </div>
+                      <input
+                        id="voice-diff-threshold"
+                        type="number"
+                        step="0.005"
+                        min={0.005}
+                        max={0.25}
+                        value={liveScreenDiffThreshold}
+                        onChange={(e) => setLiveScreenDiffThreshold(e.target.value)}
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-28"
+                      />
+                    </div>
+
+                    <label
+                      htmlFor="voice-live-screen-default"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Start Diff-Gated Live Screen with Live Voice
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Automatically streams changed screen frames (max 1 FPS) whenever a Live Voice session connects. Respects NO_VISION.
+                        </p>
+                      </div>
+                      <input
+                        id="voice-live-screen-default"
+                        type="checkbox"
+                        checked={liveScreenEnabled}
+                        onChange={(e) => setLiveScreenEnabled(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+
+                    <label
+                      htmlFor="voice-live-tool-control"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Non-Blocking Live Voice Tool Control
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Lets Gemini Live execute batched run_steps, clicks, and browser CDP commands asynchronously while you continue speaking.
+                        </p>
+                      </div>
+                      <input
+                        id="voice-live-tool-control"
+                        type="checkbox"
+                        checked={liveToolControl}
+                        onChange={(e) => setLiveToolControl(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
                   </div>
                 </div>
               )}

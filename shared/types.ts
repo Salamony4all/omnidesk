@@ -296,11 +296,27 @@ export interface AiCursorEvent {
   timestamp: string;
 }
 
+export type LiveScreenResolution = 'low' | 'high';
+
+export interface LiveScreenStats {
+  framesEvaluated: number;
+  framesSent: number;
+  framesSkipped: number;
+  estimatedTokens: number;
+  savedTokens: number;
+  lastDelta: number;
+  resolution: LiveScreenResolution;
+}
+
 export interface VoiceSettings {
   defaultMode: 'ptt' | 'live';
   liveModel: 'gemini-4-live' | 'gemini-3.8-live';
   idleTimeoutSec: number;
   voiceName: string;
+  liveScreenEnabled?: boolean;
+  liveScreenResolution?: LiveScreenResolution;
+  liveScreenDiffThreshold?: number;
+  liveToolControl?: boolean;
 }
 
 export interface UpdatePreferences {

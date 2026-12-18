@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronRight,
   ImagePlus,
-  List,
   Loader2,
   Maximize2,
   MessageSquare,
@@ -40,8 +39,9 @@ import type {
 import { formatDurationCompact } from '../../shared/action-stream.ts';
 import {
   applyComposerNewline,
+  detectTextDirection,
+  isComposerNewlineKey,
   MAX_CHAT_ATTACHMENTS,
-  toggleBulletListAtSelection,
 } from '../../shared/composer-utils.ts';
 import {
   extractClipboardImageFiles,
@@ -257,10 +257,19 @@ export function MinimizedCapsule({
     await submitCurrentPrompt();
   };
 
+  const composerDir = detectTextDirection(composerValue);
+
   const handlePreviewKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key !== 'Enter') return;
     if (e.nativeEvent.isComposing) return;
-    if (e.shiftKey) {
+    if (
+      isComposerNewlineKey({
+        key: e.key,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+        isComposing: e.nativeEvent.isComposing,
+      })
+    ) {
       e.preventDefault();
       const el = e.currentTarget;
       const next = applyComposerNewline(
@@ -279,17 +288,30 @@ export function MinimizedCapsule({
     void submitCurrentPrompt();
   };
 
-  const handleInsertBullet = () => {
-    const el = previewTextareaRef.current;
-    const start = el?.selectionStart ?? composerValue.length;
-    const end = el?.selectionEnd ?? composerValue.length;
-    const next = toggleBulletListAtSelection(composerValue, start, end);
-    onComposerChange(next.value);
-    requestAnimationFrame(() => {
-      if (!previewTextareaRef.current) return;
-      previewTextareaRef.current.focus();
-      previewTextareaRef.current.setSelectionRange(next.selectionStart, next.selectionEnd);
-    });
+  const handleInlineInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (
+      isComposerNewlineKey({
+        key: e.key,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+        isComposing: e.nativeEvent.isComposing,
+      })
+    ) {
+      e.preventDefault();
+      const el = e.currentTarget;
+      const next = applyComposerNewline(
+        composerValue,
+        el.selectionStart ?? composerValue.length,
+        el.selectionEnd ?? composerValue.length,
+      );
+      onComposerChange(next.value);
+      setPreviewPinned(true);
+      requestAnimationFrame(() => {
+        if (!previewTextareaRef.current) return;
+        previewTextareaRef.current.focus();
+        previewTextareaRef.current.setSelectionRange(next.selectionStart, next.selectionEnd);
+      });
+    }
   };
 
   const handleQuickRefresh = async () => {
@@ -385,10 +407,12 @@ export function MinimizedCapsule({
               <input
                 id="capsule-prompt-input"
                 type="text"
+                dir={composerDir}
                 value={composerValue}
                 onFocus={() => setInputFocused(true)}
                 onBlur={() => setInputFocused(false)}
                 onChange={(e) => onComposerChange(e.target.value)}
+                onKeyDown={handleInlineInputKeyDown}
                 onPaste={async (e) => {
                   const imgs = extractClipboardImageFiles(e.clipboardData);
                   if (imgs.length > 0) {
@@ -397,7 +421,7 @@ export function MinimizedCapsule({
                   }
                 }}
                 placeholder="Ask OmniDesk anything..."
-                className="flex-1 min-w-0 bg-transparent px-2 py-1.5 text-xs sm:text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
+                className="flex-1 min-w-0 bg-transparent px-2 py-1.5 text-xs sm:text-sm text-start [unicode-bidi:plaintext] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none"
               />
             )}
             {sending ? (
@@ -828,7 +852,8 @@ export function MinimizedCapsule({
                       )}
                       {msg.text && (
                         <div
-                          className={`whitespace-pre-wrap break-words leading-relaxed ${
+                          dir={detectTextDirection(msg.text)}
+                          className={`whitespace-pre-wrap break-words leading-relaxed text-start [unicode-bidi:plaintext] ${
                             isUser
                               ? 'max-w-[88%] rounded-2xl bg-zinc-100 dark:bg-white/[0.08] px-3 py-2 text-zinc-900 dark:text-zinc-100'
                               : 'max-w-full text-zinc-800 dark:text-zinc-200 px-1'
@@ -888,6 +913,7 @@ export function MinimizedCapsule({
               <textarea
                 ref={previewTextareaRef}
                 data-testid="capsule-preview-textarea"
+                dir={composerDir}
                 rows={1}
                 value={composerValue}
                 onFocus={() => setInputFocused(true)}
@@ -901,8 +927,8 @@ export function MinimizedCapsule({
                     await appendImageFiles(imgs);
                   }
                 }}
-                placeholder="Ask OmniDesk... (Shift+Enter for new line / bullets)"
-                className="w-full resize-none bg-transparent text-xs leading-relaxed text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none max-h-28 overflow-y-auto"
+                placeholder="Ask OmniDesk... (Alt+Enter or Shift+Enter for new line)"
+                className="w-full resize-none bg-transparent text-xs leading-relaxed text-start [unicode-bidi:plaintext] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none max-h-28 overflow-y-auto"
               />
 
               <div className="flex items-center justify-between gap-2">
@@ -916,15 +942,6 @@ export function MinimizedCapsule({
                   >
                     <ImagePlus className="w-3.5 h-3.5" />
                     <span>Image</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleInsertBullet}
-                    title="Insert bullet list"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
-                  >
-                    <List className="w-3.5 h-3.5" />
-                    <span>List</span>
                   </button>
                 </div>
 
