@@ -129,6 +129,26 @@ test('WindowsDesktopDriver uses native capture provider without PowerShell', asy
   assert.equal(snap.windows.length, 1);
   assert.equal(snap.screenshotDataUrl, 'data:image/jpeg;base64,ZmFrZQ==');
   assert.deepEqual(snap.resolution, { width: 1920, height: 1080 });
+
+  let requestedFormat: string | undefined;
+  driver.setNativeCaptureProvider(async ({ includeScreenshot, imageFormat }) => {
+    requestedFormat = imageFormat;
+    return {
+      activeWindow: 'Visual Studio Code',
+      windows: [],
+      screenshotDataUrl: includeScreenshot
+        ? `data:image/${imageFormat === 'png' ? 'png' : 'jpeg'};base64,ZmFrZQ==`
+        : undefined,
+      resolution: { width: 1920, height: 1080 },
+    };
+  });
+  const pngSnap = await driver.getDesktopState({
+    include_ui_tree: false,
+    include_screenshot: true,
+    image_format: 'png',
+  });
+  assert.equal(requestedFormat, 'png');
+  assert.equal(pngSnap.screenshotDataUrl, 'data:image/png;base64,ZmFrZQ==');
 });
 
 test('formatPowershellError translates Defender AMSI ScriptContainedMaliciousContent into clear guidance', () => {

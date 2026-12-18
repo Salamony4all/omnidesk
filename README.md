@@ -1,4 +1,4 @@
-# OmniDesk MCP (v1.4.4)
+# OmniDesk MCP (v1.4.5)
 
 OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), and manage screen sharing from a minimal floating capsule.
 
@@ -6,8 +6,8 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.4.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.4/OmniDesk-MCP-Setup-1.4.4.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.4.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.4/OmniDesk-MCP-Portable-1.4.4.exe) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.5.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.5/OmniDesk-MCP-Setup-1.4.5.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.5.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.5/OmniDesk-MCP-Portable-1.4.5.exe) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -16,18 +16,18 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 For an installed copy, open **Settings → Updates & Shell → Check Updates**. Choose **Download**, wait for the download to finish, then select **Restart & Install** after active tasks finish. If you use the portable edition, close it and replace the executable with the new portable download.
 
-## What's New in v1.4.4
+## What's New in v1.4.5
 
-- **Unobtrusive active throbber capsule.** While OmniDesk is executing actions, the floating capsule stays as a compact top-center loading throbber streaming the current live step (e.g. `Clicking Upgrade plan #2`) instead of auto-opening large action or chat drawers over your apps.
-- **Hover-to-expand controls & refined screen edge glow.** Move your mouse directly over the compact throbber to smoothly expand the full horizontal capsule bar (with an on-demand **Steps** button, **Stop**, **Pause host**, **Confirm risky** safety selector, and model switcher), paired with a clean breathing blue glow along the screen edges while active.
-- **Wired Live Voice control + AI voice mute & optional Local ASR.** Spoken commands execute desktop and browser tools directly, AI spoken output can be muted while keeping listening/control active, and offline Whisper speech models can be downloaded optionally after install under **Settings → Live Voice**.
+- **Gemini Computer Use `image/png` fix.** Native Computer Use models (`gemini-3.5-flash-lite`, `gemini-4-*`, `gemini-3.8-flash`, and `computer-use-preview`) now receive fast in-memory `image/png` post-action screenshots with PNG-safe multi-step pruning (eliminating HTTP `400` image MIME rejections on step 2+), while keeping fast JPEG for normal chat and Live Screen.
+- **Unobtrusive active throbber capsule.** While OmniDesk is executing actions, the floating capsule stays as a compact top-center loading throbber streaming the current live step (with refined glowing screen edges) and smoothly expands on mouse hover without auto-popping large drawers over your apps.
+- **Wired Live Voice + AI voice mute & optional Local ASR.** Spoken commands execute desktop and browser tools directly, AI spoken replies can be muted independently, safety policy can be switched right inside the capsule, and offline Whisper models can be downloaded optionally after install under **Settings → Live Voice**.
 
 ## Key Features
 
 - **Priority Control Model** — MCP hosts have first priority, followed by local chat and then voice. Passive sharing can continue during a handoff.
 - **16 MCP Tools (`stdio` & HTTP)** — UI Automation compiler (`compile_ui`, `find_element`, `smart_click`), batched `run_steps`, desktop & Chrome/Edge CDP control, clipboard, shell/filesystem, `pause_for_user`, and background dev servers.
 - **Multi-Provider Keys & Live Switcher** — Encrypted local keys for Google AI (Free/Billed auto-fallback), Anthropic, Ollama, OpenRouter, NVIDIA NIM, and OpenAI-compatible endpoints, mirrored live across Settings, Header, and Floating Capsule.
-- **Built-in Safeguards** — Cheapest-first observation (UIA → WinRT OCR → optional screenshot), `NO_VISION` privacy mode, 1s human-idle yield, password redaction, and `Win+L` / `Ctrl+Alt+Del` hard blocks.
+- **Built-in Safeguards** — Cheapest-first observation (UIA → WinRT OCR → optional in-memory screenshot, never written to disk), `NO_VISION` privacy mode, 1s human-idle yield, password redaction, and `Win+L` / `Ctrl+Alt+Del` hard blocks.
 
 ## Quick Setup
 
@@ -69,4 +69,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.4`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.4.exe`.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.5`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.5.exe`.

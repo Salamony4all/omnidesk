@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { SessionStore, deriveSessionTitle, estimateTextTokens } from './session-store.ts';
 import {
+  PRUNED_COMPUTER_USE_PNG_BASE64,
   pruneAnthropicImages,
+  pruneGoogleComputerUseImages,
   pruneGoogleInteractionImages,
   pruneOpenAiImages,
 } from '../agent/worker-brain.ts';
@@ -205,4 +207,89 @@ test('Multi-step screenshot pruning retains only the latest 2 images while prese
   assert.equal(firstBlocks.length, 1);
   assert.equal(firstBlocks[0].type, 'text');
 });
+
+test('Computer Use image pruning keeps valid image/png placeholders on older native CU function results', () => {
+  const cuSteps: Array<Record<string, unknown>> = [
+    {
+      type: 'function_result',
+      call_id: 'cu1',
+      name: 'click_at',
+      result: [
+        { type: 'text', text: '{"ok":true}' },
+        { type: 'image', mime_type: 'image/png', data: 'BIG_PNG_1' },
+      ],
+    },
+    {
+      type: 'function_result',
+      call_id: 'cu2',
+      name: 'type_text_at',
+      result: [
+        { type: 'text', text: '{"ok":true}' },
+        { type: 'image', mime_type: 'image/png', data: 'BIG_PNG_2' },
+      ],
+    },
+    {
+      type: 'function_result',
+      call_id: 'cu3',
+      name: 'click',
+      result: [
+        { type: 'text', text: '{"ok":true}' },
+        { type: 'image', mime_type: 'image/png', data: 'BIG_PNG_3' },
+      ],
+    },
+  ];
+  pruneGoogleInteractionImages(cuSteps, 2);
+  const step1Img = (cuSteps[0].result as Array<Record<string, unknown>>)[1];
+  const step2Img = (cuSteps[1].result as Array<Record<string, unknown>>)[1];
+  const step3Img = (cuSteps[2].result as Array<Record<string, unknown>>)[1];
+  assert.equal(step1Img.mime_type, 'image/png');
+  assert.equal(step1Img.data, PRUNED_COMPUTER_USE_PNG_BASE64);
+  assert.equal(step2Img.data, 'BIG_PNG_2');
+  assert.equal(step3Img.data, 'BIG_PNG_3');
+
+  const cuContents: Array<Record<string, unknown>> = [
+    {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'click_at',
+            response: { ok: true },
+            parts: [{ inlineData: { mimeType: 'image/png', data: 'CU_1' } }],
+          },
+        },
+      ],
+    },
+    {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'click_at',
+            response: { ok: true },
+            parts: [{ inlineData: { mimeType: 'image/png', data: 'CU_2' } }],
+          },
+        },
+      ],
+    },
+    {
+      role: 'user',
+      parts: [
+        {
+          functionResponse: {
+            name: 'click_at',
+            response: { ok: true },
+            parts: [{ inlineData: { mimeType: 'image/png', data: 'CU_3' } }],
+          },
+        },
+      ],
+    },
+  ];
+  pruneGoogleComputerUseImages(cuContents, 2);
+  const firstFnResp = (cuContents[0].parts as Array<Record<string, unknown>>)[0]
+    .functionResponse as { parts: Array<{ inlineData: { mimeType: string; data: string } }> };
+  assert.equal(firstFnResp.parts[0].inlineData.mimeType, 'image/png');
+  assert.equal(firstFnResp.parts[0].inlineData.data, PRUNED_COMPUTER_USE_PNG_BASE64);
+});
+
 

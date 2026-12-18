@@ -35,6 +35,7 @@ export type NativeDesktopCaptureProvider = (options: {
   windowTitle?: string;
   maxWidth?: number;
   jpegQuality?: number;
+  imageFormat?: 'jpeg' | 'png';
 }) => Promise<NativeDesktopCaptureResult>;
 
 export interface NativeClipboardProvider {
@@ -50,6 +51,7 @@ export interface DesktopStateArgs {
   window_title?: string;
   include_ui_tree?: boolean;
   include_screenshot?: boolean;
+  image_format?: 'jpeg' | 'png';
   no_vision?: boolean;
 }
 
@@ -512,6 +514,7 @@ export class WindowsDesktopDriver {
       const native = await this.nativeCaptureProvider({
         includeScreenshot,
         windowTitle: args.window_title,
+        imageFormat: args.image_format,
       });
 
       let uiTree: DesktopSnapshot['uiTree'] = [];
@@ -579,6 +582,7 @@ export class WindowsDesktopDriver {
       window_title: args.window_title ?? null,
       include_ui_tree: includeUiTree,
       include_screenshot: includeScreenshot,
+      image_format: args.image_format ?? 'jpeg',
     });
 
     let stdout: string;

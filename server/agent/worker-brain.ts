@@ -160,15 +160,34 @@ function composeSystemInstruction(base: string, sessionMemory?: string): string 
 }
 
 /**
+ * Valid 1x1 transparent PNG (68 bytes). Used when pruning historical native
+ * Computer Use function responses (or when vision is disabled / capture fails)
+ * because Google's Computer Use validator strictly requires every Computer Use
+ * function response to contain an `image/png` image part.
+ */
+export const PRUNED_COMPUTER_USE_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+/**
  * Keeps only the most recent `maxImages` base64 screenshots in Google Interactions
  * transcript steps so multi-step desktop runs do not re-upload 15+ stale images per call.
+ * For native Computer Use `function_result` entries, replaces pruned images with a
+ * 1x1 `image/png` placeholder so Google's Computer Use validator never rejects older turns.
  */
 export function pruneGoogleInteractionImages(
   steps: Array<Record<string, unknown>>,
   maxImages = 2,
 ): void {
-  const refs: Array<{ container: Array<Record<string, unknown>>; index: number }> = [];
+  const refs: Array<{
+    container: Array<Record<string, unknown>>;
+    index: number;
+    preservePngStub: boolean;
+  }> = [];
   for (const step of steps) {
+    const isCuResult =
+      step.type === 'function_result' &&
+      typeof step.name === 'string' &&
+      NATIVE_COMPUTER_USE_ACTIONS.has(step.name);
     const arr = Array.isArray(step.content)
       ? (step.content as Array<Record<string, unknown>>)
       : Array.isArray(step.result)
@@ -177,7 +196,7 @@ export function pruneGoogleInteractionImages(
     if (!arr) continue;
     for (let i = 0; i < arr.length; i += 1) {
       if (arr[i] && arr[i].type === 'image') {
-        refs.push({ container: arr, index: i });
+        refs.push({ container: arr, index: i, preservePngStub: isCuResult });
       }
     }
   }
@@ -185,7 +204,15 @@ export function pruneGoogleInteractionImages(
   if (toDrop <= 0) return;
   for (let i = toDrop - 1; i >= 0; i -= 1) {
     const ref = refs[i];
-    ref.container.splice(ref.index, 1);
+    if (ref.preservePngStub) {
+      ref.container[ref.index] = {
+        type: 'image',
+        mime_type: 'image/png',
+        data: PRUNED_COMPUTER_USE_PNG_BASE64,
+      };
+    } else {
+      ref.container.splice(ref.index, 1);
+    }
   }
 }
 
@@ -193,7 +220,11 @@ export function pruneGoogleComputerUseImages(
   contents: Array<Record<string, unknown>>,
   maxImages = 2,
 ): void {
-  const refs: Array<{ container: Array<Record<string, unknown>>; index: number }> = [];
+  const refs: Array<{
+    container: Array<Record<string, unknown>>;
+    index: number;
+    preservePngStub: boolean;
+  }> = [];
   for (const item of contents) {
     const parts = Array.isArray(item.parts) ? (item.parts as Array<Record<string, unknown>>) : null;
     if (!parts) continue;
@@ -201,7 +232,7 @@ export function pruneGoogleComputerUseImages(
       const part = parts[i];
       if (!part) continue;
       if (part.inlineData) {
-        refs.push({ container: parts, index: i });
+        refs.push({ container: parts, index: i, preservePngStub: false });
       } else if (
         part.functionResponse &&
         typeof part.functionResponse === 'object' &&
@@ -212,7 +243,7 @@ export function pruneGoogleComputerUseImages(
         >;
         for (let j = 0; j < fnParts.length; j += 1) {
           if (fnParts[j]?.inlineData) {
-            refs.push({ container: fnParts, index: j });
+            refs.push({ container: fnParts, index: j, preservePngStub: true });
           }
         }
       }
@@ -222,7 +253,16 @@ export function pruneGoogleComputerUseImages(
   if (toDrop <= 0) return;
   for (let i = toDrop - 1; i >= 0; i -= 1) {
     const ref = refs[i];
-    ref.container.splice(ref.index, 1);
+    if (ref.preservePngStub) {
+      ref.container[ref.index] = {
+        inlineData: {
+          mimeType: 'image/png',
+          data: PRUNED_COMPUTER_USE_PNG_BASE64,
+        },
+      };
+    } else {
+      ref.container.splice(ref.index, 1);
+    }
   }
 }
 
@@ -396,7 +436,7 @@ export class WorkerBrain {
         const ai = new GoogleGenAI({
           apiKey: candidate.key,
           httpOptions: {
-            headers: { 'User-Agent': 'OmniDesk-MCP/1.4.4' },
+            headers: { 'User-Agent': 'OmniDesk-MCP/1.4.5' },
             timeout: CLOUD_STEP_TIMEOUT_MS,
           },
         });
@@ -643,14 +683,45 @@ export class WorkerBrain {
           };
         }
 
+        const isNativeCuCall = useNativeCU && NATIVE_COMPUTER_USE_ACTIONS.has(call.name);
+        let postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
+        let screenshotFallback = false;
+
+        if (isNativeCuCall) {
+          // Google's native Computer Use protocol strictly requires an `image/png`
+          // screenshot in every Computer Use function_result.
+          if ((!postImg || postImg.mimeType !== 'image/png') && !input.settings.noVision) {
+            try {
+              const pngObs = await input.onExecuteTool('observe_screen', {
+                include_screenshot: true,
+                include_ui_tree: false,
+                image_format: 'png',
+              });
+              if (pngObs.snapshot) {
+                latestSnapshot = pngObs.snapshot;
+              }
+              const freshPng = parseScreenshotDataUrl(pngObs.snapshot?.screenshotDataUrl);
+              if (freshPng && freshPng.mimeType === 'image/png') {
+                postImg = freshPng;
+              }
+            } catch {
+              // Fall back to 1x1 PNG stub below if capture is blocked or unavailable
+            }
+          }
+          if (!postImg || postImg.mimeType !== 'image/png') {
+            postImg = { mimeType: 'image/png', base64: PRUNED_COMPUTER_USE_PNG_BASE64 };
+            screenshotFallback = true;
+          }
+        }
+
         const resultJson = JSON.stringify({
           ...buildCompactToolPayload(
             execRes,
             verdict.action === 'warn' ? `${verdict.reason} ${verdict.hint ?? ''}`.trim() : undefined,
           ),
           ...(safetyAck && execRes.ok ? { safety_acknowledgement: true } : {}),
+          ...(screenshotFallback ? { screenshotUnavailable: true } : {}),
         });
-        const postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
 
         if (postImg) {
           transcriptSteps.push({
@@ -827,6 +898,31 @@ export class WorkerBrain {
           };
         }
 
+        let postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
+        let screenshotFallback = false;
+        if ((!postImg || postImg.mimeType !== 'image/png') && !input.settings.noVision) {
+          try {
+            const pngObs = await input.onExecuteTool('observe_screen', {
+              include_screenshot: true,
+              include_ui_tree: false,
+              image_format: 'png',
+            });
+            if (pngObs.snapshot) {
+              latestSnapshot = pngObs.snapshot;
+            }
+            const freshPng = parseScreenshotDataUrl(pngObs.snapshot?.screenshotDataUrl);
+            if (freshPng && freshPng.mimeType === 'image/png') {
+              postImg = freshPng;
+            }
+          } catch {
+            // Fall back to minimal PNG stub below
+          }
+        }
+        if (!postImg || postImg.mimeType !== 'image/png') {
+          postImg = { mimeType: 'image/png', base64: PRUNED_COMPUTER_USE_PNG_BASE64 };
+          screenshotFallback = true;
+        }
+
         const fnRespPayload: Record<string, unknown> = {
           url: currentUrl,
           activeWindow: latestSnapshot?.activeWindow ?? '',
@@ -834,25 +930,21 @@ export class WorkerBrain {
             execRes,
             verdict.action === 'warn' ? `${verdict.reason} ${verdict.hint ?? ''}`.trim() : undefined,
           ),
+          ...(screenshotFallback ? { screenshotUnavailable: true } : {}),
         };
 
-        const postImg = parseScreenshotDataUrl(latestSnapshot?.screenshotDataUrl);
         responseParts.push({
           functionResponse: {
             name: fc.name,
             response: fnRespPayload,
-            ...(postImg
-              ? {
-                  parts: [
-                    {
-                      inlineData: {
-                        mimeType: postImg.mimeType,
-                        data: postImg.base64,
-                      },
-                    },
-                  ],
-                }
-              : {}),
+            parts: [
+              {
+                inlineData: {
+                  mimeType: 'image/png',
+                  data: postImg.base64,
+                },
+              },
+            ],
           },
         });
       }

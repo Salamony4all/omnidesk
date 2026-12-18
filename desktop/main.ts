@@ -104,6 +104,7 @@ let embeddedServer: {
           windowTitle?: string;
           maxWidth?: number;
           jpegQuality?: number;
+          imageFormat?: 'jpeg' | 'png';
         }) => Promise<{
           activeWindow: string;
           windows: Array<{
@@ -294,7 +295,7 @@ function buildTrayMenu(checkForUpdates: () => void): Menu {
         : 'Status: Ready · 127.0.0.1:3840';
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '1.4.4'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '1.4.5'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -383,7 +384,7 @@ function createTray(checkForUpdates: () => void): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.4.4'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.4.5'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(checkForUpdates));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
@@ -450,7 +451,7 @@ app.whenReady().then(async () => {
   // Register Electron's native C++ desktopCapturer so screen vision (including multi-monitor
   // stitching) & open-window listing work natively with zero PowerShell / zero Defender AMSI blocks.
   embeddedServer?.runtime.windowsDriver?.setNativeCaptureProvider?.(
-    async ({ includeScreenshot, windowTitle, maxWidth, jpegQuality }) => {
+    async ({ includeScreenshot, windowTitle, maxWidth, jpegQuality, imageFormat = 'jpeg' }) => {
       const allDisplays = screen.getAllDisplays();
       const layout = computeVirtualDesktopLayout(allDisplays);
       const virtualBounds = layout.virtualBounds;
@@ -550,8 +551,9 @@ app.whenReady().then(async () => {
               width: canvasWidth,
               height: canvasHeight,
             });
-            const jpegBuf = stitchedImg.toJPEG(quality);
-            screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
+            const imgBuf = imageFormat === 'png' ? stitchedImg.toPNG() : stitchedImg.toJPEG(quality);
+            const mime = imageFormat === 'png' ? 'image/png' : 'image/jpeg';
+            screenshotDataUrl = `data:${mime};base64,${imgBuf.toString('base64')}`;
             screenshotSize = { width: canvasWidth, height: canvasHeight };
           }
         }
@@ -563,8 +565,12 @@ app.whenReady().then(async () => {
             screenSources[0];
           if (primarySource && !primarySource.thumbnail.isEmpty()) {
             const sz = primarySource.thumbnail.getSize();
-            const jpegBuf = primarySource.thumbnail.toJPEG(quality);
-            screenshotDataUrl = `data:image/jpeg;base64,${jpegBuf.toString('base64')}`;
+            const imgBuf =
+              imageFormat === 'png'
+                ? primarySource.thumbnail.toPNG()
+                : primarySource.thumbnail.toJPEG(quality);
+            const mime = imageFormat === 'png' ? 'image/png' : 'image/jpeg';
+            screenshotDataUrl = `data:${mime};base64,${imgBuf.toString('base64')}`;
             screenshotSize = { width: sz.width, height: sz.height };
           }
         }

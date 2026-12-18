@@ -496,6 +496,8 @@ export const NATIVE_COMPUTER_USE_ACTIONS: ReadonlySet<string> = new Set([
   'click', 'double_click', 'triple_click', 'right_click', 'middle_click', 'move',
   'type', 'press_key', 'hotkey', 'scroll', 'drag_and_drop', 'wait', 'take_screenshot',
   'navigate', 'go_back', 'go_forward',
+  'click_at', 'hover_at', 'type_text_at', 'key_combination',
+  'scroll_document', 'scroll_at', 'wait_5_seconds', 'open_web_browser', 'search',
 ]);
 
 export function buildGoogleComputerUseTools(): Array<Record<string, unknown>> {

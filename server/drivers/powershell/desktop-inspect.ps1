@@ -276,13 +276,18 @@ if ($payload.include_screenshot -eq $true) {
     $sg.DrawImage($bmp, 0, 0, $targetW, $targetH)
 
     $ms = New-Object System.IO.MemoryStream
-    $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
-    $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
-    $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, 62L)
-    $scaled.Save($ms, $jpegCodec, $encParams)
-
-    $b64 = [System.Convert]::ToBase64String($ms.ToArray())
-    $screenshotDataUrl = "data:image/jpeg;base64,$b64"
+    if ($payload.image_format -eq 'png') {
+        $scaled.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+        $b64 = [System.Convert]::ToBase64String($ms.ToArray())
+        $screenshotDataUrl = "data:image/png;base64,$b64"
+    } else {
+        $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+        $encParams = New-Object System.Drawing.Imaging.EncoderParameters(1)
+        $encParams.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, 62L)
+        $scaled.Save($ms, $jpegCodec, $encParams)
+        $b64 = [System.Convert]::ToBase64String($ms.ToArray())
+        $screenshotDataUrl = "data:image/jpeg;base64,$b64"
+    }
     $screenshotSize = [ordered]@{
         width  = $targetW
         height = $targetH

@@ -70,7 +70,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.4.4';
+export const OMNIDESK_VERSION = '1.4.5';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -149,7 +149,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.4 — Compact active throbber capsule with live action stream ticker (expands smoothly on mouse hover without blocking your screen), refined active screen edge glow, active safety policy dropdown in capsule, and wired Live Voice + optional Local ASR.',
+        'OmniDesk MCP v1.4.5 — Fixed Gemini Computer Use HTTP 400 (image/png post-action snapshots + PNG-safe multi-step pruning), compact active throbber capsule with hover-to-expand controls, refined screen edge glow, and wired Live Voice + optional Local ASR.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -1757,14 +1757,17 @@ export class OmniDeskRuntime extends EventEmitter {
         onExecuteTool: async (toolName, toolArgs) => {
           if (toolName === 'observe_screen') {
             const wantShot = toolArgs.include_screenshot !== false && !noVision;
+            const wantUiTree = toolArgs.include_ui_tree !== false;
+            const imageFormat = toolArgs.image_format === 'png' ? 'png' : undefined;
             const windowTitle =
               typeof toolArgs.window_title === 'string' ? toolArgs.window_title : undefined;
             const rawResult = (await this.executeTool(
               'get_desktop_state',
               {
                 window_title: windowTitle,
-                include_ui_tree: true,
+                include_ui_tree: wantUiTree,
                 include_screenshot: wantShot,
+                ...(imageFormat ? { image_format: imageFormat } : {}),
               },
               {
                 source: 'text_chat',
