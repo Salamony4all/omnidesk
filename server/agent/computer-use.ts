@@ -262,7 +262,7 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
         },
         window_title: {
           type: 'string',
-          description: 'Target window title when action is "focus_window", "minimize_window", or "maximize_window".',
+          description: 'Target window for focus_window, minimize_window or maximize_window. To show or switch to an existing app, use focus_window. It restores minimized windows. If missing, report that instead of launching a replacement unless the user requested a launch.',
         },
         delta: {
           type: 'number',

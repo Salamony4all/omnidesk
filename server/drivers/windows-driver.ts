@@ -691,9 +691,7 @@ export class WindowsDesktopDriver {
       toY = resolvedTo.y;
     }
 
-    if (args.action === 'focus_window' && args.window_title) {
-      this.explicitlyFocusedWindow = args.window_title;
-    }
+    if (args.action === 'focus_window') this.explicitlyFocusedWindow = null;
 
     const scriptPath = resolvePowershellScriptPath('desktop-action.ps1');
     const normalizedDelta =
@@ -734,7 +732,7 @@ export class WindowsDesktopDriver {
     }
 
     const parsed = JSON.parse(stdout.trim());
-    if (args.action === 'focus_window' && typeof parsed.windowTitle === 'string' && parsed.windowTitle.trim()) {
+    if (args.action === 'focus_window' && parsed.ok && typeof parsed.windowTitle === 'string' && parsed.windowTitle.trim()) {
       this.explicitlyFocusedWindow = parsed.windowTitle.trim();
     }
     this.lastAiInputStartMs = inputStartMs;

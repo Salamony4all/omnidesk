@@ -4,6 +4,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Node reads stdout as UTF-8. OEM code pages can turn Unicode arrows into raw JSON control bytes.
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 Add-Type @"
 using System;

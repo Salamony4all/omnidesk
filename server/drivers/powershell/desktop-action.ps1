@@ -4,6 +4,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Node reads stdout as UTF-8. OEM code pages can turn Unicode arrows into raw JSON control bytes.
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
 if ($env:OMNIDESK_PAYLOAD_JSON) {
     $jsonText = $env:OMNIDESK_PAYLOAD_JSON
@@ -75,9 +77,6 @@ public static class OmniDeskWin32Input {
     public static extern bool BringWindowToTop(IntPtr hWnd);
 
     [DllImport("user32.dll")]
-    public static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
-
-    [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
     [DllImport("kernel32.dll")]
@@ -85,9 +84,6 @@ public static class OmniDeskWin32Input {
 
     [DllImport("user32.dll")]
     public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
-
-    [DllImport("user32.dll")]
-    public static extern bool AllowSetForegroundWindow(int dwProcessId);
 
     [DllImport("user32.dll")]
     public static extern short VkKeyScanW(char ch);
@@ -275,12 +271,16 @@ public static class OmniDeskWin32Input {
     }
 
     public static bool ActivateWindowReliably(IntPtr hWnd) {
-        if (hWnd == IntPtr.Zero) return false;
+        if (hWnd == IntPtr.Zero || !IsWindowVisible(hWnd)) return false;
+        // The helper starts with windowsHide. Calling SW_SHOW from that process
+        // can apply its hidden startup state to an already visible target.
         if (IsIconic(hWnd)) {
             ShowWindow(hWnd, 9); // SW_RESTORE
-        } else {
-            ShowWindow(hWnd, 5); // SW_SHOW
         }
+        if (IsIconic(hWnd) || !IsWindowVisible(hWnd)) return false;
+        if (GetForegroundWindow() == hWnd) return true;
+        SetForegroundWindow(hWnd);
+        if (GetForegroundWindow() == hWnd) return true;
 
         IntPtr fg = GetForegroundWindow();
         uint unusedPid;
@@ -289,12 +289,10 @@ public static class OmniDeskWin32Input {
         bool attached = false;
 
         try {
-            AllowSetForegroundWindow(-1);
             if (fgThread != 0 && fgThread != curThread) {
                 attached = AttachThreadInput(curThread, fgThread, true);
             }
             BringWindowToTop(hWnd);
-            SwitchToThisWindow(hWnd, true);
             SetForegroundWindow(hWnd);
         } finally {
             if (attached) {
@@ -302,11 +300,9 @@ public static class OmniDeskWin32Input {
             }
         }
 
-        if (GetForegroundWindow() == hWnd) return true;
-        System.Threading.Thread.Sleep(60);
-        SwitchToThisWindow(hWnd, true);
-        SetForegroundWindow(hWnd);
-        return GetForegroundWindow() == hWnd;
+        for (int i = 0; i < 10 && GetForegroundWindow() != hWnd; i++)
+            System.Threading.Thread.Sleep(20);
+        return GetForegroundWindow() == hWnd && IsWindowVisible(hWnd) && !IsIconic(hWnd);
     }
 
     private static bool IsExtendedKey(ushort vk) {
@@ -737,29 +733,19 @@ switch ($action) {
         $title = [string]$payload.window_title
         $win = [OmniDeskWin32Input]::FindWindowByTitle($title)
         if ($null -ne $win) {
-            [void][OmniDeskWin32Input]::ActivateWindowReliably($win.Handle)
-            $resolvedWindowTitle = $win.Title
-            $summary = "Focused window '$($win.Title)'"
-        } else {
-            # Fail-safe Tier 3: try launching matching native app if window isn't open yet
-            $launched = Resolve-AndLaunchNativeApp -AppTarget $title
-            if ($launched.ok) {
-                Start-Sleep -Milliseconds 900
-                $winAfter = [OmniDeskWin32Input]::FindWindowByTitle($title)
-                if ($null -ne $winAfter) {
-                    [void][OmniDeskWin32Input]::ActivateWindowReliably($winAfter.Handle)
-                    $resolvedWindowTitle = $winAfter.Title
-                    $summary = "$($launched.summary) and focused '$($winAfter.Title)'"
-                } else {
-                    $summary = "$($launched.summary) (window initializing)"
-                }
+            $actionOk = [OmniDeskWin32Input]::ActivateWindowReliably($win.Handle)
+            if ($actionOk) {
+                $resolvedWindowTitle = $win.Title
+                $summary = "Focused window '$($win.Title)'"
             } else {
-                $actionOk = $false
-                $notFoundFlag = $true
-                $openList = [OmniDeskWin32Input]::ListVisibleWindows() | Select-Object -First 10 | ForEach-Object { $_.Title }
-                $availableWindowTitles = @($openList)
-                $summary = "No open window matched '$title'. Open windows: $($openList -join '; ')"
+                $summary = "Windows did not foreground '$($win.Title)'."
             }
+        } else {
+            $actionOk = $false
+            $notFoundFlag = $true
+            $openList = [OmniDeskWin32Input]::ListVisibleWindows() | Select-Object -First 10 | ForEach-Object { $_.Title }
+            $availableWindowTitles = @($openList)
+            $summary = "No open window matched '$title'. Open windows: $($openList -join '; ')"
         }
     }
     'minimize_window' {

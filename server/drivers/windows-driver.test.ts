@@ -1,12 +1,67 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import {
   WindowsDesktopDriver,
   formatPowershellError,
   isSyntheticAiInputIdle,
   resolvePowershellScriptPath,
 } from './windows-driver';
+
+test('focus_window reports a missing window without launching or retaining focus', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  const driver = new WindowsDesktopDriver();
+  const result = await driver.performAction({ action: 'focus_window', window_title: randomUUID() });
+  assert.equal(result.ok, false);
+  assert.equal(result.notFound, true);
+  assert.equal(driver.getExplicitlyFocusedWindow(), null);
+});
+
+// Opt in on an interactive Windows desktop with two already open, uniquely named windows.
+const focusTargets = [process.env.OMNI_FOCUS_FIRST, process.env.OMNI_FOCUS_SECOND];
+test('switching and restoring keep both existing windows accessible', {
+  skip: process.platform !== 'win32' || !focusTargets.every(Boolean),
+}, async () => {
+  const driver = new WindowsDesktopDriver();
+  const [first, second] = focusTargets;
+  async function focus(window_title: string | undefined) {
+    const result = await driver.performAction({ action: 'focus_window', window_title });
+    assert.equal(result.ok, true);
+    assert.ok(result.windowTitle);
+    assert.equal(await driver.getLiveActiveWindowTitle(), result.windowTitle);
+    return result.windowTitle;
+  }
+  const original = await focus(first);
+  const other = await focus(second);
+  assert.notEqual(original, other);
+  assert.equal(await focus(first), original);
+  assert.equal(await focus(first), original);
+  assert.equal((await driver.performAction({ action: 'minimize_window', window_title: first })).ok, true);
+  assert.equal(await focus(first), original);
+  assert.equal(await focus(second), other);
+  assert.equal(await focus(first), original);
+});
+
+test('Windows helpers preserve Unicode in JSON on OEM consoles', {
+  skip: process.platform !== 'win32',
+}, () => {
+  for (const name of ['desktop-inspect', 'desktop-action', 'winrt-ocr']) {
+    const source = readFileSync(path.resolve('server/drivers/powershell', name + '.ps1'), 'utf8');
+    // Exercise only the output setup so the test never captures or controls the desktop.
+    const setup = source.match(/^\[Console\]::OutputEncoding\s*=.*$/mi)?.[0];
+    assert.ok(setup, name);
+    const json = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', [
+      '[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)',
+      setup,
+      '[pscustomobject]@{text = "• → العربية"} | ConvertTo-Json -Compress',
+    ].join('\n')], { windowsHide: true, encoding: 'utf8', timeout: 5000 });
+    assert.equal(JSON.parse(json).text, '• → العربية', name);
+  }
+});
 
 test('resolvePowershellScriptPath prefers OMNIDESK_RESOURCES_DIR when set', () => {
   const resolved = resolvePowershellScriptPath('desktop-inspect.ps1', {
