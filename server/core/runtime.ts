@@ -1501,6 +1501,7 @@ export class OmniDeskRuntime extends EventEmitter {
       capture_network: true,
       no_vision: noVision,
     });
+    if (nav.controlAvailable === false) throw new Error(nav.title);
     stepsLog.push(`Navigate: ${nav.url} ("${nav.title}")`);
     if (signal.aborted) throw new Error('Delegated browser task aborted.');
 

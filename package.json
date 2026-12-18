@@ -15,7 +15,7 @@
     "build": "vite build && npm run build:server",
     "build:server": "esbuild server.ts --bundle --platform=node --format=cjs --outfile=dist-server/server.cjs --external:vite && esbuild server/mcp/stdio.ts --bundle --platform=node --format=cjs --outfile=dist-server/mcp-stdio.cjs",
     "preview": "vite preview",
-    "test": "tsx --test shared/action-stream.test.ts shared/composer-utils.test.ts server/agent/loop-guard.test.ts server/core/arbiter.test.ts server/core/config-generator.test.ts server/core/safety.test.ts server/core/session-store.test.ts server/core/step-batcher.test.ts server/core/updater-utils.test.ts server/drivers/ui-compiler.test.ts server/drivers/windows-driver.test.ts server/drivers/system-tools.test.ts server/api/providers.test.ts server/agent/computer-use.test.ts server/voice/frame-diff-gate.test.ts desktop/desktop-helpers.test.ts",
+    "test": "tsx --test shared/action-stream.test.ts shared/composer-utils.test.ts server/agent/loop-guard.test.ts server/core/arbiter.test.ts server/core/config-generator.test.ts server/core/safety.test.ts server/core/session-store.test.ts server/core/step-batcher.test.ts server/core/updater-utils.test.ts server/drivers/cdp-driver.test.ts server/drivers/ui-compiler.test.ts server/drivers/windows-driver.test.ts server/drivers/system-tools.test.ts server/api/providers.test.ts server/agent/computer-use.test.ts server/voice/frame-diff-gate.test.ts desktop/desktop-helpers.test.ts",
     "clean": "rm -rf dist dist-server",
     "lint": "tsc --noEmit"
   },

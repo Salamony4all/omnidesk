@@ -31,6 +31,7 @@ export interface BrowserCdpArgs {
 
 export interface BrowserCdpResult {
   ok: boolean;
+  controlAvailable?: boolean;
   action: string;
   url: string;
   title: string;
@@ -53,11 +54,52 @@ export function normalizeCdpAction(
   return action;
 }
 
-export class BrowserCdpDriver {
-  private readonly cdpPort: number;
+const CDP_HOSTS = ['127.0.0.1', 'localhost', '[::1]'] as const;
 
-  constructor(cdpPort = 9222) {
+interface CdpTarget {
+  id: string;
+  title: string;
+  url: string;
+  webSocketDebuggerUrl?: string;
+  /** Set when attached through the user's browser-level socket (flattened session). */
+  browserTargetId?: string;
+}
+const READ_ONLY_CDP_ACTIONS = new Set(['read_dom', 'screenshot', 'get_console', 'get_network']);
+
+export class BrowserCdpDriver {
+  /** Port a user-run debuggable browser may already expose (checked second). */
+  private readonly cdpPort: number;
+  /** Port of the OmniDesk-owned isolated Chrome profile (checked first, spawned on demand). */
+  private readonly ownedPort: number;
+  private lastTargetId: string | null = null;
+  private navigationTargetId: string | null = null;
+  private launching: Promise<void> | null = null;
+
+  constructor(cdpPort = 9222, ownedPort = Number(process.env.OMNIDESK_CDP_PORT) || 9333) {
     this.cdpPort = cdpPort;
+    this.ownedPort = ownedPort === cdpPort ? cdpPort + 1 : ownedPort;
+  }
+
+  /**
+   * Finds a working CDP HTTP base URL. Chrome may bind only IPv6 (::1) or only IPv4,
+   * and an unrelated process may squat the port, so a listener alone is not enough:
+   * the endpoint must answer /json/version with a webSocketDebuggerUrl.
+   */
+  private async resolveBaseUrl(): Promise<string | null> {
+    for (const port of [this.ownedPort, this.cdpPort]) {
+      for (const host of CDP_HOSTS) {
+        const base = `http://${host}:${port}`;
+        try {
+          const res = await fetch(`${base}/json/version`, { signal: AbortSignal.timeout(1200) });
+          if (!res.ok) continue;
+          const info = (await res.json()) as { webSocketDebuggerUrl?: string };
+          if (info?.webSocketDebuggerUrl) return base;
+        } catch {
+          // try next host/port
+        }
+      }
+    }
+    return null;
   }
 
   validateNavigationUrl(rawUrl: string): string {
@@ -78,16 +120,32 @@ export class BrowserCdpDriver {
       );
     }
 
+    if (normalizedAction === 'navigate' && !normalizedArgs.url)
+      throw new Error('Navigation requires a URL.');
     if (normalizedArgs.url) {
-      this.validateNavigationUrl(normalizedArgs.url);
+      normalizedArgs.url = this.validateNavigationUrl(normalizedArgs.url);
     }
 
     if (normalizedAction === 'list_tabs') {
-      const target = await this.ensureCdpTarget();
-      const listRes = await fetch(`http://127.0.0.1:${this.cdpPort}/json/list`);
-      const rawTabs = listRes.ok
-        ? ((await listRes.json()) as Array<{ id: string; type: string; title: string; url: string }>)
-        : [];
+      const target = await this.ensureCdpTarget(false);
+      let rawTabs: Array<{ id: string; type: string; title: string; url: string }> = [];
+      if (target.browserTargetId && target.webSocketDebuggerUrl) {
+        const r = await this.browserRpc<{
+          targetInfos: Array<{ targetId: string; type: string; title: string; url: string }>;
+        }>(target.webSocketDebuggerUrl, 'Target.getTargets');
+        rawTabs = r.targetInfos.map((t) => ({
+          id: t.targetId,
+          type: t.type,
+          title: t.title,
+          url: t.url,
+        }));
+      } else {
+        const listRes = await fetch(
+          `${(await this.resolveBaseUrl()) ?? `http://127.0.0.1:${this.ownedPort}`}/json/list`,
+          { signal: AbortSignal.timeout(3000) },
+        );
+        rawTabs = listRes.ok ? ((await listRes.json()) as typeof rawTabs) : [];
+      }
       const tabs = rawTabs
         .filter((t) => t.type === 'page')
         .map((t) => ({ id: t.id, title: t.title || '', url: t.url || '' }));
@@ -101,10 +159,28 @@ export class BrowserCdpDriver {
       };
     }
 
-    let target = await this.ensureCdpTarget();
+    // Only `navigate` may need a fresh tab; never hijack a tab the user is working in.
+    const forNavigate = normalizedAction === 'navigate';
+    let target: CdpTarget;
+    try {
+      target = await this.ensureCdpTarget(forNavigate);
+    } catch (err) {
+      // No controllable session in the user's own browser: still honor navigation by opening
+      // the URL in their default (signed-in) browser rather than a signed-out isolated one.
+      if (
+        forNavigate &&
+        normalizedArgs.url &&
+        String(err).includes('DEFAULT_BROWSER_CDP_UNAVAILABLE')
+      ) {
+        return this.openInDefaultBrowser(normalizedArgs.url);
+      }
+      throw err;
+    }
     if (!target.webSocketDebuggerUrl) {
       throw new Error('Chrome CDP target did not expose webSocketDebuggerUrl.');
     }
+    if (forNavigate) this.navigationTargetId = target.id;
+    this.lastTargetId = target.id;
 
     let result: BrowserCdpResult;
     try {
@@ -113,10 +189,15 @@ export class BrowserCdpDriver {
         target.url,
         target.title,
         normalizedArgs,
+        target.browserTargetId,
       );
-    } catch {
-      // Auto-reconnect once if the active browser tab closed or disconnected mid-task
-      target = await this.ensureCdpTarget();
+    } catch (err) {
+      // Auto-reconnect once, but ONLY for read-only actions: replaying click/fill/navigate/
+      // evaluate after a timeout could repeat side effects (double submit, double navigation).
+      if (!READ_ONLY_CDP_ACTIONS.has(normalizedAction)) throw err;
+      const previous = target;
+      target = await this.ensureCdpTarget(false);
+      if (target.id !== previous.id) throw err;
       if (!target.webSocketDebuggerUrl) {
         throw new Error('Chrome CDP target did not expose webSocketDebuggerUrl after reconnect.');
       }
@@ -125,6 +206,7 @@ export class BrowserCdpDriver {
         target.url,
         target.title,
         normalizedArgs,
+        target.browserTargetId,
       );
     }
 
@@ -146,7 +228,10 @@ export class BrowserCdpDriver {
         path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
         'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
         'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-        path.join(process.env.LOCALAPPDATA || '', 'BraveSoftware\\Brave-Browser\\Application\\brave.exe'),
+        path.join(
+          process.env.LOCALAPPDATA || '',
+          'BraveSoftware\\Brave-Browser\\Application\\brave.exe',
+        ),
       ].filter(Boolean);
       const existing = candidates.filter((candidate) => fs.existsSync(candidate));
       return existing.length > 0 ? existing : [candidates[0]];
@@ -163,14 +248,17 @@ export class BrowserCdpDriver {
     return dir;
   }
 
-  private async findOrCreatePageTarget(): Promise<{
+  private async findOrCreatePageTarget(
+    base: string,
+    forNavigate: boolean,
+  ): Promise<{
     id: string;
     title: string;
     url: string;
     webSocketDebuggerUrl?: string;
   } | null> {
-    const listUrl = `http://127.0.0.1:${this.cdpPort}/json/list`;
-    const res = await fetch(listUrl);
+    const listUrl = `${base}/json/list`;
+    const res = await fetch(listUrl, { signal: AbortSignal.timeout(3000) });
     if (!res.ok) return null;
     const targets = (await res.json()) as Array<{
       id: string;
@@ -179,14 +267,24 @@ export class BrowserCdpDriver {
       url: string;
       webSocketDebuggerUrl?: string;
     }>;
-    const existingPage = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
-    if (existingPage) return existingPage;
+    const pages = targets.filter((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+    const isBlank = (u: string) => !u || u === 'about:blank' || /^chrome:\/\/newtab/i.test(u);
+    if (forNavigate) {
+      // Reuse our own previous tab or a blank tab; otherwise open a new tab instead of
+      // replacing whatever page the user currently has open.
+      const own =
+        pages.find((t) => t.id === this.navigationTargetId) ?? pages.find((t) => isBlank(t.url));
+      if (own) return own;
+    } else if (pages.length > 0) {
+      return pages.find((t) => t.id === this.lastTargetId) ?? pages[0];
+    }
 
-    // CDP endpoint is alive, but all page tabs were closed — auto-open a fresh tab
+    // No suitable tab — open a fresh one
     for (const method of ['PUT', 'GET'] as const) {
       try {
-        const newRes = await fetch(`http://127.0.0.1:${this.cdpPort}/json/new?about:blank`, {
+        const newRes = await fetch(`${base}/json/new?about:blank`, {
           method,
+          signal: AbortSignal.timeout(3000),
         });
         if (newRes.ok) {
           const created = (await newRes.json()) as {
@@ -211,19 +309,191 @@ export class BrowserCdpDriver {
     return null;
   }
 
-  private async ensureCdpTarget(): Promise<{
-    id: string;
-    title: string;
-    url: string;
-    webSocketDebuggerUrl?: string;
-  }> {
+  /** User-data dirs of the user's REAL browsers, in priority order. */
+  private userBrowserDataDirs(): string[] {
+    const local = process.env.LOCALAPPDATA || '';
+    if (process.env.OMNIDESK_BROWSER_USER_DATA) return [process.env.OMNIDESK_BROWSER_USER_DATA];
+    if (!local) return [];
+    const dirs = [
+      path.join(local, 'Google', 'Chrome', 'User Data'),
+      path.join(local, 'Microsoft', 'Edge', 'User Data'),
+      path.join(local, 'BraveSoftware', 'Brave-Browser', 'User Data'),
+    ];
+    return dirs.filter((d): d is string => Boolean(d));
+  }
+
+  private shared: SharedBrowserConnection | null = null;
+  private readonly retryAfter = new Map<string, number>();
+
+  /**
+   * ONE long-lived browser-level connection, reused for every call. Chrome shows its
+   * "Allow remote debugging?" prompt once per connection, so reconnecting per call
+   * (as before) made the prompt reappear constantly.
+   */
+  private async getShared(wsUrl: string): Promise<SharedBrowserConnection> {
+    if (this.shared && !this.shared.closed && this.shared.wsUrl === wsUrl) {
+      const existing = this.shared;
+      await existing.ready;
+      return existing;
+    }
+    this.shared?.dispose();
+    const conn = new SharedBrowserConnection(wsUrl);
+    this.shared = conn;
     try {
-      const existing = await this.findOrCreatePageTarget();
+      await conn.ready;
+    } catch (err) {
+      conn.dispose();
+      if (this.shared === conn) this.shared = null;
+      throw err;
+    }
+    return conn;
+  }
+
+  private async browserRpc<T>(
+    wsUrl: string,
+    method: string,
+    params: Record<string, unknown> = {},
+  ): Promise<T> {
+    const conn = await this.getShared(wsUrl);
+    return (await conn.send(method, params)) as T;
+  }
+
+  /**
+   * Prefer the user's own signed-in browser: Chrome/Edge/Brave started normally with
+   * remote debugging enabled (chrome://inspect/#remote-debugging) publish their browser
+   * socket in `<User Data>/DevToolsActivePort`. Attach to it and reuse the real profile.
+   */
+  private async attachDefaultBrowser(forNavigate: boolean): Promise<CdpTarget | null> {
+    // After a denied/ignored prompt, don't re-prompt on every call.
+    for (const dir of this.userBrowserDataDirs()) {
+      let wsUrl: string;
+      try {
+        const [port, wsPath] = fs
+          .readFileSync(path.join(dir, 'DevToolsActivePort'), 'utf8')
+          .split(/\r?\n/);
+        if (!/^\d+$/.test(port ?? '') || !wsPath?.startsWith('/devtools/browser/')) continue;
+        wsUrl = `ws://127.0.0.1:${port}${wsPath}`;
+      } catch {
+        continue; // no debugging session for this browser
+      }
+      if (Date.now() < (this.retryAfter.get(dir) ?? 0)) continue;
+      let targets: { targetId: string; type: string; title: string; url: string }[];
+      try {
+        targets = (
+          await this.browserRpc<{ targetInfos: typeof targets }>(wsUrl, 'Target.getTargets')
+        ).targetInfos;
+      } catch {
+        this.retryAfter.set(dir, Date.now() + 60_000);
+        continue;
+      }
+      const pages = targets.filter(
+        (t) => t.type === 'page' && !/^(devtools|chrome-extension):/i.test(t.url),
+      );
+      let chosen = pages.find(
+        (t) => t.targetId === (forNavigate ? this.navigationTargetId : this.lastTargetId),
+      );
+      if (!chosen && !forNavigate) {
+        chosen =
+          pages.find((t) => t.url && !/^(about:blank|chrome:\/\/newtab)/i.test(t.url)) ?? pages[0];
+      }
+      if (!chosen) {
+        // A failed create may already have opened a tab. Never replay it in another browser.
+        const { targetId } = await this.browserRpc<{ targetId: string }>(
+          wsUrl,
+          'Target.createTarget',
+          { url: 'about:blank' },
+        );
+        chosen = { targetId, type: 'page', url: 'about:blank', title: '' };
+      }
+      return {
+        id: chosen.targetId,
+        title: chosen.title,
+        url: chosen.url,
+        webSocketDebuggerUrl: wsUrl,
+        browserTargetId: chosen.targetId,
+      };
+    }
+    return null;
+  }
+
+  private async openInDefaultBrowser(url: string): Promise<BrowserCdpResult> {
+    const safe = this.validateNavigationUrl(url);
+    const child =
+      process.platform === 'win32'
+        ? spawn('explorer.exe', [safe], {
+            detached: true,
+            stdio: 'ignore',
+            env: sanitizeChildEnv(),
+          })
+        : spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [safe], {
+            detached: true,
+            stdio: 'ignore',
+            env: sanitizeChildEnv(),
+          });
+    await new Promise<void>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('spawn', resolve);
+    });
+    child.unref();
+    const title =
+      'Opened in your default browser. Page control is unavailable: enable remote debugging in your browser (chrome://inspect/#remote-debugging) to let OmniDesk read/click pages.';
+    return {
+      ok: true,
+      controlAvailable: false,
+      action: 'navigate',
+      url: safe,
+      title,
+      titleWrapped: wrapUntrustedScreenData(title),
+    };
+  }
+
+  private async ensureCdpTarget(forNavigate: boolean): Promise<CdpTarget> {
+    // 1) The user's own signed-in browser always comes first.
+    const mine = await this.attachDefaultBrowser(forNavigate);
+    if (mine) return mine;
+
+    const attach = async () => {
+      const base = await this.resolveBaseUrl();
+      return base ? this.findOrCreatePageTarget(base, forNavigate) : null;
+    };
+    try {
+      const existing = await attach();
       if (existing) return existing;
     } catch {
-      // CDP port not listening yet — spawn Chrome/Edge with isolated profile below
+      // no explicit-port debuggable browser running
     }
 
+    // 3) Isolated signed-out profile is a last resort and strictly opt-in.
+    if (process.env.OMNIDESK_ALLOW_ISOLATED_BROWSER !== '1') {
+      throw new Error(
+        'DEFAULT_BROWSER_CDP_UNAVAILABLE: no controllable session in your own browser. Enable chrome://inspect/#remote-debugging (or start it with --remote-debugging-port), or set OMNIDESK_ALLOW_ISOLATED_BROWSER=1 to allow a separate signed-out browser.',
+      );
+    }
+
+    // Single-flight launch: concurrent/failed calls must not each open another browser window.
+    if (!this.launching) {
+      this.launching = this.launchOwnedChrome()
+        .then(async () => {
+          for (let i = 0; i < 40; i++) {
+            if (await this.resolveBaseUrl()) return;
+            await new Promise((r) => setTimeout(r, 350));
+          }
+          throw new Error('Timed out waiting for the isolated browser to start.');
+        })
+        .finally(() => {
+          this.launching = null;
+        });
+    }
+    await this.launching;
+
+    const page = await attach();
+    if (page) return page;
+    throw new Error(
+      `Could not reach Chrome CDP (tried ports ${this.ownedPort} and ${this.cdpPort} on 127.0.0.1/localhost/[::1]). Set OMNIDESK_CHROME_PATH or OMNIDESK_CDP_PORT.`,
+    );
+  }
+
+  private async launchOwnedChrome(): Promise<void> {
     const candidates = this.resolveChromeBinaryCandidates();
     const profileDir = this.getCdpProfileDir();
     let spawned = false;
@@ -233,7 +503,8 @@ export class BrowserCdpDriver {
         const child = spawn(
           chromePath,
           [
-            `--remote-debugging-port=${this.cdpPort}`,
+            `--remote-debugging-port=${this.ownedPort}`,
+            '--remote-debugging-address=127.0.0.1',
             `--user-data-dir=${profileDir}`,
             '--no-first-run',
             '--no-default-browser-check',
@@ -245,8 +516,9 @@ export class BrowserCdpDriver {
             env: sanitizeChildEnv(),
           },
         );
-        child.on('error', () => {
-          // Handled cleanly when polling finishes
+        await new Promise<void>((resolve, reject) => {
+          child.once('error', reject);
+          child.once('spawn', resolve);
         });
         child.unref();
         spawned = true;
@@ -256,21 +528,9 @@ export class BrowserCdpDriver {
       }
     }
 
-    if (spawned) {
-      for (let i = 0; i < 20; i++) {
-        await new Promise((r) => setTimeout(r, 350));
-        try {
-          const page = await this.findOrCreatePageTarget();
-          if (page) return page;
-        } catch {
-          // Keep polling while browser boots
-        }
-      }
+    if (!spawned) {
+      throw new Error('No Chrome/Edge/Brave binary found. Set OMNIDESK_CHROME_PATH.');
     }
-
-    throw new Error(
-      `Could not reach Chrome CDP on http://127.0.0.1:${this.cdpPort}. Start Chrome with --remote-debugging-port=${this.cdpPort} or set OMNIDESK_CHROME_PATH.`,
-    );
   }
 
   private async runCdpOverWs(
@@ -278,130 +538,235 @@ export class BrowserCdpDriver {
     currentUrl: string,
     currentTitle: string,
     args: BrowserCdpArgs,
+    browserTargetId?: string,
   ): Promise<BrowserCdpResult> {
-    return new Promise<BrowserCdpResult>((resolve, reject) => {
-      const ws = new WebSocket(wsUrl);
-      let msgId = 1;
-      const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
-      const consoleLogs: Array<{ level: string; text: string; timestamp: string }> = [];
-      const networkRequests: Array<{ method: string; url: string; status: number }> = [];
-
-      const sendCdp = (method: string, params: Record<string, unknown> = {}) => {
-        const id = msgId++;
-        return new Promise<any>((res, rej) => {
-          pending.set(id, { resolve: res, reject: rej });
-          ws.send(JSON.stringify({ id, method, params }));
-        });
+    if (browserTargetId) {
+      // User's own browser: reuse the single approved connection, attach a flattened session.
+      const conn = await this.getShared(wsUrl);
+      const { sessionId } = (await conn.send('Target.attachToTarget', {
+        targetId: browserTargetId,
+        flatten: true,
+      })) as { sessionId: string };
+      const transport: CdpTransport = {
+        send: (m, p) => conn.send(m, p, sessionId),
+        onEvent: (cb) => conn.onEvent((msg) => msg.sessionId === sessionId && cb(msg)),
       };
+      try {
+        return await this.runCdpAction(transport, currentUrl, currentTitle, args);
+      } finally {
+        conn.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+      }
+    }
 
-      const timeout = setTimeout(() => {
-        ws.close();
-        reject(new Error('CDP command timed out after 15s'));
-      }, 15_000);
+    // Explicit-port tab socket (user started a browser with --remote-debugging-port)
+    const conn = new SharedBrowserConnection(wsUrl, 15_000);
+    try {
+      await conn.ready;
+      const transport: CdpTransport = {
+        send: (m, p) => conn.send(m, p),
+        onEvent: (cb) => conn.onEvent(cb),
+      };
+      return await this.runCdpAction(transport, currentUrl, currentTitle, args);
+    } finally {
+      conn.dispose();
+    }
+  }
 
-      ws.on('error', (err) => {
-        clearTimeout(timeout);
-        reject(err);
-      });
-
-      ws.on('message', (raw) => {
-        try {
-          const msg = JSON.parse(raw.toString());
-          if (msg.id && pending.has(msg.id)) {
-            const h = pending.get(msg.id)!;
-            pending.delete(msg.id);
-            if (msg.error) h.reject(new Error(msg.error.message || 'CDP error'));
-            else h.resolve(msg.result);
-          } else if (msg.method === 'Runtime.consoleAPICalled') {
-            const text = (msg.params?.args ?? [])
-              .map((a: any) => a.value ?? a.description ?? '')
-              .join(' ');
-            consoleLogs.push({
-              level: msg.params?.type ?? 'log',
-              text,
-              timestamp: new Date().toISOString(),
-            });
-          } else if (msg.method === 'Network.responseReceived') {
-            networkRequests.push({
-              method: 'GET',
-              url: msg.params?.response?.url ?? '',
-              status: msg.params?.response?.status ?? 0,
-            });
-          }
-        } catch {
-          // Ignore malformed CDP packets
-        }
-      });
-
-      ws.on('open', async () => {
-        try {
-          await sendCdp('Page.enable');
-          await sendCdp('Runtime.enable');
-          if (args.capture_network) await sendCdp('Network.enable');
-
-          let domSnippet: string | undefined;
-          let evalResult: unknown;
-          let screenshotDataUrl: string | undefined;
-          let finalUrl = currentUrl;
-          let finalTitle = currentTitle;
-
-          if (args.action === 'navigate' && args.url) {
-            await sendCdp('Page.navigate', { url: args.url });
-            await new Promise((r) => setTimeout(r, 900));
-            finalUrl = args.url;
-          } else if (args.action === 'click' && args.selector) {
-            const expr = `(() => { const el = document.querySelector(${JSON.stringify(args.selector)}); if (!el) return 'not_found'; el.click(); return 'clicked'; })()`;
-            const r = await sendCdp('Runtime.evaluate', { expression: expr, returnByValue: true });
-            evalResult = r?.result?.value;
-          } else if (args.action === 'fill' && args.selector) {
-            const expr = `(() => { const el = document.querySelector(${JSON.stringify(args.selector)}); if (!el) return 'not_found'; el.value = ${JSON.stringify(args.text ?? '')}; el.dispatchEvent(new Event('input', { bubbles: true })); return 'filled'; })()`;
-            const r = await sendCdp('Runtime.evaluate', { expression: expr, returnByValue: true });
-            evalResult = r?.result?.value;
-          } else if (args.action === 'evaluate' && args.script) {
-            const r = await sendCdp('Runtime.evaluate', {
-              expression: args.script,
-              returnByValue: true,
-              awaitPromise: true,
-            });
-            evalResult = r?.result?.value;
-          } else if (args.action === 'screenshot') {
-            const cap = await sendCdp('Page.captureScreenshot', { format: 'jpeg', quality: 72 });
-            if (cap?.data) {
-              screenshotDataUrl = `data:image/jpeg;base64,${cap.data}`;
-            }
-          }
-
-          const metaRes = await sendCdp('Runtime.evaluate', {
-            expression: `({ title: document.title, url: location.href, text: (document.body?.innerText || '').slice(0, 1400) })`,
-            returnByValue: true,
-          });
-          if (metaRes?.result?.value) {
-            finalTitle = metaRes.result.value.title || finalTitle;
-            finalUrl = metaRes.result.value.url || finalUrl;
-            domSnippet = metaRes.result.value.text;
-          }
-
-          clearTimeout(timeout);
-          ws.close();
-          resolve({
-            ok: true,
-            action: args.action,
-            url: finalUrl,
-            title: finalTitle,
-            domSnippet,
-            evalResult,
-            consoleLogs:
-              args.capture_console || args.action === 'get_console' ? consoleLogs : undefined,
-            networkRequests:
-              args.capture_network || args.action === 'get_network' ? networkRequests : undefined,
-            screenshotDataUrl,
-          });
-        } catch (err) {
-          clearTimeout(timeout);
-          ws.close();
-          reject(err instanceof Error ? err : new Error(String(err)));
-        }
-      });
+  private async runCdpAction(
+    t: CdpTransport,
+    currentUrl: string,
+    currentTitle: string,
+    args: BrowserCdpArgs,
+  ): Promise<BrowserCdpResult> {
+    const consoleLogs: Array<{ level: string; text: string; timestamp: string }> = [];
+    const networkRequests: Array<{ method: string; url: string; status: number }> = [];
+    const off = t.onEvent((msg) => {
+      if (msg.method === 'Runtime.consoleAPICalled') {
+        const text = (msg.params?.args ?? [])
+          .map((a: any) => a.value ?? a.description ?? '')
+          .join(' ');
+        consoleLogs.push({
+          level: msg.params?.type ?? 'log',
+          text,
+          timestamp: new Date().toISOString(),
+        });
+      } else if (msg.method === 'Network.responseReceived') {
+        networkRequests.push({
+          method: 'GET',
+          url: msg.params?.response?.url ?? '',
+          status: msg.params?.response?.status ?? 0,
+        });
+      }
     });
+
+    try {
+      await t.send('Page.enable');
+      await t.send('Runtime.enable');
+      if (args.capture_network || args.action === 'get_network') await t.send('Network.enable');
+
+      let domSnippet: string | undefined;
+      let evalResult: unknown;
+      let screenshotDataUrl: string | undefined;
+      let finalUrl = currentUrl;
+      let finalTitle = currentTitle;
+
+      if (args.action === 'navigate' && args.url) {
+        // Wait for the real load event (capped) instead of a fixed sleep, and surface
+        // failures (DNS, refused, cert) instead of reporting an error page as success.
+        let finish!: () => void;
+        const loaded = new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        const stop = t.onEvent((m) => {
+          if (m.method === 'Page.loadEventFired') finish();
+        });
+        const timer = setTimeout(finish, 10_000);
+        try {
+          const nav = await t.send('Page.navigate', { url: args.url });
+          if (nav?.errorText) throw new Error(`Navigation failed: ${nav.errorText} (${args.url})`);
+          // Same-document navigation has no loader or load event.
+          if (nav?.loaderId) await loaded;
+        } finally {
+          clearTimeout(timer);
+          stop();
+        }
+        finalUrl = args.url;
+      } else if (args.action === 'click' && args.selector) {
+        const expr = `(() => { const el = document.querySelector(${JSON.stringify(args.selector)}); if (!el) return 'not_found'; el.click(); return 'clicked'; })()`;
+        const r = await t.send('Runtime.evaluate', { expression: expr, returnByValue: true });
+        evalResult = r?.result?.value;
+      } else if (args.action === 'fill' && args.selector) {
+        const expr = `(() => { const el = document.querySelector(${JSON.stringify(args.selector)}); if (!el) return 'not_found'; el.value = ${JSON.stringify(args.text ?? '')}; el.dispatchEvent(new Event('input', { bubbles: true })); return 'filled'; })()`;
+        const r = await t.send('Runtime.evaluate', { expression: expr, returnByValue: true });
+        evalResult = r?.result?.value;
+      } else if (args.action === 'evaluate' && args.script) {
+        const r = await t.send('Runtime.evaluate', {
+          expression: args.script,
+          returnByValue: true,
+          awaitPromise: true,
+        });
+        evalResult = r?.result?.value;
+      } else if (args.action === 'screenshot') {
+        const cap = await t.send('Page.captureScreenshot', { format: 'jpeg', quality: 72 });
+        if (cap?.data) screenshotDataUrl = `data:image/jpeg;base64,${cap.data}`;
+      }
+
+      const metaRes = await t.send('Runtime.evaluate', {
+        expression: `({ title: document.title, url: location.href, text: (document.body?.innerText || '').slice(0, 1400) })`,
+        returnByValue: true,
+      });
+      if (metaRes?.result?.value) {
+        finalTitle = metaRes.result.value.title || (args.action === 'navigate' ? '' : finalTitle);
+        finalUrl = metaRes.result.value.url || finalUrl;
+        domSnippet = metaRes.result.value.text;
+      }
+
+      return {
+        ok: true,
+        action: args.action,
+        url: finalUrl,
+        title: finalTitle,
+        domSnippet,
+        evalResult,
+        consoleLogs:
+          args.capture_console || args.action === 'get_console' ? consoleLogs : undefined,
+        networkRequests:
+          args.capture_network || args.action === 'get_network' ? networkRequests : undefined,
+        screenshotDataUrl,
+      };
+    } finally {
+      off();
+    }
+  }
+}
+
+interface CdpTransport {
+  send(method: string, params?: Record<string, unknown>): Promise<any>;
+  onEvent(cb: (msg: any) => void): () => void;
+}
+
+/** A single CDP websocket with request/response correlation and event fan-out. */
+class SharedBrowserConnection {
+  private readonly ws: WebSocket;
+  private nextId = 1;
+  private readonly pending = new Map<
+    number,
+    { resolve: (v: any) => void; reject: (e: Error) => void }
+  >();
+  private readonly listeners = new Set<(msg: any) => void>();
+  readonly ready: Promise<void>;
+  closed = false;
+
+  constructor(
+    readonly wsUrl: string,
+    handshakeTimeout = 45_000,
+  ) {
+    this.ws = new WebSocket(wsUrl, { handshakeTimeout });
+    this.ready = new Promise<void>((resolve, reject) => {
+      this.ws.once('open', () => resolve());
+      this.ws.once('error', (err) => reject(err));
+    });
+    this.ready.catch(() => {});
+    this.ws.on('close', () => {
+      this.closed = true;
+      for (const p of this.pending.values()) p.reject(new Error('CDP connection closed'));
+      this.pending.clear();
+    });
+    this.ws.on('error', () => {});
+    this.ws.on('message', (raw) => {
+      let msg: any;
+      try {
+        msg = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (typeof msg.id === 'number' && this.pending.has(msg.id)) {
+        const h = this.pending.get(msg.id)!;
+        this.pending.delete(msg.id);
+        if (msg.error) h.reject(new Error(msg.error.message || 'CDP error'));
+        else h.resolve(msg.result);
+        return;
+      }
+      for (const l of [...this.listeners]) l(msg);
+    });
+  }
+
+  send(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<any> {
+    if (this.closed || this.ws.readyState !== WebSocket.OPEN)
+      return Promise.reject(new Error('CDP connection closed'));
+    const id = this.nextId++;
+    return new Promise<any>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP command timed out: ${method}`));
+      }, 20_000);
+      this.pending.set(id, {
+        resolve(value) {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject(error) {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+      this.ws.send(
+        JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }),
+      );
+    });
+  }
+
+  onEvent(cb: (msg: any) => void): () => void {
+    this.listeners.add(cb);
+    return () => this.listeners.delete(cb);
+  }
+
+  dispose(): void {
+    this.closed = true;
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
   }
 }
