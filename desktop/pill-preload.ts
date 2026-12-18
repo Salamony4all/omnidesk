@@ -6,8 +6,14 @@ contextBridge.exposeInMainWorld('omnideskPill', {
       typeof mode === 'string' ? mode : mode ? 'models' : 'none';
     ipcRenderer.send('omnidesk:pill-resize', normalized);
   },
-  setCompact: (compact: boolean) => {
-    ipcRenderer.send('omnidesk:pill-compact', Boolean(compact));
+  setCompact: (compact: boolean, compactWidth?: number) => {
+    ipcRenderer.send(
+      'omnidesk:pill-compact',
+      Boolean(compact),
+      typeof compactWidth === 'number' && Number.isFinite(compactWidth)
+        ? Math.round(compactWidth)
+        : undefined,
+    );
   },
   openProviderSettings: () => {
     ipcRenderer.send('omnidesk:open-provider-settings');

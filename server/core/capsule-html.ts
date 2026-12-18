@@ -655,7 +655,7 @@ export function buildFloatingPillHtml(): string {
     flex-shrink: 0;
   }
   @media (prefers-reduced-motion: reduce) {
-    .popover.open, .actions-tray.open, .action-row, .act-spinner, .think-dot, .stage.entering .pill, .pill.foreground, .pill.waiting, .pill:not(.compact) > :not(#dragZone) {
+    .popover.open, .actions-tray.open, .action-row, .act-spinner, .throbber, .action-ticker.tick-flash, .think-dot, .stage.entering .pill, .pill.foreground, .pill.waiting, .pill:not(.compact) > :not(#dragZone) {
       animation: none;
     }
   }
@@ -736,6 +736,22 @@ export function buildFloatingPillHtml(): string {
   .dot.amber { background: #F59E0B; }
   .dot.blue { background: #3B82F6; }
   .dot.red { background: #EF4444; }
+  .throbber {
+    display: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 9999px;
+    border: 2px solid rgba(56, 189, 248, 0.24);
+    border-top-color: #0284C7;
+    animation: spin 760ms linear infinite;
+    flex-shrink: 0;
+  }
+  html.dark .throbber {
+    border-color: rgba(56, 189, 248, 0.22);
+    border-top-color: #38BDF8;
+  }
+  .pill.executing .dot { display: none; }
+  .pill.executing .throbber { display: inline-block; }
   .label {
     font-weight: 600;
     font-size: 11.5px;
@@ -744,19 +760,51 @@ export function buildFloatingPillHtml(): string {
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .action-ticker {
+    display: none;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text);
+    white-space: nowrap;
+    max-width: 224px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .action-ticker-step {
+    display: none;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  @keyframes tickerFade {
+    from { opacity: 0.35; transform: translateY(2px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  .action-ticker.tick-flash {
+    animation: tickerFade 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
   .divider {
     width: 1px;
     height: 16px;
     background: var(--border);
     flex-shrink: 0;
   }
-  /* Compact (idle) representation: just status dot + label; expands smoothly on hover. */
+  /* Compact (idle or active throbber) representation: tiny unobtrusive pill; expands smoothly on hover. */
   .pill.compact {
     max-width: 170px;
     width: fit-content;
     padding: 4px 14px;
     justify-content: center;
   }
+  .pill.compact.executing {
+    max-width: 316px;
+    padding: 4px 14px 4px 11px;
+  }
+  .pill.compact.executing .label { display: none; }
+  .pill.compact.executing .action-ticker { display: inline-block; }
+  .pill.compact.executing .action-ticker-step.has-steps { display: inline-block; }
   .pill.compact > :not(#dragZone) { display: none !important; }
   .pill:not(.compact) > :not(#dragZone) {
     transition: opacity 110ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -767,7 +815,7 @@ export function buildFloatingPillHtml(): string {
     transform: translateX(-3px);
     pointer-events: none;
   }
-  .pill.compact .drag-zone { -webkit-app-region: no-drag; cursor: default; padding-right: 0; }
+  .pill.compact .drag-zone { -webkit-app-region: no-drag; cursor: pointer; padding-right: 0; }
   .pill.compact .label { max-width: 110px; }
   .policy-select {
     -webkit-app-region: no-drag;
@@ -964,10 +1012,13 @@ export function buildFloatingPillHtml(): string {
     </div>
 
     <!-- Compact Always-on-Top Capsule -->
-    <div id="pill" class="pill compact" title="Drag left edge to move · Double-click status for Hard Stop">
+    <div id="pill" class="pill compact" title="Hover to expand controls · Drag left edge to move · Double-click status for Hard Stop">
       <div id="dragZone" class="drag-zone">
         <span id="dot" class="dot"></span>
+        <span id="throbber" class="throbber" aria-hidden="true"></span>
         <span id="label" class="label">Ready</span>
+        <span id="actionTicker" class="action-ticker"></span>
+        <span id="actionTickerStep" class="action-ticker-step"></span>
       </div>
       <span class="divider"></span>
       <button id="modelChip" type="button" class="model-chip" title="Switch provider or model">
@@ -976,6 +1027,7 @@ export function buildFloatingPillHtml(): string {
         <span>▾</span>
       </button>
       <button id="promptBtn" type="button" class="ctrl icon-only" title="Chat preview & prompt">⌘</button>
+      <button id="stepsBtn" type="button" class="ctrl" style="display:none" title="View live action steps">Steps</button>
       <span id="controlOwner" style="max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
       <select id="policySelect" class="policy-select" aria-label="Automation safety policy" title="Automation safety policy">
         <option value="full">Full access</option>
@@ -1341,12 +1393,14 @@ export function buildFloatingPillHtml(): string {
       var aTray = document.getElementById('actionsTray');
       var chip = document.getElementById('modelChip');
       var pBtn = document.getElementById('promptBtn');
+      var sBtn = document.getElementById('stepsBtn');
 
       mPop.classList.toggle('open', openPanel === 'models');
       pPop.classList.toggle('open', openPanel === 'prompt');
       if (aTray) aTray.classList.toggle('open', openPanel === 'actions');
       chip.classList.toggle('open', openPanel === 'models');
       pBtn.classList.toggle('active', openPanel === 'prompt');
+      if (sBtn) sBtn.classList.toggle('active', openPanel === 'actions');
 
       if (window.omnideskPill && typeof window.omnideskPill.setExpanded === 'function') {
         window.omnideskPill.setExpanded(openPanel);
@@ -1573,7 +1627,7 @@ export function buildFloatingPillHtml(): string {
         renderActionStream();
       }
 
-      // Auto-stream live action sequence when OmniDesk is actively controlling the computer
+      // Compute live execution state & compact action stream ticker
       var acts = Array.isArray(current.recentActions) ? current.recentActions : [];
       var hasRunningAction = acts.some(function(a) { return a.status === 'running'; });
       var isExecuting =
@@ -1581,16 +1635,70 @@ export function buildFloatingPillHtml(): string {
         (current.overlayState === 'foreground' ||
           current.overlayState === 'background' ||
           Boolean(current.chatBusy) ||
+          Boolean(current.isInAction) ||
           hasRunningAction);
 
-      if (isExecuting && acts.length > 0) {
+      if (isExecuting) {
+        pill.classList.add('executing');
+      }
+
+      var tickerEl = document.getElementById('actionTicker');
+      var tickerStepEl = document.getElementById('actionTickerStep');
+      if (tickerEl) {
+        var latestRunning = null;
+        for (var ai = acts.length - 1; ai >= 0; ai--) {
+          if (acts[ai].status === 'running') { latestRunning = acts[ai]; break; }
+        }
+        var latestAct = latestRunning || (acts.length > 0 ? acts[acts.length - 1] : null);
+        var nextTickerText = '';
+        if (current.humanIdleYielding) {
+          nextTickerText = 'Yielding to mouse…';
+        } else if (current.overlayState === 'waiting_for_user') {
+          nextTickerText = current.waitingMessage || 'Waiting for you…';
+        } else if (latestAct && (latestAct.label || latestAct.toolName)) {
+          nextTickerText = latestAct.label || latestAct.toolName;
+        } else if (isExecuting) {
+          nextTickerText = 'Working…';
+        }
+        if (tickerEl.textContent !== nextTickerText) {
+          tickerEl.textContent = nextTickerText;
+          tickerEl.title = nextTickerText;
+          tickerEl.classList.remove('tick-flash');
+          void tickerEl.offsetWidth;
+          tickerEl.classList.add('tick-flash');
+        }
+      }
+      if (tickerStepEl) {
+        if (isExecuting && acts.length > 0) {
+          tickerStepEl.textContent = '#' + acts.length;
+          tickerStepEl.classList.add('has-steps');
+        } else {
+          tickerStepEl.textContent = '';
+          tickerStepEl.classList.remove('has-steps');
+        }
+      }
+      var stepsBtn = document.getElementById('stepsBtn');
+      if (stepsBtn) {
+        stepsBtn.style.display = acts.length > 0 ? '' : 'none';
+        stepsBtn.textContent = isExecuting ? acts.length + ' live' : acts.length + (acts.length === 1 ? ' step' : ' steps');
+      }
+
+      // Keep the floating capsule unobtrusive while in action:
+      // NEVER auto-open the large actions drawer when unhovered — stream directly inside the small throbber pill.
+      var desiredCompactWidth = isExecuting ? 316 : 190;
+      if (isCompact && desiredCompactWidth !== lastCompactWidth) {
+        lastCompactWidth = desiredCompactWidth;
+        if (window.omnideskPill && window.omnideskPill.setCompact) {
+          window.omnideskPill.setCompact(true, desiredCompactWidth);
+        }
+      }
+
+      if (isExecuting) {
         if (actionsIdleTimer) { clearTimeout(actionsIdleTimer); actionsIdleTimer = null; }
-        if (openPanel === 'none' && !actionsDismissedForRun) {
-          setPanel('actions');
-        } else if (openPanel === 'actions') {
+        if (openPanel === 'actions') {
           renderActionStream();
         }
-      } else if (!isExecuting) {
+      } else {
         actionsDismissedForRun = false;
         if (openPanel === 'actions') {
           renderActionStream();
@@ -1618,9 +1726,14 @@ export function buildFloatingPillHtml(): string {
     var pillEl = document.getElementById('pill');
     var hovering = false;
     var isCompact = true;
+    var lastCompactWidth = 190;
     var policyInteracting = false;
     var compactDelayTimer = null;
     var compactFadeTimer = null;
+
+    function getCompactWidthForState() {
+      return pillEl && pillEl.classList.contains('executing') ? 316 : 190;
+    }
 
     function cancelCompactCollapse() {
       if (compactDelayTimer) { clearTimeout(compactDelayTimer); compactDelayTimer = null; }
@@ -1637,11 +1750,23 @@ export function buildFloatingPillHtml(): string {
 
     function setCompact(c) {
       if (!c) cancelCompactCollapse();
-      if (c === isCompact) return;
+      var targetCompactWidth = getCompactWidthForState();
+      if (c === isCompact) {
+        if (c && targetCompactWidth !== lastCompactWidth) {
+          lastCompactWidth = targetCompactWidth;
+          if (window.omnideskPill && window.omnideskPill.setCompact) {
+            window.omnideskPill.setCompact(true, targetCompactWidth);
+          }
+        }
+        return;
+      }
       isCompact = c;
       pillEl.classList.remove('collapsing');
       pillEl.classList.toggle('compact', c);
-      if (window.omnideskPill && window.omnideskPill.setCompact) window.omnideskPill.setCompact(c);
+      if (c) lastCompactWidth = targetCompactWidth;
+      if (window.omnideskPill && window.omnideskPill.setCompact) {
+        window.omnideskPill.setCompact(c, c ? targetCompactWidth : undefined);
+      }
     }
 
     function scheduleCompactCollapse(delayMs) {
@@ -1662,19 +1787,24 @@ export function buildFloatingPillHtml(): string {
       }, typeof delayMs === 'number' ? delayMs : 320);
     }
 
-    stageEl.addEventListener('mouseenter', function() {
+    pillEl.addEventListener('mouseenter', function() {
       hovering = true;
       cancelCompactCollapse();
       setCompact(false);
       if (hoverCloseTimer) { clearTimeout(hoverCloseTimer); hoverCloseTimer = null; }
-      if (openPanel !== 'none') return;
-      var hasMessages = Array.isArray(current.recentMessages) && current.recentMessages.length > 0;
-      if (!hasMessages && !current.chatBusy && !localSending) return;
-      hoverOpenTimer = setTimeout(function() {
-        if (openPanel === 'none') {
-          setPanel('prompt', { pin: false, focusInput: false });
-        }
-      }, 180);
+    });
+    stageEl.addEventListener('mouseenter', function() {
+      if (!isCompact || openPanel !== 'none') {
+        hovering = true;
+        cancelCompactCollapse();
+        if (hoverCloseTimer) { clearTimeout(hoverCloseTimer); hoverCloseTimer = null; }
+      }
+    });
+    pillEl.addEventListener('mouseleave', function() {
+      if (openPanel === 'none' && !policyInteracting) {
+        hovering = false;
+        scheduleCompactCollapse(320);
+      }
     });
     stageEl.addEventListener('mouseleave', function() {
       hovering = false;
@@ -1748,6 +1878,13 @@ export function buildFloatingPillHtml(): string {
         setPanel('prompt', { pin: true, focusInput: true });
       }
     });
+
+    var stepsBtnEl = document.getElementById('stepsBtn');
+    if (stepsBtnEl) {
+      stepsBtnEl.addEventListener('click', function() {
+        setPanel(openPanel === 'actions' ? 'none' : 'actions');
+      });
+    }
 
     document.getElementById('pinPromptBtn').addEventListener('click', function() {
       promptPinned = !promptPinned;

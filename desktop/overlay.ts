@@ -106,31 +106,31 @@ function buildEdgeGlowHtml(): string {
   }
   #frame.background {
     opacity: 1;
-    border: 1px solid rgba(56, 189, 248, 0.20);
-    box-shadow: inset 0 0 18px rgba(56, 189, 248, 0.09), inset 0 0 38px rgba(59, 130, 246, 0.04);
+    border: 1.5px solid rgba(56, 189, 248, 0.28);
+    box-shadow: inset 0 0 22px rgba(56, 189, 248, 0.13), inset 0 0 46px rgba(59, 130, 246, 0.06);
   }
   #frame.foreground, #frame.waiting_for_user {
     opacity: 1;
-    border: 1.5px solid rgba(56, 189, 248, 0.32);
-    animation: edgeGlow 3.6s ease-in-out infinite;
+    border: 2px solid rgba(56, 189, 248, 0.42);
+    animation: edgeGlow 3.2s ease-in-out infinite;
   }
   @keyframes edgeGlow {
     0%, 100% {
-      box-shadow: inset 0 0 20px rgba(56, 189, 248, 0.11), inset 0 0 46px rgba(59, 130, 246, 0.05);
+      box-shadow: inset 0 0 24px rgba(56, 189, 248, 0.15), inset 0 0 54px rgba(59, 130, 246, 0.07);
     }
     50% {
-      box-shadow: inset 0 0 30px rgba(56, 189, 248, 0.19), inset 0 0 64px rgba(59, 130, 246, 0.09);
+      box-shadow: inset 0 0 36px rgba(56, 189, 248, 0.24), inset 0 0 74px rgba(59, 130, 246, 0.11);
     }
   }
   #frame.hard_stopped {
     opacity: 1;
-    border: 1.5px solid rgba(239, 68, 68, 0.30);
-    box-shadow: inset 0 0 18px rgba(239, 68, 68, 0.10);
+    border: 2px solid rgba(239, 68, 68, 0.36);
+    box-shadow: inset 0 0 22px rgba(239, 68, 68, 0.13);
   }
   @media (prefers-reduced-motion: reduce) {
     #frame.foreground, #frame.waiting_for_user {
       animation: none;
-      box-shadow: inset 0 0 22px rgba(56, 189, 248, 0.14), inset 0 0 48px rgba(59, 130, 246, 0.06);
+      box-shadow: inset 0 0 26px rgba(56, 189, 248, 0.18), inset 0 0 56px rgba(59, 130, 246, 0.08);
     }
   }
   #aiCursor {
@@ -497,11 +497,19 @@ export function createDesktopOverlayController(
     options.onPillVisibilityChanged?.(false);
   };
 
-  const handlePillCompact = (event: Electron.IpcMainEvent, compact: boolean) => {
+  const handlePillCompact = (
+    event: Electron.IpcMainEvent,
+    compact: boolean,
+    preferredCompactWidth?: number,
+  ) => {
     if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
     stopCompactAnimation();
     const startBounds = pillWindow.getBounds();
-    const targetWidth = compact ? compactWidth : pillWidth;
+    const clampedCompact =
+      typeof preferredCompactWidth === 'number' && Number.isFinite(preferredCompactWidth)
+        ? Math.min(Math.max(compactWidth, Math.round(preferredCompactWidth)), 360)
+        : compactWidth;
+    const targetWidth = compact ? clampedCompact : pillWidth;
     if (Math.abs(startBounds.width - targetWidth) <= 2) return;
 
     const centerX = startBounds.x + startBounds.width / 2;
@@ -556,8 +564,8 @@ export function createDesktopOverlayController(
     const hasRunning =
       Array.isArray(state.recentActions) &&
       state.recentActions.some((a) => a.status === 'running');
-    if (hasRunning) return 'foreground';
-    if (state.chatBusy || state.isInAction) return 'background';
+    if (hasRunning || state.isInAction) return 'foreground';
+    if (state.chatBusy) return 'background';
     return '';
   };
 

@@ -1,13 +1,13 @@
-# OmniDesk MCP (v1.4.3)
+# OmniDesk MCP (v1.4.4)
 
-OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), and manage screen sharing from the floating capsule.
+OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), and manage screen sharing from a minimal floating capsule.
 
 ## Download for Windows 10 / 11
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.3.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.3/OmniDesk-MCP-Setup-1.4.3.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.3.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.3/OmniDesk-MCP-Portable-1.4.3.exe) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.4.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.4/OmniDesk-MCP-Setup-1.4.4.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.4.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.4/OmniDesk-MCP-Portable-1.4.4.exe) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -16,12 +16,11 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 For an installed copy, open **Settings → Updates & Shell → Check Updates**. Choose **Download**, wait for the download to finish, then select **Restart & Install** after active tasks finish. If you use the portable edition, close it and replace the executable with the new portable download.
 
-## What's New in v1.4.3
+## What's New in v1.4.4
 
-- **Wired Live Voice control + AI voice mute.** Spoken commands now reliably execute desktop and browser actions (`desktop_action`, `run_steps`, `browser_open_url`, `launch_app`, and `smart_click`), and you can mute the AI's spoken replies while keeping voice listening and control active.
-- **Optional post-install Local ASR.** Download an offline Whisper speech model after installation under **Settings → Live Voice** to dictate and run voice commands locally with any text provider—zero extra bundle bloat for users who don't enable it.
-- **Interactive safety policy dropdown in the capsule.** Switch directly between **Full access**, **Confirm risky**, and **Read only** from both the console and the floating capsule without opening Settings.
-- **Smoother small/big capsule & console transitions.** The floating capsule now glides cleanly between its compact idle pill and expanded command bar with cubic ease-out sizing, deterministic hover collapse, and subtle active edge glow only while OmniDesk is actively working.
+- **Unobtrusive active throbber capsule.** While OmniDesk is executing actions, the floating capsule stays as a compact top-center loading throbber streaming the current live step (e.g. `Clicking Upgrade plan #2`) instead of auto-opening large action or chat drawers over your apps.
+- **Hover-to-expand controls & refined screen edge glow.** Move your mouse directly over the compact throbber to smoothly expand the full horizontal capsule bar (with an on-demand **Steps** button, **Stop**, **Pause host**, **Confirm risky** safety selector, and model switcher), paired with a clean breathing blue glow along the screen edges while active.
+- **Wired Live Voice control + AI voice mute & optional Local ASR.** Spoken commands execute desktop and browser tools directly, AI spoken output can be muted while keeping listening/control active, and offline Whisper speech models can be downloaded optionally after install under **Settings → Live Voice**.
 
 ## Key Features
 
@@ -70,4 +69,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.3`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.3.exe`.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.4`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.4.exe`.

@@ -70,7 +70,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.4.3';
+export const OMNIDESK_VERSION = '1.4.4';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -149,7 +149,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.3 — Wired Live Voice desktop/browser tool control with AI voice mute, optional post-install Local ASR, active safety policy dropdown in capsule, smoother small/big capsule and console transitions, and very subtle active edge glow.',
+        'OmniDesk MCP v1.4.4 — Compact active throbber capsule with live action stream ticker (expands smoothly on mouse hover without blocking your screen), refined active screen edge glow, active safety policy dropdown in capsule, and wired Live Voice + optional Local ASR.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
