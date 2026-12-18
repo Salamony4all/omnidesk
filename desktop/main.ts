@@ -261,6 +261,7 @@ function createMainWindow(startMinimized = false): void {
   };
   mainWindow.on('show', () => syncCapsuleWithConsole(true));
   mainWindow.on('restore', () => syncCapsuleWithConsole(true));
+  mainWindow.on('focus', () => syncCapsuleWithConsole(true));
   mainWindow.on('hide', () => syncCapsuleWithConsole(false));
   mainWindow.on('minimize', () => syncCapsuleWithConsole(false));
 
@@ -675,6 +676,10 @@ app.whenReady().then(async () => {
   createTray(() => {
     updater.checkNow().catch(() => {});
   });
+  // Console was created before the overlay existed, so its 'show' event was missed.
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
+    overlayController.setPillVisible(false);
+  }
 
   const syncOverlayAndTray = () => {
     const state = embeddedServer?.runtime.arbiter.getState();

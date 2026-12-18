@@ -1,4 +1,6 @@
-## OmniDesk MCP v1.4.1
+## OmniDesk MCP v1.4.2
+
+- Fix: floating capsule no longer stays visible while the console is open.
 
 - Safety policy dropdown (incl. Full access) in the console and capsule.
 - Blue glowing full-screen overlay; capsule now starts top-center and hides while the console is open.
@@ -20,6 +22,6 @@
 
 ### Update on Windows
 
-**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.4.1.exe`.
+**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.4.2.exe`.
 
-**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.4.1.exe`.
+**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.4.2.exe`.
