@@ -1,8 +1,10 @@
 import {
   Behavior,
+  EndSensitivity,
   GoogleGenAI,
   InteractionStatus,
   Modality,
+  StartSensitivity,
   ThinkingLevel,
   Type,
   type FunctionDeclaration,
@@ -239,10 +241,12 @@ export async function attachLiveVoiceSession(
   let nativeScreenTimer: ReturnType<typeof setInterval> | null = null;
   let captureInFlight = false;
   let closed = false;
+  let voiceEnabled = true;
+  let receivedAudio = false;
 
   runtime.arbiter.setLiveVoiceActive(true);
   runtime.pushSystemMessage(
-    `Live Voice session opened (${settings.voice.liveModel} · idle timeout ${settings.voice.idleTimeoutSec}s${liveToolControl ? ' · non-blocking tools ON' : ''}). Yields immediately to any Priority 1 MCP host.`,
+    `Live session opened (${settings.voice.liveModel} · idle timeout ${settings.voice.idleTimeoutSec}s${liveToolControl ? ' · non-blocking tools ON' : ''}). Yields immediately to any Priority 1 MCP host.`,
   );
 
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -260,7 +264,7 @@ export async function attachLiveVoiceSession(
       if (clientWs.readyState === clientWs.OPEN) {
         safeSendClient({
           type: 'idle_timeout',
-          reason: `Live Voice auto-disconnected after ${settings.voice.idleTimeoutSec}s of silence.`,
+          reason: `Live session disconnected after ${settings.voice.idleTimeoutSec}s of inactivity.`,
         });
         clientWs.close(1000, 'Idle timeout');
       }
@@ -300,6 +304,7 @@ export async function attachLiveVoiceSession(
 
       const decision = frameGate.evaluate(frame.base64Jpeg);
       if (decision.shouldSend) {
+        resetIdleTimer(); // a changing screen counts as activity (screen-only sessions)
         geminiSession.sendRealtimeInput({
           video: { data: frame.base64Jpeg, mimeType: 'image/jpeg' },
         });
@@ -416,6 +421,7 @@ export async function attachLiveVoiceSession(
 
   runtime.arbiter.on('voice_yield', onYield);
   runtime.arbiter.on('aborted', onAbort);
+  clientWs.once('close', () => cleanup('Live session closed.'));
   resetIdleTimer();
 
   const executeLiveToolCall = async (call: {
@@ -504,6 +510,16 @@ export async function attachLiveVoiceSession(
         responseModalities: [Modality.AUDIO],
         inputAudioTranscription: {},
         outputAudioTranscription: {},
+        // Gemini Live defaults to HIGH start/end sensitivity, which treats speaker bleed and
+        // background noise as the user talking and cuts the model off mid-sentence.
+        realtimeInputConfig: {
+          automaticActivityDetection: {
+            startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+            endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+            prefixPaddingMs: 120,
+            silenceDurationMs: 800,
+          },
+        },
         contextWindowCompression: {
           slidingWindow: {},
         },
@@ -535,6 +551,7 @@ export async function attachLiveVoiceSession(
             }
           }
 
+          if (!voiceEnabled) return;
           const content = message.serverContent;
           if (content?.interactionStatus) {
             safeSendClient({
@@ -582,6 +599,10 @@ export async function attachLiveVoiceSession(
       },
     });
 
+    if (closed || clientWs.readyState !== clientWs.OPEN) {
+      geminiSession.close();
+      return;
+    }
     safeSendClient({
       type: 'status',
       connected: true,
@@ -591,9 +612,6 @@ export async function attachLiveVoiceSession(
       message: `Connected to ${targetModel} (16kHz in / 24kHz out${liveToolControl ? ' · non-blocking tools' : ''}).`,
     });
 
-    if (settings.voice.liveScreenEnabled && !isVisionDisabled(settings.noVision)) {
-      setLiveScreenState(true, initialResolution);
-    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     safeSendClient({ type: 'error', message: msg });
@@ -614,18 +632,30 @@ export async function attachLiveVoiceSession(
       };
       if (msg.type === 'ping') return;
 
+      if (msg.type === 'voice') {
+        const enabled = msg.enabled === true;
+        const endingAudio = voiceEnabled && !enabled;
+        voiceEnabled = enabled;
+        if (endingAudio && receivedAudio) {
+          receivedAudio = false;
+          geminiSession?.sendRealtimeInput({ audioStreamEnd: true });
+        }
+        return;
+      }
+
       if (msg.type === 'live_screen') {
         resetIdleTimer();
         setLiveScreenState(Boolean(msg.enabled), msg.resolution);
         return;
       }
 
-      if (msg.audio && geminiSession) {
+      if (msg.audio && voiceEnabled && geminiSession) {
+        receivedAudio = true;
         resetIdleTimer();
         geminiSession.sendRealtimeInput({
           audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
         });
-      } else if (msg.video && geminiSession) {
+      } else if (msg.video && screenStreaming && geminiSession) {
         if (isVisionDisabled(runtime.getSettings().noVision)) {
           safeSendClient({
             type: 'screen_status',
@@ -637,6 +667,7 @@ export async function attachLiveVoiceSession(
         }
         const decision = frameGate.evaluate(msg.video);
         if (decision.shouldSend) {
+          resetIdleTimer();
           geminiSession.sendRealtimeInput({
             video: { data: msg.video, mimeType: 'image/jpeg' },
           });
@@ -658,7 +689,4 @@ export async function attachLiveVoiceSession(
     }
   });
 
-  clientWs.on('close', () => {
-    cleanup('Live Voice session closed.');
-  });
 }

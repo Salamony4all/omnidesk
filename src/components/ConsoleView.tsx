@@ -937,7 +937,7 @@ export function ConsoleView({
       {/* Multi-line + Screenshot Rounded Composer */}
       <div className="px-5 sm:px-8 pt-2 pb-5 bg-white dark:bg-[#09090B]">
         <div className="relative max-w-2xl mx-auto">
-          {liveActive && (liveStatus || liveScreenActive || liveToolStatus) && (
+          {(liveScreenActive || (liveActive && (liveStatus || liveToolStatus))) && (
             <div
               data-testid="live-session-status-line"
               className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-sky-600 dark:text-sky-400 px-2 pb-1.5"
