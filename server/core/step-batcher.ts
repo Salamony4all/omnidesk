@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { ExpectationSpec, VerificationOutcome } from '../../shared/types.ts';
 
 export const MAX_BATCH_STEPS = 64;
@@ -181,8 +182,7 @@ export async function executeStepBatch(params: {
   sleep?: (ms: number) => Promise<void>;
 }): Promise<BatchExecutionSummary> {
   const { input, signal, executeStep, verifyFinalExpect } = params;
-  const sleep =
-    params.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = params.sleep ?? ((ms: number) => delay(ms, undefined, { signal }));
 
   const batchStartMs = Date.now();
   const results: BatchStepExecutionRecord[] = [];
@@ -254,16 +254,41 @@ export async function executeStepBatch(params: {
         stoppedReason = 'aborted';
         break;
       }
-      await sleep(input.delayBetweenMs);
+      try {
+        await sleep(input.delayBetweenMs);
+      } catch (error) {
+        if (!signal?.aborted) throw error;
+        stoppedReason = 'aborted';
+        break;
+      }
     }
   }
 
+  if (signal?.aborted) stoppedReason = 'aborted';
   let finalVerification: VerificationOutcome | undefined;
   if (stoppedReason === 'completed' && input.finalExpect && verifyFinalExpect) {
-    finalVerification = await verifyFinalExpect(input.finalExpect);
-    if (!finalVerification.verified) {
-      stoppedReason = 'deviation';
+    try {
+      finalVerification = await verifyFinalExpect(input.finalExpect);
+      if (!finalVerification.verified) stoppedReason = 'deviation';
+    } catch (error) {
+      // Losing the tab after a write must not discard the record of completed steps.
+      if (!signal?.aborted) {
+        stoppedReason = 'deviation';
+        finalVerification = {
+          verified: false,
+          status: 'DEVIATION',
+          checkedVia: 'none',
+          expected: input.finalExpect,
+          observed: {
+            summary:
+              'Final verification failed: ' +
+              (error instanceof Error ? error.message : String(error)),
+          },
+          timestamp: new Date().toISOString(),
+        };
+      }
     }
+    if (signal?.aborted) stoppedReason = 'aborted';
   }
 
   const completedAll =

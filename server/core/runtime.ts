@@ -744,6 +744,7 @@ export class OmniDeskRuntime extends EventEmitter {
     });
 
     try {
+      lock.signal.throwIfAborted();
       // 1-second Human-Idle Yield for foreground mouse/keyboard input only
       if (requiresForeground) {
         await this.arbiter.waitForHumanIdle({
@@ -838,6 +839,7 @@ export class OmniDeskRuntime extends EventEmitter {
             label: `Click "${el.rawName || label}"`,
             timestamp: new Date().toISOString(),
           });
+          lock.signal.throwIfAborted();
           const clickRes = await this.windowsDriver.performAction({
             action: 'click',
             x: cx,
@@ -966,7 +968,8 @@ export class OmniDeskRuntime extends EventEmitter {
             });
           }
 
-          const actRes = await this.windowsDriver.performAction(actionArgs);
+          const actRes = await this.windowsDriver.performAction(actionArgs, lock.signal);
+          lock.signal.throwIfAborted();
 
           if (expectSpec) {
             verification = await this.uiCompiler.verifyExpectation({
@@ -1002,6 +1005,9 @@ export class OmniDeskRuntime extends EventEmitter {
         }
         case 'run_steps': {
           const normalizedBatch = normalizeRunStepsInput(args);
+          const browserOnly =
+            normalizedBatch.steps.some((s) => s.tool === 'browser_cdp_control') &&
+            normalizedBatch.steps.every((s) => s.tool === 'browser_cdp_control' || s.tool === 'wait');
           const batchSummary = await executeStepBatch({
             input: normalizedBatch,
             signal: lock.signal,
@@ -1040,8 +1046,12 @@ export class OmniDeskRuntime extends EventEmitter {
               };
             },
             verifyFinalExpect: async (finalExpect) => {
+              const browserContext = browserOnly
+                ? await this.cdpDriver.readCurrentPage(lock.signal)
+                : undefined;
               const finalVer = await this.uiCompiler.verifyExpectation({
                 expect: finalExpect,
+                browserContext,
                 provider: this.createObservationProvider(),
                 noVision,
               });
@@ -1055,8 +1065,8 @@ export class OmniDeskRuntime extends EventEmitter {
             verification = batchSummary.finalVerification;
           }
 
-          // Capture a single fresh desktop snapshot once after the whole batch finishes
-          if (this.windowsDriver.getRuntimeMode() !== 'unix-host' && !lock.signal.aborted) {
+          // Browser-only batches need no unrelated desktop capture.
+          if (!browserOnly && this.windowsDriver.getRuntimeMode() !== 'unix-host' && !lock.signal.aborted) {
             try {
               const finalSnap = await this.windowsDriver.getDesktopState({
                 include_ui_tree: true,
@@ -1451,7 +1461,7 @@ export class OmniDeskRuntime extends EventEmitter {
               ? (rawResult as Record<string, unknown>)
               : { value: rawResult };
           return {
-            ok: true,
+            ok: dataObj.ok !== false && dataObj.verified !== false,
             summary,
             data: dataObj,
             snapshot: freshSnap,
@@ -1542,7 +1552,7 @@ export class OmniDeskRuntime extends EventEmitter {
               ? (rawResult as Record<string, unknown>)
               : { value: rawResult };
           return {
-            ok: true,
+            ok: dataObj.ok !== false && dataObj.verified !== false,
             summary,
             data: dataObj,
           };
@@ -1758,7 +1768,7 @@ export class OmniDeskRuntime extends EventEmitter {
               ? (rawResult as Record<string, unknown>)
               : { value: rawResult };
           return {
-            ok: dataObj.ok !== false,
+            ok: dataObj.ok !== false && dataObj.verified !== false,
             summary: summarizeResult(toolName, rawResult),
             data: dataObj,
             snapshot: freshSnap,

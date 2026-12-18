@@ -1,3 +1,4 @@
+import { setTimeout as wait } from 'node:timers/promises';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -111,7 +112,12 @@ export class BrowserCdpDriver {
     return parsed.toString();
   }
 
-  async execute(args: BrowserCdpArgs): Promise<BrowserCdpResult> {
+  async readCurrentPage(signal: AbortSignal): Promise<BrowserCdpResult> {
+    if (!this.lastTargetId) throw new Error('No active browser tab to verify.');
+    return this.execute({ action: 'read_dom', signal }, this.lastTargetId);
+  }
+
+  async execute(args: BrowserCdpArgs, expectedId?: string): Promise<BrowserCdpResult> {
     args.signal?.throwIfAborted();
     const normalizedAction = normalizeCdpAction(args.action);
     const normalizedArgs: BrowserCdpArgs = { ...args, action: normalizedAction };
@@ -184,6 +190,9 @@ export class BrowserCdpDriver {
       }
       throw err;
     }
+    if (expectedId && target.id !== expectedId) {
+      throw new Error('The original browser tab closed before verification.');
+    }
     if (!target.webSocketDebuggerUrl) {
       throw new Error('Chrome CDP target did not expose webSocketDebuggerUrl.');
     }
@@ -202,6 +211,7 @@ export class BrowserCdpDriver {
     } catch (err) {
       // Auto-reconnect once, but ONLY for read-only actions: replaying click/fill/navigate/
       // evaluate after a timeout could repeat side effects (double submit, double navigation).
+      args.signal?.throwIfAborted();
       if (!READ_ONLY_CDP_ACTIONS.has(normalizedAction)) throw err;
       const previous = target;
       target = await this.ensureCdpTarget(false);
@@ -630,6 +640,7 @@ export class BrowserCdpDriver {
           if (m.method === 'Page.loadEventFired') finish();
         });
         const timer = setTimeout(finish, 10_000);
+        args.signal?.addEventListener('abort', finish, { once: true });
         try {
           const nav = await t.send('Page.navigate', { url: args.url });
           if (nav?.errorText) throw new Error(`Navigation failed: ${nav.errorText} (${args.url})`);
@@ -637,6 +648,7 @@ export class BrowserCdpDriver {
           if (nav?.loaderId) await loaded;
         } finally {
           clearTimeout(timer);
+          args.signal?.removeEventListener('abort', finish);
           stop();
         }
         finalUrl = args.url;
@@ -671,7 +683,7 @@ export class BrowserCdpDriver {
         // A lost reply, exception or rejected value is never safe to replay.
         let r;
         for (const delay of [0, 100, 250, 450]) {
-          if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+          if (delay) await wait(delay, undefined, { signal: args.signal });
           args.signal?.throwIfAborted();
           r = await t.send('Runtime.evaluate', { expression, returnByValue: true });
           evalResult = r?.result?.value;
@@ -701,6 +713,7 @@ export class BrowserCdpDriver {
         screenshotDataUrl = `data:image/jpeg;base64,${cap.data}`;
       }
 
+      args.signal?.throwIfAborted();
       const metaRes = await t.send('Runtime.evaluate', {
         expression: `({ title: document.title, url: location.href, text: (document.body?.innerText || '').slice(0, 1400) })`,
         returnByValue: true,

@@ -385,9 +385,26 @@ export async function attachLiveVoiceSession(
     }
   };
 
+  // Gemini can split a sentence over many packets. Keep the audio path free of
+  // repeated session writes and give each speaker a single entry per turn.
+  let speaker: 'user' | 'assistant' | null = null;
+  let transcript = '';
+  function flushTranscript() {
+    if (speaker && transcript.trim()) runtime.pushVoiceTranscript(speaker, transcript.trim());
+    speaker = null;
+    transcript = '';
+  }
+
+  function addTranscript(from: 'user' | 'assistant', text: string) {
+    if (speaker !== from) flushTranscript();
+    speaker = from;
+    transcript += text;
+  }
+
   const cleanup = (reason?: string) => {
     if (closed) return;
     closed = true;
+    flushTranscript();
     stopNativeScreenPump();
     if (idleTimer) {
       clearTimeout(idleTimer);
@@ -413,6 +430,7 @@ export async function attachLiveVoiceSession(
 
   function muteVoice() {
     voiceEnabled = false;
+    flushTranscript();
     if (receivedAudio) {
       receivedAudio = false;
       try {
@@ -586,6 +604,7 @@ export async function attachLiveVoiceSession(
           if (closed || clientWs.readyState !== clientWs.OPEN) return;
 
           if (message.toolCall?.functionCalls && message.toolCall.functionCalls.length > 0) {
+            flushTranscript();
             for (const fnCall of message.toolCall.functionCalls) {
               void executeLiveToolCall(fnCall);
             }
@@ -605,14 +624,14 @@ export async function attachLiveVoiceSession(
 
           if (content?.inputTranscription?.text) {
             resetIdleTimer();
-            runtime.pushVoiceTranscript('user', content.inputTranscription.text);
+            addTranscript('user', content.inputTranscription.text);
             safeSendClient({
               type: 'input_transcript',
               text: content.inputTranscription.text,
             });
           }
           if (content?.outputTranscription?.text) {
-            runtime.pushVoiceTranscript('assistant', content.outputTranscription.text);
+            addTranscript('assistant', content.outputTranscription.text);
             safeSendClient({
               type: 'output_transcript',
               text: content.outputTranscription.text,
@@ -623,6 +642,7 @@ export async function attachLiveVoiceSession(
               safeSendClient({ type: 'audio', data: part.inlineData.data });
             }
           }
+          if (content?.turnComplete || content?.interrupted) flushTranscript();
           if (content?.interrupted) {
             safeSendClient({ type: 'interrupted' });
           }
@@ -729,6 +749,7 @@ export async function attachLiveVoiceSession(
         });
       } else if (msg.text && voiceEnabled && geminiSession) {
         resetIdleTimer();
+        flushTranscript();
         runtime.pushVoiceTranscript('user', msg.text);
         geminiSession.sendRealtimeInput({ text: msg.text });
       }

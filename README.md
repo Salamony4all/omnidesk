@@ -32,9 +32,12 @@ Local-first Windows 11 Computer Use & Browser Control MCP Server + Desktop Conso
 ```bash
 npm install
 npm test
+npm run test:e2e
 npm run dev
 ```
 Console & HTTP MCP run on `http://127.0.0.1:3000` (dev) or `http://127.0.0.1:3840` (Windows `.exe`). Local `stdio` MCP: `npm run mcp:stdio`.
+
+The end-to-end test runs the built server on loopback with a temporary profile and a simulated browser connection. It exercises MCP handoff, delayed controls, batch verification, hard stop, and resume. It requires no provider keys or desktop capture.
 
 ### Live controls and handoffs
 

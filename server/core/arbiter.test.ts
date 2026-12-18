@@ -236,3 +236,16 @@ test('Safety evaluation gates run_command, clipboard_control, file_system, and h
 });
 
 
+
+test('an unrelated MCP request cannot steal a lock or restart an aborted child', () => {
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+  const parent = arbiter.acquire({source:'mcp_host', taskGoal:'Batch'});
+  const req = {source:'mcp_host' as const, taskGoal:'Action'};
+  assert.throws(() => arbiter.acquire(req), /already running/);
+  const child = arbiter.acquire({...req,parentTaskId:parent.taskId});
+  assert.equal(child.signal, parent.signal);
+  arbiter.abortActive();
+  assert.ok(child.signal.aborted);
+  assert.throws(() => arbiter.acquire({...req,parentTaskId:parent.taskId}), /no longer active/);
+  assert.equal(arbiter.getState().activeController, 'idle');
+});

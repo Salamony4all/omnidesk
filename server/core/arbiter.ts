@@ -237,6 +237,10 @@ export class PriorityArbiter extends EventEmitter {
       };
     }
 
+    if (req.parentTaskId) {
+      throw new Error('Parent task is no longer active. The requested step was cancelled.');
+    }
+
     const incomingRank = PRIORITY_RANK[req.source];
     const currentRank = PRIORITY_RANK[this.state.activeController];
 
@@ -249,9 +253,9 @@ export class PriorityArbiter extends EventEmitter {
         );
       }
 
-      if (incomingRank === currentRank && req.source !== 'mcp_host') {
+      if (incomingRank === currentRank) {
         throw new Error(
-          `Another ${this.state.activeController} task is already running. Wait for completion or abort it first.`,
+          `Another ${req.source === 'mcp_host' ? 'MCP host' : req.source === 'text_chat' ? 'chat' : 'voice'} task is already running. Wait for completion or abort it first.`,
         );
       }
 

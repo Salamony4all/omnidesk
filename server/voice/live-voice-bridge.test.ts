@@ -22,7 +22,8 @@ test('screen sharing stays passive across host takeover and closes on emergency 
     },
   });
   t.after(() => socket.close());
-  let invoke!: (message: Pick<LiveServerMessage, 'toolCall'>) => void;
+  const transcripts: string[] = [];
+  let invoke!: (message: Pick<LiveServerMessage, 'toolCall' | 'serverContent'>) => void;
   let actions = 0,
     audio = 0,
     frames = 0;
@@ -33,6 +34,9 @@ test('screen sharing stays passive across host takeover and closes on emergency 
     }),
     windowsDriver: { getRuntimeMode: () => 'unix-host', hasNativeCaptureProvider: () => false },
     pushSystemMessage() {},
+    pushVoiceTranscript(from: string, text: string) {
+      transcripts.push(from + ' ' + text);
+    },
     executeTool: async () => {
       actions++;
       return { ok: true };
@@ -72,7 +76,13 @@ test('screen sharing stays passive across host takeover and closes on emergency 
   call();
   assert.equal(actions, 1);
   assert.equal(audio, 1);
+  invoke({ serverContent: { inputTranscription: { text: 'Hello' } } });
+  invoke({ serverContent: { outputTranscription: { text: 'Good ' } } });
+  invoke({ serverContent: { outputTranscription: { text: 'morning.' }, turnComplete: true } });
+  assert.deepEqual(transcripts, ['user Hello', 'assistant Good morning.']);
+  invoke({ serverContent: { outputTranscription: { text: 'Partial reply' } } });
   const takeover = host();
+  assert.equal(transcripts.at(-1), 'assistant Partial reply');
   assert.ok(sent.some((m) => m.type === 'yielded'));
   arbiter.forcePauseHost(true);
   assert.equal(socket.readyState, 1);

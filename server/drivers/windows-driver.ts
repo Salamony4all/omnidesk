@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -604,15 +605,16 @@ export class WindowsDesktopDriver {
     return snapshot;
   }
 
-  async performAction(args: DesktopActionArgs): Promise<{
+  async performAction(args: DesktopActionArgs, signal?: AbortSignal): Promise<{
     ok: boolean;
     action: string;
     summary: string;
     resolvedCoordinates?: { x: number; y: number };
   }> {
+    signal?.throwIfAborted();
     if (args.action === 'wait') {
       const waitMs = Math.min(Math.max(Math.round(Number(args.wait_ms) || 1000), 10), 10_000);
-      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      await delay(waitMs, undefined, { signal });
       return {
         ok: true,
         action: 'wait',

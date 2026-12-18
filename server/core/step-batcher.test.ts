@@ -1,10 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  executeStepBatch,
-  MAX_BATCH_STEPS,
-  normalizeRunStepsInput,
-} from './step-batcher.ts';
+import { executeStepBatch, MAX_BATCH_STEPS, normalizeRunStepsInput } from './step-batcher.ts';
 
 test('normalizeRunStepsInput validates bounds, rejects nesting, and normalizes shorthand args', () => {
   assert.throws(() => normalizeRunStepsInput({ steps: [] }), /non-empty/i);
@@ -112,4 +108,39 @@ test('executeStepBatch respects AbortSignal mid-batch', async () => {
   assert.equal(res.recovery?.lastVerifiedStep, null);
   assert.equal(res.executedSteps, 1);
   assert.equal(res.completedAll, false);
+});
+
+test('stop during the last step skips final verification and marks the batch aborted', async () => {
+  const controller = new AbortController();
+  const result = await executeStepBatch({
+    input: normalizeRunStepsInput({
+      steps: [{ tool: 'wait' }],
+      final_expect: { text_present: 'done' },
+    }),
+    signal: controller.signal,
+    executeStep: async () => {
+      controller.abort();
+      return { ok: true, summary: 'done' };
+    },
+    verifyFinalExpect: async () => assert.fail('Verification after abort'),
+  });
+  assert.equal(result.stoppedReason, 'aborted');
+  assert.equal(result.completedAll, false);
+});
+
+test('losing a tab at final verification still returns the completed step record', async () => {
+  const result = await executeStepBatch({
+    input: normalizeRunStepsInput({
+      steps: [{ tool: 'browser_cdp_control', args: { action: 'click', selector: '#save' } }],
+      final_expect: { text_present: 'Saved' },
+    }),
+    executeStep: async () => ({ ok: true, summary: 'Clicked Save' }),
+    verifyFinalExpect: async () => {
+      throw new Error('Original tab closed');
+    },
+  });
+  assert.equal(result.stoppedReason, 'deviation');
+  assert.equal(result.results[0].status, 'completed');
+  assert.equal(result.recovery?.firstUnattemptedStep, null);
+  assert.match(result.finalVerification?.observed.summary ?? '', /Original tab closed/);
 });
