@@ -298,11 +298,28 @@ export class WindowsDesktopDriver {
         jpegQuality,
       });
       if (!native.screenshotDataUrl) return null;
+      const screenshotSize = native.screenshotSize ?? {
+        width: maxWidth,
+        height: Math.round((maxWidth * 9) / 16),
+      };
+      this.lastSnapshot = {
+        timestamp: new Date().toISOString(),
+        environment: this.runtimeMode,
+        activeWindow: native.activeWindow || this.lastSnapshot?.activeWindow || 'Desktop',
+        activeWindowWrapped: wrapUntrustedScreenData(
+          native.activeWindow || this.lastSnapshot?.activeWindow || 'Desktop',
+        ),
+        windows: native.windows.length > 0 ? native.windows : (this.lastSnapshot?.windows ?? []),
+        uiTree: this.lastSnapshot?.uiTree ?? [],
+        resolution: native.resolution || this.lastSnapshot?.resolution || { width: 1920, height: 1080 },
+        virtualBounds: native.virtualBounds ?? this.lastSnapshot?.virtualBounds,
+        screenshotSize,
+      };
       const base64Jpeg = native.screenshotDataUrl.replace(/^data:image\/[^;]+;base64,/i, '');
       return {
         base64Jpeg,
-        width: native.screenshotSize?.width ?? maxWidth,
-        height: native.screenshotSize?.height ?? Math.round((maxWidth * 9) / 16),
+        width: screenshotSize.width,
+        height: screenshotSize.height,
         activeWindow: native.activeWindow || 'Desktop',
       };
     }
@@ -609,6 +626,9 @@ export class WindowsDesktopDriver {
     ok: boolean;
     action: string;
     summary: string;
+    windowTitle?: string;
+    notFound?: boolean;
+    availableWindows?: string[];
     resolvedCoordinates?: { x: number; y: number };
   }> {
     signal?.throwIfAborted();

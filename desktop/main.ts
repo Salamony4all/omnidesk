@@ -256,8 +256,14 @@ function createMainWindow(startMinimized = false): void {
   });
 
   // The floating capsule is only shown while the full console is not on screen.
+  // Debounce briefly so rapid focus/minimize/hide sequences hand off cleanly without flicker.
+  let capsuleSyncTimer: ReturnType<typeof setTimeout> | null = null;
   const syncCapsuleWithConsole = (consoleVisible: boolean) => {
-    overlayController?.setPillVisible(!consoleVisible);
+    if (capsuleSyncTimer) clearTimeout(capsuleSyncTimer);
+    capsuleSyncTimer = setTimeout(() => {
+      capsuleSyncTimer = null;
+      overlayController?.setPillVisible(!consoleVisible);
+    }, 45);
   };
   mainWindow.on('show', () => syncCapsuleWithConsole(true));
   mainWindow.on('restore', () => syncCapsuleWithConsole(true));
@@ -286,7 +292,7 @@ function buildTrayMenu(checkForUpdates: () => void): Menu {
         : 'Status: Ready · 127.0.0.1:3840';
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '1.4.0'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '1.4.3'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -375,7 +381,7 @@ function createTray(checkForUpdates: () => void): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.4.0'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.4.3'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(checkForUpdates));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
@@ -694,8 +700,17 @@ app.whenReady().then(async () => {
         hostPausedByUser: state.hostPausedByUser,
         humanIdleYielding: state.humanIdleYielding,
         waitingMessage: state.pauseForUser?.message ?? null,
+        safetyPolicy: state.safetyPolicy,
         hostMode: settings?.hostMode ?? 'direct',
         chatBusy: state.activeController === 'text_chat',
+        isInAction:
+          state.activeController !== 'idle' ||
+          state.overlayState !== 'idle' ||
+          Boolean(
+            embeddedServer?.runtime
+              .getRecentActions?.(8)
+              ?.some((a) => a.status === 'running'),
+          ),
         coSupportCursor: settings?.coSupportCursor ?? true,
         lastAiCursor: embeddedServer?.runtime.getLastAiCursor?.() ?? null,
         recentMessages: embeddedServer?.runtime.getRecentMessages?.(8) ?? [],

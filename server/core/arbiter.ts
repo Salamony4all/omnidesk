@@ -139,7 +139,10 @@ export class PriorityArbiter extends EventEmitter {
   }
 
   setLiveVoiceActive(active: boolean): ArbiterState {
-    if (active && this.state.activeController === 'mcp_host') {
+    if (active && this.state.hardStopped) {
+      this.state.liveVoiceActive = false;
+      this.state.voiceSuspendedByMcp = false;
+    } else if (active && this.state.activeController === 'mcp_host') {
       this.state.voiceSuspendedByMcp = true;
       this.state.liveVoiceActive = false;
       this.emit('voice_yield', {

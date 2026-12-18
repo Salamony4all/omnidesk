@@ -12,6 +12,8 @@ import type {
   DesktopSnapshot,
   HostOperatingMode,
   LiveActionStep,
+  LocalAsrModelId,
+  LocalAsrState,
   ProvidersPublicState,
   SafetyPolicy,
   UpdateState,
@@ -64,6 +66,7 @@ export default function App() {
   const lastEscPressRef = useRef<number>(0);
   const chatAbortRef = useRef<AbortController | null>(null);
   const activeModelKeyRef = useRef<string>('');
+  const sendMessageRef = useRef<(prompt: string) => void>(() => {});
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -110,13 +113,48 @@ export default function App() {
     bootstrap?.settings.noVision || bootstrap?.settings.keyStatus.visionForcedDisabledByEnv,
   );
 
+  const localAsrEnabled = Boolean(bootstrap?.settings.voice.localAsrEnabled);
+  const selectedLocalAsrModelId =
+    bootstrap?.settings.voice.localAsrModelId ??
+    bootstrap?.localAsr?.selectedModelId ??
+    'whisper-tiny-en';
+  const selectedLocalAsrModel = bootstrap?.localAsr?.models.find(
+    (m) => m.id === selectedLocalAsrModelId,
+  );
+
   const voice = useVoice({
     idleTimeoutSec: bootstrap?.settings.voice.idleTimeoutSec ?? 60,
     liveScreenDefault: Boolean(bootstrap?.settings.voice.liveScreenEnabled),
     liveScreenResolution: bootstrap?.settings.voice.liveScreenResolution ?? 'low',
+    liveOutputMutedDefault: Boolean(bootstrap?.settings.voice.liveOutputMuted),
     noVision: visionDisabled,
+    localAsrEnabled,
+    localAsrModelId: selectedLocalAsrModelId,
+    localAsrModelInstalled: selectedLocalAsrModel?.status === 'installed',
+    localAsrNativeAvailable: Boolean(bootstrap?.localAsr?.nativeEngineAvailable),
+    localAsrAutoExecute: bootstrap?.settings.voice.localAsrAutoExecute !== false,
     onDictationText: (text) => setComposerValue(text),
+    onVoiceCommand: (text) => {
+      setComposerValue('');
+      sendMessageRef.current(text);
+    },
     onStatusMessage: appendLocalNotice,
+    onOutputMutedChange: (muted) => {
+      const currentVoice = bootstrap?.settings.voice;
+      if (!currentVoice) return;
+      void fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ voice: { ...currentVoice, liveOutputMuted: muted } }),
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (data?.settings) {
+            setBootstrap((prev) => (prev ? { ...prev, settings: data.settings } : prev));
+          }
+        })
+        .catch(() => {});
+    },
   });
 
   const handleAbortAll = useCallback(async () => {
@@ -257,6 +295,11 @@ export default function App() {
     sse.addEventListener('update', (ev) => {
       const updateState = JSON.parse((ev as MessageEvent).data) as UpdateState;
       setBootstrap((prev) => (prev ? { ...prev, updateState } : prev));
+    });
+
+    sse.addEventListener('local_asr', (ev) => {
+      const localAsr = JSON.parse((ev as MessageEvent).data) as LocalAsrState;
+      setBootstrap((prev) => (prev ? { ...prev, localAsr } : prev));
     });
 
     sse.addEventListener('action_event', (ev) => {
@@ -577,6 +620,54 @@ export default function App() {
     }
   };
 
+  const handleDownloadLocalAsr = async (modelId: LocalAsrModelId) => {
+    const res = await fetch('/api/voice/local-asr/download', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data?.localAsr) {
+      setBootstrap((prev) => (prev ? { ...prev, localAsr: data.localAsr } : prev));
+    } else if (data?.error) {
+      appendLocalNotice(data.error);
+    }
+  };
+
+  const handleCancelLocalAsr = async () => {
+    const res = await fetch('/api/voice/local-asr/cancel', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    if (data?.localAsr) {
+      setBootstrap((prev) => (prev ? { ...prev, localAsr: data.localAsr } : prev));
+    }
+  };
+
+  const handleDeleteLocalAsr = async (modelId: LocalAsrModelId) => {
+    const res = await fetch(`/api/voice/local-asr/${encodeURIComponent(modelId)}`, {
+      method: 'DELETE',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data?.localAsr) {
+      setBootstrap((prev) => (prev ? { ...prev, localAsr: data.localAsr } : prev));
+    }
+  };
+
+  const handleSelectLocalAsr = async (modelId: LocalAsrModelId) => {
+    const res = await fetch('/api/voice/local-asr/select', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ modelId }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (data?.localAsr) {
+      setBootstrap((prev) => (prev ? { ...prev, localAsr: data.localAsr } : prev));
+    }
+  };
+
+  sendMessageRef.current = (prompt: string) => {
+    void handleSendMessage(prompt);
+  };
+
   if (loadError) {
     return (
       <div className="min-h-screen bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-200 flex items-center justify-center p-6">
@@ -605,9 +696,18 @@ export default function App() {
     );
   }
 
-  const googleConfigured = bootstrap.settings.keyStatus.geminiConfigured ||
-    Object.values(bootstrap.providers.providers.google.slots).some(slot => slot?.configured);
+  const googleConfigured =
+    bootstrap.settings.keyStatus.geminiConfigured ||
+    Object.values(bootstrap.providers.providers.google.slots).some((slot) => slot?.configured);
   const toggleLive = (screen: boolean) => {
+    if (!screen && localAsrEnabled) {
+      if (!voice.localVoiceActive && (bootstrap.arbiter.hardStopped || bootstrap.arbiter.activeController === 'mcp_host')) {
+        return;
+      }
+      setLiveSetup(null);
+      void voice.toggleLocalVoice();
+      return;
+    }
     const starting = screen ? !voice.liveScreenActive : !voice.liveActive;
     if (starting && (bootstrap.arbiter.hardStopped || (screen ? visionDisabled : bootstrap.arbiter.activeController === 'mcp_host'))) return;
     if (starting && !googleConfigured && !voice.liveActive && !voice.liveScreenActive) {
@@ -618,11 +718,19 @@ export default function App() {
     void (screen ? voice.toggleLiveScreen() : voice.toggleLiveVoice());
   };
   const liveControls: LiveControls = {
-    voice: voice.liveActive, screen: voice.liveScreenActive, noVision: visionDisabled,
-    voicePending: voice.liveActive && !voice.voiceReady,
+    voice: localAsrEnabled ? voice.localVoiceActive : voice.liveActive,
+    voiceMode: localAsrEnabled ? 'local_asr' : 'live',
+    screen: voice.liveScreenActive,
+    noVision: visionDisabled,
+    outputMuted: voice.outputMuted,
+    voicePending: localAsrEnabled
+      ? voice.localVoiceTranscribing
+      : voice.liveActive && !voice.voiceReady,
     screenPending: voice.liveScreenActive && !voice.screenStats,
     tools: bootstrap.settings.voice.liveToolControl !== false,
-    toggleVoice: () => toggleLive(false), toggleScreen: () => toggleLive(true),
+    toggleVoice: () => toggleLive(false),
+    toggleScreen: () => toggleLive(true),
+    toggleOutputMute: voice.toggleOutputMute,
     setup: googleConfigured ? null : liveSetup,
     dismiss: () => setLiveSetup(null),
     openSettings: () => {
@@ -678,7 +786,7 @@ export default function App() {
           onRespondPauseUser={handleRespondPauseUser}
         />
       ) : (
-        <div className="h-screen flex flex-col bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 overflow-hidden">
+        <div className="h-screen flex flex-col bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 overflow-hidden animate-console-enter">
           <TopBar
             activeTab={activeTab}
             onSelectTab={setActiveTab}
@@ -738,6 +846,7 @@ export default function App() {
                   onOpenProviderSettings={() => setActiveTab('settings')}
                   pttActive={voice.pttActive}
                   liveActive={voice.liveActive}
+                  outputMuted={voice.outputMuted}
                   liveStatus={voice.liveStatus}
                   idleRemainingSec={voice.idleRemainingSec}
                   liveScreenActive={voice.liveScreenActive}
@@ -746,6 +855,7 @@ export default function App() {
                   noVision={visionDisabled}
                   onTogglePtt={voice.togglePtt}
                   onToggleLiveVoice={liveControls.toggleVoice}
+                  onToggleOutputMute={voice.toggleOutputMute}
                   onToggleLiveScreen={liveControls.toggleScreen}
                   composerValue={composerValue}
                   onComposerChange={setComposerValue}
@@ -799,11 +909,16 @@ export default function App() {
             <SettingsView
               settings={bootstrap.settings}
               updateState={bootstrap.updateState}
+              localAsr={bootstrap.localAsr}
               repoUrl={bootstrap.repoUrl}
               onSaveSettings={handleSaveSettings}
               onCheckUpdates={handleCheckUpdates}
               onDownloadUpdate={handleDownloadUpdate}
               onInstallUpdate={handleInstallUpdate}
+              onDownloadLocalAsr={handleDownloadLocalAsr}
+              onCancelLocalAsr={handleCancelLocalAsr}
+              onDeleteLocalAsr={handleDeleteLocalAsr}
+              onSelectLocalAsr={handleSelectLocalAsr}
             />
           )}
           </main>

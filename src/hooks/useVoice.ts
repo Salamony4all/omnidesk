@@ -23,20 +23,76 @@ export interface UseVoiceOptions {
   idleTimeoutSec: number;
   liveScreenDefault?: boolean;
   liveScreenResolution?: LiveScreenResolution;
+  liveOutputMutedDefault?: boolean;
   noVision?: boolean;
+  localAsrEnabled?: boolean;
+  localAsrModelId?: string;
+  localAsrModelInstalled?: boolean;
+  localAsrNativeAvailable?: boolean;
+  localAsrAutoExecute?: boolean;
   onDictationText: (text: string) => void;
+  onVoiceCommand?: (text: string) => void;
   onStatusMessage: (text: string) => void;
+  onOutputMutedChange?: (muted: boolean) => void;
+}
+
+function encodePcm16ToWavBase64(chunks: Float32Array[], sampleRate: number): string {
+  const totalSamples = chunks.reduce((sum, c) => sum + c.length, 0);
+  const buffer = new ArrayBuffer(44 + totalSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, value: string) => {
+    for (let i = 0; i < value.length; i++) view.setUint8(offset + i, value.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + totalSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, totalSamples * 2, true);
+
+  let offset = 44;
+  for (const chunk of chunks) {
+    for (let i = 0; i < chunk.length; i++) {
+      const s = Math.max(-1, Math.min(1, chunk[i]));
+      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      offset += 2;
+    }
+  }
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + step));
+  }
+  return btoa(binary);
 }
 
 export function useVoice({
   idleTimeoutSec,
   liveScreenDefault = false,
   liveScreenResolution = 'low',
+  liveOutputMutedDefault = false,
   noVision = false,
+  localAsrEnabled = false,
+  localAsrModelId = 'whisper-tiny-en',
+  localAsrModelInstalled = false,
+  localAsrNativeAvailable = false,
+  localAsrAutoExecute = true,
   onDictationText,
+  onVoiceCommand,
   onStatusMessage,
+  onOutputMutedChange,
 }: UseVoiceOptions) {
   const [pttActive, setPttActive] = useState(false);
+  const [localVoiceActive, setLocalVoiceActive] = useState(false);
+  const [localVoiceTranscribing, setLocalVoiceTranscribing] = useState(false);
   const [liveActive, setLiveActive] = useState(false);
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
   const [idleRemainingSec, setIdleRemainingSec] = useState(idleTimeoutSec);
@@ -45,8 +101,14 @@ export function useVoice({
   const [liveScreenMode, setLiveScreenMode] = useState<'native' | 'browser_capture' | null>(null);
   const [screenStats, setScreenStats] = useState<LiveScreenStats | null>(null);
   const [liveToolStatus, setLiveToolStatus] = useState<string | null>(null);
+  const [outputMuted, setOutputMuted] = useState(liveOutputMutedDefault);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const localAsrStreamRef = useRef<MediaStream | null>(null);
+  const localAsrCtxRef = useRef<AudioContext | null>(null);
+  const localAsrProcRef = useRef<ScriptProcessorNode | null>(null);
+  const localAsrChunksRef = useRef<Float32Array[]>([]);
+  const localAsrSampleRateRef = useRef<number>(16000);
   const wsRef = useRef<WebSocket | null>(null);
   const inputAudioCtxRef = useRef<AudioContext | null>(null);
   const outputAudioCtxRef = useRef<AudioContext | null>(null);
@@ -58,6 +120,7 @@ export function useVoice({
   const liveScreenDefaultRef = useRef(liveScreenDefault);
   const liveScreenResolutionRef = useRef<LiveScreenResolution>(liveScreenResolution);
   const noVisionRef = useRef(noVision);
+  const outputMutedRef = useRef(liveOutputMutedDefault);
   const screenRequested = useRef(false);
   const connected = useRef(false);
   const remainingRef = useRef(idleTimeoutSec);
@@ -92,6 +155,14 @@ export function useVoice({
     noVisionRef.current = noVision;
   }, [noVision]);
 
+  useEffect(() => {
+    outputMutedRef.current = liveOutputMutedDefault;
+    setOutputMuted(liveOutputMutedDefault);
+    if (connected.current && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'output_mute', muted: liveOutputMutedDefault }));
+    }
+  }, [liveOutputMutedDefault]);
+
   const stopPtt = useCallback(() => {
     if (recognitionRef.current) {
       try {
@@ -104,54 +175,197 @@ export function useVoice({
     setPttActive(false);
   }, []);
 
+  const stopLocalVoiceCapture = useCallback(() => {
+    if (localAsrProcRef.current) {
+      localAsrProcRef.current.disconnect();
+      localAsrProcRef.current = null;
+    }
+    if (localAsrCtxRef.current) {
+      localAsrCtxRef.current.close().catch(() => {});
+      localAsrCtxRef.current = null;
+    }
+    if (localAsrStreamRef.current) {
+      localAsrStreamRef.current.getTracks().forEach((t) => t.stop());
+      localAsrStreamRef.current = null;
+    }
+    setLocalVoiceActive(false);
+  }, []);
+
+  const dispatchRecognizedSpeech = useCallback(
+    (text: string, autoExecute: boolean) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+      if (autoExecute && onVoiceCommand) {
+        onVoiceCommand(cleaned);
+      } else {
+        onDictationText(cleaned);
+      }
+    },
+    [onDictationText, onVoiceCommand],
+  );
+
+  const startBrowserSpeechCommand = useCallback(
+    (autoExecute: boolean) => {
+      const SpeechRecognitionCtor =
+        (window as unknown as Record<string, new () => SpeechRecognitionLike>).SpeechRecognition ||
+        (window as unknown as Record<string, new () => SpeechRecognitionLike>)
+          .webkitSpeechRecognition;
+
+      if (!SpeechRecognitionCtor) {
+        onStatusMessage(
+          'Voice recognition requires Chromium/Edge Web Speech API or a local whisper-cli binary.',
+        );
+        return;
+      }
+
+      try {
+        const rec = new SpeechRecognitionCtor();
+        rec.continuous = false;
+        rec.interimResults = true;
+        rec.lang = 'en-US';
+        let finalTranscript = '';
+        rec.onresult = (event) => {
+          let combined = '';
+          for (let i = 0; i < event.results.length; i++) {
+            combined += event.results[i][0].transcript;
+            if (event.results[i].isFinal) {
+              finalTranscript = combined.trim();
+            }
+          }
+          if (combined.trim()) {
+            onDictationText(combined.trim());
+          }
+        };
+        rec.onerror = (ev) => {
+          onStatusMessage(`Voice recognition stopped (${ev.error}).`);
+          setPttActive(false);
+          setLocalVoiceActive(false);
+        };
+        rec.onend = () => {
+          setPttActive(false);
+          setLocalVoiceActive(false);
+          recognitionRef.current = null;
+          if (autoExecute && finalTranscript) {
+            dispatchRecognizedSpeech(finalTranscript, true);
+          }
+        };
+        recognitionRef.current = rec;
+        if (autoExecute) {
+          setLocalVoiceActive(true);
+        } else {
+          setPttActive(true);
+        }
+        rec.start();
+      } catch {
+        setPttActive(false);
+        setLocalVoiceActive(false);
+        onStatusMessage('Unable to start microphone recognition in this environment.');
+      }
+    },
+    [dispatchRecognizedSpeech, onDictationText, onStatusMessage],
+  );
+
+  const toggleLocalVoice = useCallback(async () => {
+    // Stopping an active local capture -> transcribe via backend Local ASR
+    if (localVoiceActive) {
+      if (recognitionRef.current) {
+        stopPtt();
+        setLocalVoiceActive(false);
+        return;
+      }
+      const chunks = localAsrChunksRef.current.slice();
+      const rate = localAsrSampleRateRef.current;
+      localAsrChunksRef.current = [];
+      stopLocalVoiceCapture();
+
+      if (chunks.length === 0) return;
+      setLocalVoiceTranscribing(true);
+      try {
+        const wavBase64 = encodePcm16ToWavBase64(chunks, rate);
+        const res = await fetch('/api/voice/local-asr/transcribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ audioBase64: wavBase64, modelId: localAsrModelId }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          text?: string;
+          error?: string;
+          fallbackRecommended?: boolean;
+        };
+        if (data.ok && data.text) {
+          dispatchRecognizedSpeech(data.text, localAsrAutoExecute);
+        } else if (data.error) {
+          onStatusMessage(data.error);
+        } else {
+          onStatusMessage('No speech detected in local audio clip.');
+        }
+      } catch {
+        onStatusMessage('Local ASR transcription request failed.');
+      } finally {
+        setLocalVoiceTranscribing(false);
+      }
+      return;
+    }
+
+    // Starting Local ASR capture: use native whisper-cli backend when model & binary are installed,
+    // otherwise fall back seamlessly to browser speech recognition with auto-command execution.
+    if (localAsrModelInstalled && localAsrNativeAvailable) {
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error('No microphone support');
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        });
+        const ctx = new AudioContext({ sampleRate: 16000 });
+        if (ctx.state === 'suspended') {
+          await ctx.resume().catch(() => {});
+        }
+        const source = ctx.createMediaStreamSource(stream);
+        const processor = ctx.createScriptProcessor(4096, 1, 1);
+        localAsrChunksRef.current = [];
+        localAsrSampleRateRef.current = ctx.sampleRate || 16000;
+        processor.onaudioprocess = (ev) => {
+          localAsrChunksRef.current.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+        };
+        source.connect(processor);
+        processor.connect(ctx.destination);
+        localAsrStreamRef.current = stream;
+        localAsrCtxRef.current = ctx;
+        localAsrProcRef.current = processor;
+        setLocalVoiceActive(true);
+        return;
+      } catch {
+        stopLocalVoiceCapture();
+        onStatusMessage('Microphone unavailable. Allow microphone access to use Local ASR.');
+        return;
+      }
+    }
+
+    startBrowserSpeechCommand(localAsrAutoExecute);
+  }, [
+    dispatchRecognizedSpeech,
+    localAsrAutoExecute,
+    localAsrModelId,
+    localAsrModelInstalled,
+    localAsrNativeAvailable,
+    localVoiceActive,
+    onStatusMessage,
+    startBrowserSpeechCommand,
+    stopLocalVoiceCapture,
+    stopPtt,
+  ]);
+
   const togglePtt = useCallback(() => {
+    if (localAsrEnabled) {
+      void toggleLocalVoice();
+      return;
+    }
     if (pttActive) {
       stopPtt();
       return;
     }
-
-    const SpeechRecognitionCtor =
-      (window as unknown as Record<string, new () => SpeechRecognitionLike>).SpeechRecognition ||
-      (window as unknown as Record<string, new () => SpeechRecognitionLike>)
-        .webkitSpeechRecognition;
-
-    if (!SpeechRecognitionCtor) {
-      onStatusMessage(
-        'Push-to-Talk dictation requires Chromium/Edge Web Speech API (not supported in this browser runtime). Type directly in the composer.',
-      );
-      return;
-    }
-
-    try {
-      const rec = new SpeechRecognitionCtor();
-      rec.continuous = false;
-      rec.interimResults = true;
-      rec.lang = 'en-US';
-      rec.onresult = (event) => {
-        let transcript = '';
-        for (let i = 0; i < event.results.length; i++) {
-          transcript += event.results[i][0].transcript;
-        }
-        if (transcript.trim()) {
-          onDictationText(transcript.trim());
-        }
-      };
-      rec.onerror = (ev) => {
-        onStatusMessage(`Push-to-Talk dictation stopped (${ev.error}).`);
-        setPttActive(false);
-      };
-      rec.onend = () => {
-        setPttActive(false);
-        recognitionRef.current = null;
-      };
-      recognitionRef.current = rec;
-      setPttActive(true);
-      rec.start();
-    } catch {
-      setPttActive(false);
-      onStatusMessage('Unable to start microphone dictation in this environment.');
-    }
-  }, [pttActive, stopPtt, onDictationText, onStatusMessage]);
+    startBrowserSpeechCommand(false);
+  }, [localAsrEnabled, pttActive, startBrowserSpeechCommand, stopPtt, toggleLocalVoice]);
 
   const stopBrowserScreenCapture = useCallback(() => {
     captureGeneration.current++;
@@ -331,11 +545,14 @@ export function useVoice({
   );
 
   const playPcm24k = useCallback((base64Audio: string) => {
-    if (screenOnlyRef.current) return; // view-only session: never speak
+    if (screenOnlyRef.current || outputMutedRef.current) return; // view-only or AI voice muted
     if (!outputAudioCtxRef.current) {
       outputAudioCtxRef.current = new AudioContext({ sampleRate: 24000 });
     }
     const ctx = outputAudioCtxRef.current;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
     const raw = atob(base64Audio);
     const bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
@@ -407,6 +624,9 @@ export function useVoice({
         };
       }
       const inputCtx = new AudioContext({ sampleRate: 16000 });
+      if (inputCtx.state === 'suspended') {
+        await inputCtx.resume().catch(() => {});
+      }
       inputAudioCtxRef.current = inputCtx;
       const source = inputCtx.createMediaStreamSource(stream);
       const processor = inputCtx.createScriptProcessor(4096, 1, 1);
@@ -483,6 +703,12 @@ export function useVoice({
                 enabled: !screenOnlyRef.current && Boolean(processorRef.current),
               }),
             );
+            ws.send(
+              JSON.stringify({
+                type: 'output_mute',
+                muted: outputMutedRef.current,
+              }),
+            );
             if (screenRequested.current) {
               ws.send(
                 JSON.stringify({
@@ -492,6 +718,11 @@ export function useVoice({
                 }),
               );
             }
+          } else if (msg.type === 'output_mute_status') {
+            const muted = Boolean(msg.muted);
+            outputMutedRef.current = muted;
+            setOutputMuted(muted);
+            if (muted) stopPlayback();
           } else if (msg.type === 'voice_status') {
             setVoiceReady(Boolean(msg.active) && !screenOnlyRef.current);
           } else if (msg.type === 'screen_status') {
@@ -620,6 +851,19 @@ export function useVoice({
     }
   }, [onStatusMessage, startLiveVoice, stopBrowserScreenCapture, stopLiveVoice]);
 
+  const toggleOutputMute = useCallback(() => {
+    const nextMuted = !outputMutedRef.current;
+    outputMutedRef.current = nextMuted;
+    setOutputMuted(nextMuted);
+    if (nextMuted) {
+      stopPlayback();
+    }
+    if (connected.current && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'output_mute', muted: nextMuted }));
+    }
+    onOutputMutedChange?.(nextMuted);
+  }, [onOutputMutedChange, stopPlayback]);
+
   useEffect(() => {
     if (noVision && screenRequested.current) void toggleLiveScreen();
   }, [noVision, toggleLiveScreen]);
@@ -627,14 +871,18 @@ export function useVoice({
   useEffect(() => {
     return () => {
       stopPtt();
+      stopLocalVoiceCapture();
       stopLiveVoice(true);
     };
-  }, [stopPtt, stopLiveVoice]);
+  }, [stopPtt, stopLocalVoiceCapture, stopLiveVoice]);
 
   return {
-    pttActive,
+    pttActive: pttActive || localVoiceActive,
+    localVoiceActive,
+    localVoiceTranscribing,
     liveActive: liveActive && !liveScreenOnly,
     voiceReady,
+    outputMuted,
     liveStatus: liveScreenOnly ? null : liveStatus,
     idleRemainingSec,
     liveScreenActive,
@@ -642,7 +890,9 @@ export function useVoice({
     screenStats,
     liveToolStatus,
     togglePtt,
+    toggleLocalVoice,
     toggleLiveVoice,
+    toggleOutputMute,
     toggleLiveScreen,
     stopLiveVoice,
   };

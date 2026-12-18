@@ -190,6 +190,10 @@ test('Persisted Hard Stop blocks all automation until explicitly resumed', () =>
     /HARD_STOPPED/,
   );
 
+  arbiter.setLiveVoiceActive(true);
+  assert.equal(arbiter.getState().liveVoiceActive, false);
+  assert.equal(arbiter.getState().voiceSuspendedByMcp, false);
+
   arbiter.resumeFromHardStop();
   assert.equal(arbiter.getState().hardStopped, false);
   const lock = arbiter.acquire({ source: 'text_chat', taskGoal: 'resumed' });

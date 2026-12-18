@@ -1,17 +1,20 @@
 import { useEffect, useRef } from 'react';
-import { AudioLines, Monitor, ShieldCheck } from 'lucide-react';
+import { AudioLines, Monitor, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
 import type { ArbiterState, SafetyPolicy } from '../../shared/types.ts';
 import { controlLabel } from '../../shared/control-status.ts';
 
 export interface LiveControls {
   voice: boolean;
   voicePending: boolean;
+  voiceMode?: 'live' | 'local_asr';
   screenPending: boolean;
   screen: boolean;
+  outputMuted?: boolean;
   noVision: boolean;
   tools: boolean;
   toggleVoice: () => void;
   toggleScreen: () => void;
+  toggleOutputMute?: () => void;
   setup: string | null;
   openSettings: () => void;
   dismiss: () => void;
@@ -34,6 +37,7 @@ export function ControlStrip({
   const busy = arbiter.activeController !== 'idle';
   const blocked = arbiter.hardStopped || arbiter.activeController === 'mcp_host';
   const observing = live.screen && (!live.voice || !live.tools || blocked);
+  const isLocalAsr = live.voiceMode === 'local_asr';
   // The desktop pill is a separate renderer. Keep media ownership in the main console.
   const liveRef = useRef(live);
   liveRef.current = live;
@@ -43,6 +47,7 @@ export function ControlStrip({
     voicePending: live.voicePending,
     screenPending: live.screenPending,
     screen: live.screen,
+    outputMuted: Boolean(live.outputMuted),
     observing,
     policy,
     policyValue: arbiter.safetyPolicy,
@@ -61,6 +66,7 @@ export function ControlStrip({
       if (data === 'sync') bus.postMessage(JSON.parse(snapshotRef.current));
       if (data === 'voice') liveRef.current.toggleVoice();
       if (data === 'screen') liveRef.current.toggleScreen();
+      if (data === 'output_mute') liveRef.current.toggleOutputMute?.();
     };
     return () => {
       bus.close();
@@ -73,49 +79,59 @@ export function ControlStrip({
   return (
     <div
       className={
-        'flex shrink-0 items-center flex-wrap gap-x-3 gap-y-1 text-xs text-zinc-600 dark:text-zinc-300 ' +
+        'flex shrink-0 items-center flex-wrap gap-x-2.5 gap-y-1 text-xs text-zinc-600 dark:text-zinc-300 ' +
         (compact
-          ? 'w-full justify-center'
-          : 'border-b border-zinc-200/70 bg-zinc-50 px-4 py-1 dark:bg-zinc-900 dark:border-white/10 sm:px-6')
+          ? 'w-full justify-center text-[11px] text-zinc-500 dark:text-zinc-400'
+          : 'border-b border-zinc-200/70 bg-zinc-50/80 px-4 py-1 dark:bg-zinc-900/70 dark:border-white/[0.08] sm:px-6')
       }
     >
-      <div role="status" className="flex min-w-0 items-center gap-2">
+      <div role="status" className="flex min-w-0 items-center gap-1.5">
         <span
           className={
-            'size-2 rounded-full shrink-0 ' +
+            'size-1.5 rounded-full shrink-0 ' +
             (arbiter.hardStopped
               ? 'bg-red-500'
               : arbiter.pendingConfirmation || arbiter.pauseForUser
                 ? 'bg-amber-500'
                 : busy
                   ? 'bg-sky-500'
-                  : 'bg-zinc-400')
+                  : 'bg-emerald-500/80')
           }
         />
-        <span className="truncate max-w-44 font-medium">
+        <span className="truncate max-w-44 font-medium text-zinc-700 dark:text-zinc-200">
           {controlLabel(arbiter)}
           {!busy && !arbiter.hardStopped && !arbiter.hostPausedByUser ? ' in control' : ''}
         </span>
       </div>
+      <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
+        ·
+      </span>
       <span className="inline-flex items-center gap-1" title="Automation safety policy">
-        <ShieldCheck size={13} />
+        <ShieldCheck size={12} className="text-zinc-400 dark:text-zinc-500 shrink-0" />
         {onChangeSafetyPolicy ? (
           <select
             aria-label="Automation safety policy"
+            data-testid="control-strip-policy-select"
             value={arbiter.safetyPolicy}
             onChange={(e) => onChangeSafetyPolicy(e.target.value as SafetyPolicy)}
-            className="cursor-pointer bg-transparent font-medium focus:outline-none"
+            className="cursor-pointer rounded-md bg-transparent px-1 py-0.5 font-medium text-zinc-700 hover:bg-zinc-200/60 dark:text-zinc-200 dark:hover:bg-white/[0.08] transition-colors focus:outline-none focus:ring-1 focus:ring-zinc-300 dark:focus:ring-white/20"
           >
-            <option value="full">Full access (no confirmations)</option>
-            <option value="confirm_risky">Confirm risky</option>
-            <option value="read_only">Read only</option>
+            <option value="full" className="bg-white text-zinc-900 dark:bg-[#111114] dark:text-zinc-100">
+              Full access
+            </option>
+            <option value="confirm_risky" className="bg-white text-zinc-900 dark:bg-[#111114] dark:text-zinc-100">
+              Confirm risky
+            </option>
+            <option value="read_only" className="bg-white text-zinc-900 dark:bg-[#111114] dark:text-zinc-100">
+              Read only
+            </option>
           </select>
         ) : (
           policy
         )}
       </span>
       {!compact && (
-        <span className="flex-1 truncate text-zinc-500">
+        <span className="flex-1 truncate text-zinc-400 dark:text-zinc-500">
           {arbiter.activeController === 'text_chat'
             ? 'Working on your request'
             : arbiter.activeTaskGoal?.split('(')[0]?.replaceAll('_', ' ')}
@@ -132,45 +148,80 @@ export function ControlStrip({
           </button>
         </div>
       ) : null}
-      {observing && <span className="text-emerald-700 dark:text-emerald-400">View only</span>}
-      {[
-        {
-          name: 'Screen',
-          Icon: Monitor,
-          active: live.screen,
-          pending: live.screenPending,
-          toggle: live.toggleScreen,
-          disabled: live.noVision || arbiter.hardStopped,
-          reason: live.noVision ? 'Vision disabled' : 'Hard stop active',
-        },
-        {
-          name: 'Voice',
-          Icon: AudioLines,
-          active: live.voice,
-          pending: live.voicePending,
-          toggle: live.toggleVoice,
-          disabled: blocked,
-          reason: arbiter.hardStopped ? 'Hard stop active' : 'MCP host has control',
-        },
-      ].map(({ name, Icon, active, pending, toggle, disabled, reason }) => (
-        <button
-          key={name}
-          type="button"
-          aria-pressed={active}
-          disabled={!active && disabled}
-          title={!active && disabled ? reason : (active ? 'Stop ' : 'Start ') + 'Live ' + name}
-          onClick={toggle}
-          className={
-            'inline-flex items-center gap-1 rounded-full px-2 py-1.5 font-medium disabled:opacity-50 ' +
-            (active
-              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-              : 'hover:bg-zinc-200 dark:hover:bg-white/10')
-          }
-        >
-          <Icon size={14} />
-          {name} {pending ? 'starting…' : active ? 'on' : 'off'}
-        </button>
-      ))}
+      {observing && (
+        <span className="text-emerald-700 dark:text-emerald-400 font-medium">View only</span>
+      )}
+      <div className="inline-flex items-center gap-1">
+        {[
+          {
+            name: 'Screen',
+            Icon: Monitor,
+            active: live.screen,
+            pending: live.screenPending,
+            toggle: live.toggleScreen,
+            disabled: live.noVision || arbiter.hardStopped,
+            reason: live.noVision ? 'Vision disabled' : 'Hard stop active',
+            title: (live.screen ? 'Stop ' : 'Start ') + 'Live Screen',
+          },
+          {
+            name: isLocalAsr ? 'Local Voice' : 'Voice',
+            Icon: AudioLines,
+            active: live.voice,
+            pending: live.voicePending,
+            toggle: live.toggleVoice,
+            disabled: blocked,
+            reason: arbiter.hardStopped ? 'Hard stop active' : 'MCP host has control',
+            title: isLocalAsr
+              ? live.voice
+                ? 'Stop listening and run command (Local ASR)'
+                : 'Speak a command using Local ASR (works with any provider)'
+              : (live.voice ? 'Stop ' : 'Start ') + 'Live Voice',
+          },
+        ].map(({ name, Icon, active, pending, toggle, disabled, reason, title }) => (
+          <button
+            key={name}
+            type="button"
+            aria-pressed={active}
+            disabled={!active && disabled}
+            title={!active && disabled ? reason : title}
+            onClick={toggle}
+            className={
+              'inline-flex items-center gap-1 rounded-full px-2 py-1 font-medium transition-colors disabled:opacity-45 ' +
+              (active
+                ? 'bg-emerald-100/90 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300'
+                : 'hover:bg-zinc-200/70 dark:hover:bg-white/[0.08]')
+            }
+          >
+            <Icon size={13} />
+            <span>
+              {name} {pending ? '…' : active ? 'on' : 'off'}
+            </span>
+          </button>
+        ))}
+        {live.toggleOutputMute && !isLocalAsr && (
+          <button
+            type="button"
+            data-testid="ai-voice-mute-toggle"
+            aria-pressed={Boolean(live.outputMuted)}
+            aria-label={live.outputMuted ? 'Unmute AI voice output' : 'Mute AI voice output'}
+            title={
+              live.outputMuted
+                ? 'AI voice muted — listening and control stay active (click to unmute)'
+                : 'Mute AI voice output while keeping listening and control active'
+            }
+            onClick={live.toggleOutputMute}
+            className={
+              'inline-flex items-center gap-1 rounded-full px-2 py-1 font-medium transition-colors ' +
+              (live.outputMuted
+                ? 'bg-amber-100/90 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                : 'hover:bg-zinc-200/70 dark:hover:bg-white/[0.08]')
+            }
+          >
+            {live.outputMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+            <span>{live.outputMuted ? 'AI muted' : 'AI voice'}</span>
+          </button>
+        )}
+      </div>
     </div>
   );
 }

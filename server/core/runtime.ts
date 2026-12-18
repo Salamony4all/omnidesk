@@ -61,6 +61,7 @@ import {
   type GitHubReleaseRecord,
 } from './updater-utils.ts';
 import { executeStepBatch, normalizeRunStepsInput } from './step-batcher.ts';
+import { LocalAsrManager } from '../voice/local-asr.ts';
 
 export interface DesktopUpdateHandlers {
   checkNow: () => Promise<void>;
@@ -69,7 +70,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.4.0';
+export const OMNIDESK_VERSION = '1.4.3';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -107,6 +108,7 @@ export class OmniDeskRuntime extends EventEmitter {
   readonly processManager: BackgroundProcessManager;
   readonly cdpDriver: BrowserCdpDriver;
   readonly workerBrain: WorkerBrain;
+  readonly localAsr: LocalAsrManager;
 
   private readonly httpPort: number;
   private liveActions: LiveActionStep[] = [];
@@ -134,6 +136,12 @@ export class OmniDeskRuntime extends EventEmitter {
     this.processManager = new BackgroundProcessManager(initial.allowedLocalhostPorts);
     this.cdpDriver = new BrowserCdpDriver();
     this.workerBrain = new WorkerBrain();
+    this.localAsr = new LocalAsrManager({
+      selectedModelId: initial.voice.localAsrModelId,
+    });
+    this.localAsr.on('state', (asrState) => {
+      this.broadcast('local_asr', asrState);
+    });
 
     this.updateState = {
       currentVersion: OMNIDESK_VERSION,
@@ -141,7 +149,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.0 — Independent screen and voice controls, view-only sharing during MCP handoffs, browser verification, and faster cancellation of pending actions.',
+        'OmniDesk MCP v1.4.3 — Wired Live Voice desktop/browser tool control with AI voice mute, optional post-install Local ASR, active safety policy dropdown in capsule, smoother small/big capsule and console transitions, and very subtle active edge glow.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -186,6 +194,13 @@ export class OmniDeskRuntime extends EventEmitter {
     this.arbiter.setSafetyPolicy(updated.safetyPolicy);
     this.arbiter.setHostMode(updated.hostMode);
     this.processManager.setAllowedPorts(updated.allowedLocalhostPorts);
+    if (updated.voice.localAsrModelId) {
+      try {
+        this.localAsr.selectModel(updated.voice.localAsrModelId);
+      } catch {
+        // Ignore unknown model id
+      }
+    }
     this.broadcast('settings', updated);
     this.emit('settings_changed', updated);
     if (updated.autoCompactSessions) {
@@ -561,6 +576,7 @@ export class OmniDeskRuntime extends EventEmitter {
       recentActions: this.getRecentActions(12),
       lastAiCursor: this.getLastAiCursor(),
       updateState: this.getUpdateState(),
+      localAsr: this.localAsr.getState(),
     };
   }
 
@@ -814,7 +830,10 @@ export class OmniDeskRuntime extends EventEmitter {
           break;
         }
         case 'smart_click': {
-          const label = String(args.label || '');
+          const elementId =
+            typeof args.element_id === 'string' ? args.element_id.trim() : '';
+          const label = typeof args.label === 'string' ? args.label.trim() : '';
+          const clickAction = args.double_click === true ? 'double_click' : 'click';
           let compiled = this.uiCompiler.getLastCompiled();
           if (!compiled || typeof args.window_title === 'string') {
             compiled = await this.uiCompiler.compileUi(this.createObservationProvider(), {
@@ -823,29 +842,36 @@ export class OmniDeskRuntime extends EventEmitter {
             });
             this.broadcast('compiledUi', compiled);
           }
-          const found = this.uiCompiler.findElement(label, compiled);
-          if (!found.bestMatch) {
+          let el = elementId
+            ? compiled.elements.find((item) => item.element_id === elementId) ?? null
+            : null;
+          if (!el && label) {
+            el = this.uiCompiler.findElement(label, compiled).bestMatch ?? null;
+          }
+          if (!el) {
             throw new Error(
-              `Element matching "${label}" was not found in compiled snapshot ${compiled.snapshot_id}.`,
+              `Element matching "${elementId || label}" was not found in compiled snapshot ${compiled.snapshot_id}.`,
             );
           }
-          const el = found.bestMatch;
+          if (ctx.source === 'text_chat' || ctx.source === 'live_voice') {
+            this.emit('window_auto_minimize_capsule');
+          }
           const cx = Math.round(el.bounds.x + el.bounds.width / 2);
           const cy = Math.round(el.bounds.y + el.bounds.height / 2);
           this.emitAiCursor({
             x: cx,
             y: cy,
-            action: 'click',
-            label: `Click "${el.rawName || label}"`,
+            action: clickAction,
+            label: `${clickAction === 'double_click' ? 'Double-click' : 'Click'} "${el.rawName || label || elementId}"`,
             timestamp: new Date().toISOString(),
           });
           lock.signal.throwIfAborted();
           const clickRes = await this.windowsDriver.performAction({
-            action: 'click',
+            action: clickAction,
             x: cx,
             y: cy,
             element_id: el.element_id,
-            restore_cursor: shouldRestoreUserCursor('click', settings.coSupportCursor),
+            restore_cursor: shouldRestoreUserCursor(clickAction, settings.coSupportCursor),
           });
 
           if (expectSpec) {
@@ -930,7 +956,7 @@ export class OmniDeskRuntime extends EventEmitter {
 
           // Smoothly transition Console into the live floating capsule when desktop control runs
           if (
-            ctx.source === 'text_chat' &&
+            (ctx.source === 'text_chat' || ctx.source === 'live_voice') &&
             (FOREGROUND_DESKTOP_ACTIONS.has(actionArgs.action) ||
               actionArgs.action === 'focus_window' ||
               actionArgs.action === 'maximize_window' ||
@@ -1401,6 +1427,7 @@ export class OmniDeskRuntime extends EventEmitter {
     let modelUsed = provPub.activeModel || settings.geminiModel;
     let actionsExecuted = 0;
 
+    let workerError: string | null = null;
     try {
       const reply = await this.workerBrain.generateText({
         settings,
@@ -1475,13 +1502,13 @@ export class OmniDeskRuntime extends EventEmitter {
       if (signal.aborted) {
         throw new Error('Delegated desktop task aborted.');
       }
-      workerSummary = `Compiled desktop state (${compiled.snapshot_id}) for "${goal}" across ${compiled.elements.length} elements via ${compiled.ladderStepsUsed.join(' -> ')}. Worker model unavailable (${
-        err instanceof Error ? err.message : String(err)
-      }).`;
+      workerError = err instanceof Error ? err.message : String(err);
+      workerSummary = `Compiled desktop state (${compiled.snapshot_id}) for "${goal}" across ${compiled.elements.length} elements via ${compiled.ladderStepsUsed.join(' -> ')}. Worker model unavailable (${workerError}).`;
     }
 
     return {
-      ok: true,
+      ok: workerError === null,
+      ...(workerError ? { error: workerError } : {}),
       mode: 'delegate',
       goal,
       snapshot_id: compiled.snapshot_id,
@@ -1524,6 +1551,7 @@ export class OmniDeskRuntime extends EventEmitter {
     if (signal.aborted) throw new Error('Delegated browser task aborted.');
 
     let report: string;
+    let workerError: string | null = null;
     let actionsExecuted = 0;
     try {
       const reply = await this.workerBrain.generateText({
@@ -1563,11 +1591,13 @@ export class OmniDeskRuntime extends EventEmitter {
       if (signal.aborted) {
         throw new Error('Delegated browser task aborted.');
       }
-      report = `Inspected ${nav.url} ("${nav.title}") via Chrome CDP: ${(nav.consoleLogs ?? []).length} console entries, ${(nav.networkRequests ?? []).length} network entries captured.`;
+      workerError = err instanceof Error ? err.message : String(err);
+      report = `Inspected ${nav.url} ("${nav.title}") via Chrome CDP: ${(nav.consoleLogs ?? []).length} console entries, ${(nav.networkRequests ?? []).length} network entries captured. Worker model unavailable (${workerError}).`;
     }
 
     return {
-      ok: true,
+      ok: workerError === null,
+      ...(workerError ? { error: workerError } : {}),
       mode: 'delegate',
       url: nav.url,
       title: nav.titleWrapped,

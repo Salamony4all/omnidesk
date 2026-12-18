@@ -20,6 +20,8 @@ import {
   Radio,
   ShieldAlert,
   Square,
+  Volume2,
+  VolumeX,
   X,
   XCircle,
 } from 'lucide-react';
@@ -70,6 +72,7 @@ interface ConsoleViewProps {
   onOpenProviderSettings: () => void;
   pttActive: boolean;
   liveActive: boolean;
+  outputMuted?: boolean;
   liveStatus: string | null;
   idleRemainingSec: number;
   liveScreenActive?: boolean;
@@ -78,6 +81,7 @@ interface ConsoleViewProps {
   noVision?: boolean;
   onTogglePtt: () => void;
   onToggleLiveVoice: () => void;
+  onToggleOutputMute?: () => void;
   onToggleLiveScreen?: () => void;
   composerValue: string;
   onComposerChange: (val: string) => void;
@@ -273,6 +277,7 @@ export function ConsoleView({
   onOpenProviderSettings,
   pttActive,
   liveActive,
+  outputMuted = false,
   liveStatus,
   idleRemainingSec,
   liveScreenActive = false,
@@ -281,6 +286,7 @@ export function ConsoleView({
   noVision = false,
   onTogglePtt,
   onToggleLiveVoice,
+  onToggleOutputMute,
   onToggleLiveScreen,
   composerValue,
   onComposerChange,
@@ -456,21 +462,46 @@ export function ConsoleView({
 
   const isFreshWelcome = messages.length === 0 && !sending;
 
-  const edgeGlowClass = arbiter.hardStopped
-    ? 'ring-2 ring-inset ring-red-500/75'
-    : arbiter.pauseForUser || arbiter.overlayState === 'waiting_for_user'
-      ? 'ring-2 ring-inset ring-sky-500/75'
-      : arbiter.overlayState === 'foreground'
-        ? 'ring-2 ring-inset ring-amber-500/75'
-        : arbiter.overlayState === 'background'
-          ? 'ring-1 ring-inset ring-amber-500/50'
-          : '';
+  const isInForegroundAction =
+    isActivelyWorking ||
+    Boolean(arbiter.pauseForUser) ||
+    arbiter.overlayState === 'foreground' ||
+    arbiter.overlayState === 'waiting_for_user' ||
+    Boolean(liveToolStatus);
+
+  const isInAmbientAction =
+    !isInForegroundAction &&
+    (arbiter.overlayState === 'background' || arbiter.activeController !== 'idle');
+
+  const overlayDataState = arbiter.hardStopped
+    ? 'hard_stopped'
+    : arbiter.overlayState !== 'idle'
+      ? arbiter.overlayState
+      : isInForegroundAction
+        ? 'foreground'
+        : isInAmbientAction
+          ? 'background'
+          : 'idle';
+
+  const glowLayerClass = arbiter.hardStopped
+    ? 'omnidesk-action-glow-stopped'
+    : isInForegroundAction
+      ? 'omnidesk-action-glow-active'
+      : isInAmbientAction
+        ? 'omnidesk-action-glow-ambient'
+        : 'opacity-0';
 
   return (
     <section
-      data-overlay-state={arbiter.hardStopped ? 'hard_stopped' : arbiter.overlayState}
-      className={`flex-1 flex flex-col min-w-0 h-full bg-white dark:bg-[#09090B] transition-shadow duration-200 ${edgeGlowClass}`}
+      data-overlay-state={overlayDataState}
+      className="relative flex-1 flex flex-col min-w-0 h-full bg-white dark:bg-[#09090B]"
     >
+      {/* Very subtle edge glow when OmniDesk is actively working or controlling */}
+      <div
+        aria-hidden="true"
+        data-testid="console-action-glow"
+        className={`omnidesk-action-glow absolute inset-0 z-10 ${glowLayerClass}`}
+      />
       {/* Main Serene Canvas */}
       <div className="relative flex-1 min-h-0 flex flex-col">
         {isFreshWelcome ? (
@@ -1120,6 +1151,28 @@ export function ConsoleView({
                   <Radio className="w-3.5 h-3.5" />
                   {liveActive && <span className="font-mono text-[11px]">{idleRemainingSec}s</span>}
                 </button>
+
+                {liveActive && onToggleOutputMute && (
+                  <button
+                    type="button"
+                    data-testid="composer-ai-mute-toggle"
+                    onClick={onToggleOutputMute}
+                    aria-label={outputMuted ? 'Unmute AI voice output' : 'Mute AI voice output'}
+                    aria-pressed={Boolean(outputMuted)}
+                    title={
+                      outputMuted
+                        ? 'AI voice muted — listening and control stay active (click to unmute)'
+                        : 'Mute AI voice output while keeping Live Voice running'
+                    }
+                    className={`w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors shrink-0 ${
+                      outputMuted
+                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                        : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+                    }`}
+                  >
+                    {outputMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  </button>
+                )}
 
                 {onToggleLiveScreen && (
                   <button

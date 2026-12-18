@@ -130,7 +130,7 @@ export function FloatingStatusPill({
       {popoverOpen && (
         <div
           data-testid="floating-pill-popover"
-          className="mb-2 w-[328px] max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#111114] shadow-2xl overflow-hidden text-xs"
+          className="mb-2 w-[328px] max-w-[calc(100vw-2rem)] rounded-2xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#111114] shadow-2xl overflow-hidden text-xs animate-panel-rise"
         >
           {/* Live Status + Pause / Stop Controls */}
           <div className="px-3 py-2.5 border-b border-zinc-100 dark:border-white/[0.07] flex items-center justify-between gap-2">
@@ -365,12 +365,12 @@ export function FloatingStatusPill({
           onHardStop();
         }}
         title="Quick controls & model switcher · Double-click for persisted Hard Stop"
-        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/95 dark:bg-[#111114]/95 backdrop-blur-md border border-zinc-200 dark:border-white/[0.1] shadow-sm hover:shadow-md text-xs text-zinc-700 dark:text-zinc-200 transition-all select-none"
+        className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/95 dark:bg-[#111114]/95 backdrop-blur-md border border-zinc-200 dark:border-white/[0.1] shadow-sm hover:shadow-md text-xs text-zinc-700 dark:text-zinc-200 transition-all duration-200 ease-out active:scale-[0.98] select-none"
       >
         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotClass}`} aria-hidden="true" />
         <span className="font-medium whitespace-nowrap">{modeText}</span>
         <ChevronUp
-          className={`w-3 h-3 text-zinc-400 transition-transform ${popoverOpen ? 'rotate-180' : ''}`}
+          className={`w-3 h-3 text-zinc-400 transition-transform duration-200 ease-out ${popoverOpen ? 'rotate-180' : ''}`}
         />
       </button>
     </div>

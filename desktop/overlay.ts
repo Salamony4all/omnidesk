@@ -55,8 +55,10 @@ export interface OverlaySyncState {
   hostPausedByUser: boolean;
   humanIdleYielding: boolean;
   waitingMessage: string | null;
+  safetyPolicy?: 'full' | 'confirm_risky' | 'read_only';
   hostMode?: 'direct' | 'delegate';
   chatBusy?: boolean;
+  isInAction?: boolean;
   coSupportCursor?: boolean;
   lastAiCursor?: OverlayAiCursorEvent | null;
   recentMessages?: OverlayChatMessage[];
@@ -98,24 +100,38 @@ function buildEdgeGlowHtml(): string {
     box-sizing: border-box;
     width: 100vw;
     height: 100vh;
-    transition: box-shadow 180ms ease, border-color 180ms ease;
-    border: 0px solid transparent;
+    opacity: 0;
+    transition: opacity 380ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 380ms ease, border-color 380ms ease;
+    border: 1px solid transparent;
   }
   #frame.background {
-    border: 3px solid rgba(59, 130, 246, 0.7);
-    box-shadow: inset 0 0 28px rgba(59, 130, 246, 0.35);
+    opacity: 1;
+    border: 1px solid rgba(56, 189, 248, 0.20);
+    box-shadow: inset 0 0 18px rgba(56, 189, 248, 0.09), inset 0 0 38px rgba(59, 130, 246, 0.04);
   }
   #frame.foreground, #frame.waiting_for_user {
-    border: 4px solid rgba(96, 165, 250, 0.98);
-    animation: edgeGlow 2.2s ease-in-out infinite;
+    opacity: 1;
+    border: 1.5px solid rgba(56, 189, 248, 0.32);
+    animation: edgeGlow 3.6s ease-in-out infinite;
   }
   @keyframes edgeGlow {
-    0%, 100% { box-shadow: inset 0 0 40px rgba(59, 130, 246, 0.55), inset 0 0 90px rgba(37, 99, 235, 0.3); }
-    50% { box-shadow: inset 0 0 70px rgba(96, 165, 250, 0.85), inset 0 0 140px rgba(37, 99, 235, 0.5); }
+    0%, 100% {
+      box-shadow: inset 0 0 20px rgba(56, 189, 248, 0.11), inset 0 0 46px rgba(59, 130, 246, 0.05);
+    }
+    50% {
+      box-shadow: inset 0 0 30px rgba(56, 189, 248, 0.19), inset 0 0 64px rgba(59, 130, 246, 0.09);
+    }
   }
   #frame.hard_stopped {
-    border: 3px solid rgba(239, 68, 68, 0.85);
-    box-shadow: inset 0 0 24px rgba(239, 68, 68, 0.3);
+    opacity: 1;
+    border: 1.5px solid rgba(239, 68, 68, 0.30);
+    box-shadow: inset 0 0 18px rgba(239, 68, 68, 0.10);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #frame.foreground, #frame.waiting_for_user {
+      animation: none;
+      box-shadow: inset 0 0 22px rgba(56, 189, 248, 0.14), inset 0 0 48px rgba(59, 130, 246, 0.06);
+    }
   }
   #aiCursor {
     position: fixed;
@@ -312,9 +328,25 @@ export function createDesktopOverlayController(
   if (typeof edgeWindow.setContentProtection === 'function') {
     edgeWindow.setContentProtection(true);
   }
-  // Windows can clamp new windows to the work area (leaving the taskbar strip uncovered); force full display bounds.
+  // Windows can clamp new windows to the work area (leaving the taskbar strip uncovered);
+  // span all connected displays so multi-monitor virtual bounds match desktop capture.
   const fitEdgeToScreen = () => {
     if (edgeWindow.isDestroyed()) return;
+    const displays = typeof screen.getAllDisplays === 'function' ? screen.getAllDisplays() : [];
+    if (displays.length > 0) {
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const d of displays) {
+        minX = Math.min(minX, d.bounds.x);
+        minY = Math.min(minY, d.bounds.y);
+        maxX = Math.max(maxX, d.bounds.x + d.bounds.width);
+        maxY = Math.max(maxY, d.bounds.y + d.bounds.height);
+      }
+      edgeWindow.setBounds({ x: minX, y: minY, width: maxX - minX, height: maxY - minY }, false);
+      return;
+    }
     const b = screen.getPrimaryDisplay().bounds;
     edgeWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height }, false);
   };
@@ -323,7 +355,7 @@ export function createDesktopOverlayController(
   edgeWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildEdgeGlowHtml())}`);
 
   // 2) Frameless transparent always-on-top Floating Capsule (Light default + Dark toggle)
-  const pillWidth = Math.min(720, workArea.width - 32);
+  const pillWidth = Math.min(820, workArea.width - 32);
   const compactWidth = 190;
   const collapsedHeight = 62;
   const actionsHeight = 286;
@@ -367,12 +399,21 @@ export function createDesktopOverlayController(
   // Resize frameless transparent capsule cleanly upward (or downward near top screen edge)
   // while keeping the pill bar anchored at its exact screen Y so hover never flickers.
   let currentExpandDirection: 'up' | 'down' = 'down';
+  let compactAnimTimer: ReturnType<typeof setInterval> | null = null;
+
+  const stopCompactAnimation = () => {
+    if (compactAnimTimer) {
+      clearInterval(compactAnimTimer);
+      compactAnimTimer = null;
+    }
+  };
 
   const handlePillResize = (
     event: Electron.IpcMainEvent,
     mode: 'none' | 'models' | 'prompt' | 'actions' | boolean,
   ) => {
     if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
+    stopCompactAnimation();
     const normalized = typeof mode === 'string' ? mode : mode ? 'models' : 'none';
     const bounds = pillWindow.getBounds();
     const activeWorkArea = screen.getDisplayMatching(bounds).workArea;
@@ -414,6 +455,13 @@ export function createDesktopOverlayController(
       }
     }
 
+    const nextWidth = normalized === 'none' ? bounds.width : Math.max(bounds.width, pillWidth);
+    const centerX = bounds.x + bounds.width / 2;
+    const nextX = Math.min(
+      Math.max(activeWorkArea.x, Math.round(centerX - nextWidth / 2)),
+      activeWorkArea.x + activeWorkArea.width - nextWidth,
+    );
+
     currentExpandDirection = nextDirection;
     pillWindow.webContents
       .executeJavaScript(
@@ -423,9 +471,9 @@ export function createDesktopOverlayController(
 
     pillWindow.setBounds(
       {
-        x: bounds.x,
+        x: nextX,
         y: nextY,
-        width: bounds.width,
+        width: nextWidth,
         height: targetHeight,
       },
       false,
@@ -444,18 +492,44 @@ export function createDesktopOverlayController(
 
   const handleHidePill = (event: Electron.IpcMainEvent) => {
     if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
+    stopCompactAnimation();
     pillWindow.hide();
     options.onPillVisibilityChanged?.(false);
   };
 
   const handlePillCompact = (event: Electron.IpcMainEvent, compact: boolean) => {
     if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
-    const bounds = pillWindow.getBounds();
-    const width = compact ? compactWidth : pillWidth;
-    const centerX = bounds.x + bounds.width / 2;
-    const wa = screen.getDisplayMatching(bounds).workArea;
-    const x = Math.min(Math.max(wa.x, Math.round(centerX - width / 2)), wa.x + wa.width - width);
-    pillWindow.setBounds({ x, y: bounds.y, width, height: bounds.height }, false);
+    stopCompactAnimation();
+    const startBounds = pillWindow.getBounds();
+    const targetWidth = compact ? compactWidth : pillWidth;
+    if (Math.abs(startBounds.width - targetWidth) <= 2) return;
+
+    const centerX = startBounds.x + startBounds.width / 2;
+    const wa = screen.getDisplayMatching(startBounds).workArea;
+    const startWidth = startBounds.width;
+    const totalFrames = 11;
+    let frame = 0;
+
+    compactAnimTimer = setInterval(() => {
+      if (pillWindow.isDestroyed()) {
+        stopCompactAnimation();
+        return;
+      }
+      frame += 1;
+      const t = Math.min(1, frame / totalFrames);
+      // Cubic ease-out for organic small <-> big capsule glide
+      const eased = 1 - Math.pow(1 - t, 3);
+      const width = Math.round(startWidth + (targetWidth - startWidth) * eased);
+      const cur = pillWindow.getBounds();
+      const x = Math.min(
+        Math.max(wa.x, Math.round(centerX - width / 2)),
+        wa.x + wa.width - width,
+      );
+      pillWindow.setBounds({ x, y: cur.y, width, height: cur.height }, false);
+      if (t >= 1) {
+        stopCompactAnimation();
+      }
+    }, 14);
   };
 
   ipcMain.on('omnidesk:pill-compact', handlePillCompact);
@@ -476,12 +550,16 @@ export function createDesktopOverlayController(
   let cursorActiveUntil = 0;
   let edgeHideTimer: ReturnType<typeof setTimeout> | null = null;
 
-  const getEdgeClass = (state: OverlaySyncState): string =>
-    state.hardStopped
-      ? 'hard_stopped'
-      : state.overlayState !== 'idle'
-        ? state.overlayState
-        : '';
+  const getEdgeClass = (state: OverlaySyncState): string => {
+    if (state.hardStopped) return 'hard_stopped';
+    if (state.overlayState !== 'idle') return state.overlayState;
+    const hasRunning =
+      Array.isArray(state.recentActions) &&
+      state.recentActions.some((a) => a.status === 'running');
+    if (hasRunning) return 'foreground';
+    if (state.chatBusy || state.isInAction) return 'background';
+    return '';
+  };
 
   const applyToWindows = (state: OverlaySyncState) => {
     lastState = state;
@@ -489,6 +567,10 @@ export function createDesktopOverlayController(
 
     if (!edgeWindow.isDestroyed()) {
       if (edgeClass) {
+        if (edgeHideTimer) {
+          clearTimeout(edgeHideTimer);
+          edgeHideTimer = null;
+        }
         if (!edgeWindow.isVisible()) edgeWindow.showInactive();
         edgeWindow.webContents
           .executeJavaScript(`window.__setEdgeState && window.__setEdgeState(${JSON.stringify(edgeClass)});`)
@@ -498,7 +580,13 @@ export function createDesktopOverlayController(
           .executeJavaScript(`window.__setEdgeState && window.__setEdgeState("");`)
           .catch(() => {});
         if (Date.now() >= cursorActiveUntil) {
-          edgeWindow.hide();
+          if (edgeHideTimer) clearTimeout(edgeHideTimer);
+          edgeHideTimer = setTimeout(() => {
+            edgeHideTimer = null;
+            if (!edgeWindow.isDestroyed() && !getEdgeClass(lastState) && Date.now() >= cursorActiveUntil) {
+              edgeWindow.hide();
+            }
+          }, 380);
         }
       }
     }
@@ -564,6 +652,7 @@ export function createDesktopOverlayController(
     },
     isPillVisible: () => !pillWindow.isDestroyed() && pillWindow.isVisible(),
     destroy: () => {
+      stopCompactAnimation();
       if (edgeHideTimer) clearTimeout(edgeHideTimer);
       ipcMain.removeListener('omnidesk:pill-compact', handlePillCompact);
       ipcMain.removeListener('omnidesk:pill-resize', handlePillResize);

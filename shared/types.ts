@@ -308,6 +308,41 @@ export interface LiveScreenStats {
   resolution: LiveScreenResolution;
 }
 
+export type LocalAsrModelId =
+  | 'whisper-tiny-en'
+  | 'whisper-base-en'
+  | 'whisper-tiny-multi';
+
+export type LocalAsrModelStatus =
+  | 'not_installed'
+  | 'downloading'
+  | 'installed'
+  | 'error';
+
+export interface LocalAsrModelInfo {
+  id: LocalAsrModelId;
+  name: string;
+  language: string;
+  sizeMb: number;
+  description: string;
+  status: LocalAsrModelStatus;
+  progressPercent: number;
+  bytesDownloaded: number;
+  totalBytes: number;
+  localPath?: string;
+  error?: string | null;
+}
+
+export interface LocalAsrState {
+  modelsDir: string;
+  selectedModelId: LocalAsrModelId;
+  activeDownloadId: LocalAsrModelId | null;
+  nativeEngineAvailable: boolean;
+  nativeEngineBinary: string | null;
+  models: LocalAsrModelInfo[];
+  updatedAt: string;
+}
+
 export interface VoiceSettings {
   defaultMode: 'ptt' | 'live';
   liveModel: 'gemini-4-live' | 'gemini-3.8-live';
@@ -317,6 +352,10 @@ export interface VoiceSettings {
   liveScreenResolution?: LiveScreenResolution;
   liveScreenDiffThreshold?: number;
   liveToolControl?: boolean;
+  liveOutputMuted?: boolean;
+  localAsrEnabled?: boolean;
+  localAsrModelId?: LocalAsrModelId;
+  localAsrAutoExecute?: boolean;
 }
 
 export interface UpdatePreferences {
@@ -412,4 +451,5 @@ export interface ConsoleBootstrapState {
   recentActions: LiveActionStep[];
   lastAiCursor?: AiCursorEvent | null;
   updateState: UpdateState;
+  localAsr: LocalAsrState;
 }

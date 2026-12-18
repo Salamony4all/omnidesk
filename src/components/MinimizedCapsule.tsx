@@ -336,16 +336,36 @@ export function MinimizedCapsule({
     }, 280);
   };
 
+  const isCapsuleInAction =
+    !isHardStopped &&
+    (sending ||
+      arbiter.overlayState !== 'idle' ||
+      arbiter.activeController !== 'idle' ||
+      recentActions.some((a) => a.status === 'running'));
+
+  const capsuleEdgeGlowClass = isHardStopped
+    ? 'omnidesk-action-glow-stopped'
+    : isCapsuleInAction
+      ? 'omnidesk-action-glow-active'
+      : 'opacity-0';
+
   return (
     <div
       data-testid="minimized-capsule-shell"
-      className="h-screen w-screen bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 flex flex-col items-center justify-center p-4 select-none"
+      data-in-action={isCapsuleInAction ? 'true' : 'false'}
+      className="relative h-screen w-screen bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 flex flex-col items-center justify-center p-4 select-none"
     >
+      {/* Very subtle ambient edge glow when OmniDesk is actively controlling */}
+      <div
+        aria-hidden="true"
+        data-testid="capsule-action-glow"
+        className={`omnidesk-action-glow absolute inset-0 z-0 ${capsuleEdgeGlowClass}`}
+      />
       <div
         ref={capsuleRef}
         onMouseEnter={handleCapsuleMouseEnter}
         onMouseLeave={handleCapsuleMouseLeave}
-        className="w-full max-w-[600px] flex flex-col items-center gap-3 p-3 -m-3 animate-capsule-enter"
+        className="relative z-10 w-full max-w-[600px] flex flex-col items-center gap-2.5 p-3 -m-3 animate-capsule-enter"
       >
         <input
           ref={fileInputRef}
@@ -361,7 +381,6 @@ export function MinimizedCapsule({
           }}
         />
 
-        <ControlStrip arbiter={arbiter} live={live} compact />
         {/* Main Floating Capsule Bar */}
         <div
           onDoubleClick={(e) => {
@@ -369,7 +388,13 @@ export function MinimizedCapsule({
             onHardStop();
           }}
           title="OmniDesk Capsule — hover for interactive chat preview · double-click edge for Hard Stop"
-          className="w-full flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] shadow-[0_8px_30px_rgba(0,0,0,0.08)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.55)] transition-all"
+          className={`w-full flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-[#111114] border transition-all duration-300 ${
+            isHardStopped
+              ? 'border-red-400/50 dark:border-red-500/40 shadow-[0_8px_28px_rgba(239,68,68,0.12)]'
+              : isCapsuleInAction
+                ? 'border-sky-400/40 dark:border-sky-400/35 omnidesk-capsule-glow-active'
+                : 'border-zinc-200 dark:border-white/[0.1] shadow-[0_8px_30px_rgba(0,0,0,0.08)] dark:shadow-[0_12px_40px_rgba(0,0,0,0.55)]'
+          }`}
         >
           {/* Status Dot + Quick Switcher Trigger */}
           <button
@@ -1007,26 +1032,34 @@ export function MinimizedCapsule({
           </div>
         )}
 
-        {/* Whisper-quiet utility footer */}
-        <div className="flex items-center gap-3 text-[11px] text-zinc-400 dark:text-zinc-500 pt-1">
-          <button
-            type="button"
-            onClick={onExpandConsole}
-            className="hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
-          >
-            Open Console
-          </button>
-          <span aria-hidden="true">·</span>
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            className="inline-flex items-center gap-1 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
-          >
-            {theme === 'light' ? <Moon className="w-3 h-3" /> : <Sun className="w-3 h-3" />}
-            {theme === 'light' ? 'Dark' : 'Light'}
-          </button>
-          <span aria-hidden="true">·</span>
-          <span>Ctrl+M expand</span>
+        {/* Quiet status + live toggles below the capsule */}
+        <div className="w-full flex flex-col items-center gap-1.5 pt-0.5">
+          <ControlStrip
+            arbiter={arbiter}
+            live={live}
+            compact
+            onChangeSafetyPolicy={onChangeSafetyPolicy}
+          />
+          <div className="flex items-center gap-2.5 text-[11px] text-zinc-400 dark:text-zinc-500">
+            <button
+              type="button"
+              onClick={onExpandConsole}
+              className="hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
+            >
+              Open Console
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="inline-flex items-center gap-1 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors"
+            >
+              {theme === 'light' ? <Moon className="w-3 h-3" /> : <Sun className="w-3 h-3" />}
+              {theme === 'light' ? 'Dark' : 'Light'}
+            </button>
+            <span aria-hidden="true">·</span>
+            <span>Ctrl+M</span>
+          </div>
         </div>
       </div>
     </div>

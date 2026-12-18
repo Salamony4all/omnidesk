@@ -1,13 +1,13 @@
-# OmniDesk MCP (v1.4.2)
+# OmniDesk MCP (v1.4.3)
 
-OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, and manage voice and screen sharing from the floating capsule.
+OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), and manage screen sharing from the floating capsule.
 
 ## Download for Windows 10 / 11
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.2.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.2/OmniDesk-MCP-Setup-1.4.2.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.2.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.2/OmniDesk-MCP-Portable-1.4.2.exe) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.3.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.3/OmniDesk-MCP-Setup-1.4.3.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.3.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.3/OmniDesk-MCP-Portable-1.4.3.exe) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -16,12 +16,12 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 For an installed copy, open **Settings → Updates & Shell → Check Updates**. Choose **Download**, wait for the download to finish, then select **Restart & Install** after active tasks finish. If you use the portable edition, close it and replace the executable with the new portable download.
 
-## What's New in v1.4.2
+## What's New in v1.4.3
 
-- **Independent live controls.** Start Live Screen without opening the microphone. The console and capsule show who has control, the safety policy, and which live features are running.
-- **Quieter handoffs.** When an MCP host takes control, audio stops and screen sharing continues in view-only mode. Voice stays off until you restart it. Chat groups transcript fragments by speaker and turn.
-- **Browser control.** OmniDesk reuses an approved browser connection, waits briefly for delayed controls, and checks that form fields retain their values. Browser-only batches verify the result in the original tab and skip the final desktop snapshot.
-- **Stop and recovery.** A second MCP request cannot take over a running task. Stop interrupts pending waits, and interrupted batches report which steps need review before you continue.
+- **Wired Live Voice control + AI voice mute.** Spoken commands now reliably execute desktop and browser actions (`desktop_action`, `run_steps`, `browser_open_url`, `launch_app`, and `smart_click`), and you can mute the AI's spoken replies while keeping voice listening and control active.
+- **Optional post-install Local ASR.** Download an offline Whisper speech model after installation under **Settings → Live Voice** to dictate and run voice commands locally with any text provider—zero extra bundle bloat for users who don't enable it.
+- **Interactive safety policy dropdown in the capsule.** Switch directly between **Full access**, **Confirm risky**, and **Read only** from both the console and the floating capsule without opening Settings.
+- **Smoother small/big capsule & console transitions.** The floating capsule now glides cleanly between its compact idle pill and expanded command bar with cubic ease-out sizing, deterministic hover collapse, and subtle active edge glow only while OmniDesk is actively working.
 
 ## Key Features
 
@@ -43,9 +43,11 @@ Console & HTTP MCP run on `http://127.0.0.1:3000` (dev) or `http://127.0.0.1:384
 
 The end-to-end test runs the built server on loopback with a temporary profile and a simulated browser connection. It exercises MCP handoff, delayed controls, batch verification, hard stop, and resume. It requires no provider keys or desktop capture.
 
-### Live controls and handoffs
+### Live controls, voice & handoffs
 
-The console and floating capsule show who has control, the current safety policy, and the state of screen sharing and voice. Both live features use a Google AI key. Starting **Screen** alone sends changed frames to Gemini without opening the microphone, playing audio, or accepting live tool calls.
+The console and floating capsule show who has control, the active safety policy dropdown, and the state of screen sharing, voice, and AI voice output mute.
+- **Gemini Live Voice / Screen** uses a Google AI key. Starting **Screen** alone sends changed frames to Gemini without opening the microphone, playing audio, or accepting live tool calls. Muting **AI voice** silences spoken output while keeping voice commands and tool execution active.
+- **Local ASR (optional)** can be downloaded after install in **Settings → Live Voice** (Whisper Tiny / Base / Small) to transcribe spoken commands locally and route them through your currently selected text/agent provider.
 
 When an MCP host takes control, voice stops and an existing screen stream continues in view-only mode. Restart voice explicitly after the host releases control. **Pause host** only pauses external MCP actions. **Stop** ends automation and the live session.
 
@@ -68,4 +70,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.2`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases. Verify that the update manifest names the new installer.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.3`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.3.exe`.

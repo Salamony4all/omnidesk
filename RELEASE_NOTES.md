@@ -1,27 +1,19 @@
-## OmniDesk MCP v1.4.2
+## OmniDesk MCP v1.4.3
 
-- Fix: floating capsule no longer stays visible while the console is open.
+### Voice control & optional Local ASR
 
-- Safety policy dropdown (incl. Full access) in the console and capsule.
-- Blue glowing full-screen overlay; capsule now starts top-center and hides while the console is open.
+- **Wired Live Voice tool execution:** Spoken commands in Gemini Live Voice now properly execute desktop and browser actions (`desktop_action`, `run_steps`, `browser_open_url`, `launch_app`, `smart_click`) with consistent parameter validation and normalized results.
+- **Mute AI voice output:** Toggle **AI voice / AI muted** in the console or floating capsule to silence the model's spoken replies while keeping microphone listening and desktop control active.
+- **Optional post-install Local ASR:** Download an offline Whisper model (`whisper-tiny`, `whisper-base`, or `whisper-small`) on demand in **Settings → Live Voice** to transcribe spoken commands locally and run them with any configured provider—without bloating the base Windows installer.
 
-**Live Screen now works independently of Live Voice.** Share your screen without microphone input, audio playback, or live tool execution. Screen sharing still sends changed frames to Gemini and requires a Google AI key.
+### Capsule & UI polish
 
-### Control and handoffs
-
-- See who has control, which safety policy applies, and whether screen sharing and voice are on in the console and floating capsule.
-- Keep sharing in view-only mode when an MCP host takes control. Audio stops immediately and stays off until you restart voice.
-- Read one transcript entry per speaker turn. Missing credentials now lead directly to provider settings.
-
-### Browser and automation
-
-- Reuse an approved browser connection and protect existing tabs from unintended navigation. Opening a URL without a controllable browser now reports that page control is unavailable.
-- Wait briefly for missing or disabled controls. OmniDesk checks filled values and avoids repeating clicks after an uncertain result.
-- Verify browser-only batches in the original tab without taking a final desktop snapshot. Interrupted batches report completed steps, uncertain outcomes, and remaining work.
-- Stop pending waits and prevent overlapping requests from replacing the active task.
+- **Active safety policy dropdown in the capsule:** Switch between **Full access**, **Confirm risky**, and **Read only** directly inside both the web capsule and the always-on-top desktop floating capsule.
+- **Smoother small/big capsule & console transitions:** Replaced abrupt snapping and polling delays with smooth cubic ease-out window resizing, soft control fade transitions, deterministic hover collapse, and cleaner Console ↔ Capsule animations.
+- **Subtle active-only glow:** Refined the screen edge and capsule aura so a very subtle glow appears only while OmniDesk is actively working and fades out cleanly when idle.
 
 ### Update on Windows
 
-**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.4.2.exe`.
+**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.4.3.exe`.
 
-**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.4.2.exe`.
+**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.4.3.exe`.

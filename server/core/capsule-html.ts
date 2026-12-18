@@ -655,7 +655,7 @@ export function buildFloatingPillHtml(): string {
     flex-shrink: 0;
   }
   @media (prefers-reduced-motion: reduce) {
-    .popover.open, .actions-tray.open, .action-row, .act-spinner, .think-dot, .stage.entering .pill {
+    .popover.open, .actions-tray.open, .action-row, .act-spinner, .think-dot, .stage.entering .pill, .pill.foreground, .pill.waiting, .pill:not(.compact) > :not(#dragZone) {
       animation: none;
     }
   }
@@ -665,7 +665,10 @@ export function buildFloatingPillHtml(): string {
     flex-shrink: 0;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
+    width: 100%;
+    max-width: 800px;
+    margin: 0 auto;
     height: 42px;
     padding: 4px 6px 4px 12px;
     border-radius: 9999px;
@@ -674,13 +677,44 @@ export function buildFloatingPillHtml(): string {
     color: var(--text);
     font-size: 11.5px;
     box-shadow: var(--shadow);
+    overflow: hidden;
     -webkit-app-region: no-drag;
-    transition: border-color 180ms ease, box-shadow 180ms ease;
+    transition:
+      max-width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      padding 200ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 280ms ease,
+      box-shadow 280ms ease,
+      background-color 220ms ease,
+      transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .pill.waiting { border-color: rgba(59, 130, 246, 0.7); }
-  .pill.foreground { border-color: rgba(245, 158, 11, 0.78); }
-  .pill.background { border-color: rgba(245, 158, 11, 0.45); }
-  .pill.hard-stopped { border-color: rgba(239, 68, 68, 0.75); }
+  @keyframes pillSubtleGlow {
+    0%, 100% {
+      box-shadow: var(--shadow), 0 0 0 1px rgba(56, 189, 248, 0.16), 0 0 14px rgba(56, 189, 248, 0.12);
+    }
+    50% {
+      box-shadow: var(--shadow), 0 0 0 2px rgba(56, 189, 248, 0.22), 0 0 22px rgba(56, 189, 248, 0.19);
+    }
+  }
+  @keyframes pillCtrlReveal {
+    from { opacity: 0; transform: translateX(-3px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  .pill.waiting {
+    border-color: rgba(56, 189, 248, 0.42);
+    animation: pillSubtleGlow 3.6s ease-in-out infinite;
+  }
+  .pill.foreground {
+    border-color: rgba(56, 189, 248, 0.48);
+    animation: pillSubtleGlow 3.6s ease-in-out infinite;
+  }
+  .pill.background {
+    border-color: rgba(56, 189, 248, 0.30);
+    box-shadow: var(--shadow), 0 0 0 1px rgba(56, 189, 248, 0.12), 0 0 12px rgba(56, 189, 248, 0.09);
+  }
+  .pill.hard-stopped {
+    border-color: rgba(239, 68, 68, 0.45);
+    box-shadow: var(--shadow), 0 0 0 1px rgba(239, 68, 68, 0.16), 0 0 12px rgba(239, 68, 68, 0.10);
+  }
 
   .drag-zone {
     display: inline-flex;
@@ -716,11 +750,49 @@ export function buildFloatingPillHtml(): string {
     background: var(--border);
     flex-shrink: 0;
   }
-  /* Compact (idle) representation: just status dot + label; expands on hover. */
-  .pill.compact { padding: 4px 12px; justify-content: center; }
+  /* Compact (idle) representation: just status dot + label; expands smoothly on hover. */
+  .pill.compact {
+    max-width: 170px;
+    width: fit-content;
+    padding: 4px 14px;
+    justify-content: center;
+  }
   .pill.compact > :not(#dragZone) { display: none !important; }
+  .pill:not(.compact) > :not(#dragZone) {
+    transition: opacity 110ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+    animation: pillCtrlReveal 190ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .pill.collapsing > :not(#dragZone) {
+    opacity: 0;
+    transform: translateX(-3px);
+    pointer-events: none;
+  }
   .pill.compact .drag-zone { -webkit-app-region: no-drag; cursor: default; padding-right: 0; }
   .pill.compact .label { max-width: 110px; }
+  .policy-select {
+    -webkit-app-region: no-drag;
+    height: 28px;
+    padding: 0 7px;
+    border: 1px solid transparent;
+    border-radius: 9999px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    outline: none;
+    flex-shrink: 0;
+    transition: background 120ms ease, border-color 120ms ease;
+  }
+  .policy-select:hover, .policy-select:focus {
+    background: var(--surface-hover);
+    border-color: var(--border);
+  }
+  .policy-select option {
+    background: var(--surface);
+    color: var(--text);
+  }
   button.model-chip {
     -webkit-app-region: no-drag;
     display: inline-flex;
@@ -905,13 +977,14 @@ export function buildFloatingPillHtml(): string {
       </button>
       <button id="promptBtn" type="button" class="ctrl icon-only" title="Chat preview & prompt">⌘</button>
       <span id="controlOwner" style="max-width:90px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
-      <select id="policySelect" title="Automation safety policy" style="background:transparent;color:inherit;border:none;font:inherit;cursor:pointer;outline:none">
+      <select id="policySelect" class="policy-select" aria-label="Automation safety policy" title="Automation safety policy">
         <option value="full">Full access</option>
         <option value="confirm_risky">Confirm risky</option>
         <option value="read_only">Read only</option>
       </select>
       <button id="screenToggle" type="button" class="ctrl" disabled>Screen off</button>
       <button id="voiceToggle" type="button" class="ctrl" disabled>Voice off</button>
+      <button id="muteToggle" type="button" class="ctrl" title="Mute or unmute AI voice output (keeps listening and control active)" aria-pressed="false">AI voice</button>
       <button id="pauseBtn" type="button" class="ctrl">Pause</button>
       <button id="stopBtn" type="button" class="ctrl stop">Stop</button>
       <button id="openBtn" type="button" class="ctrl icon-only" title="Open OmniDesk Console">↗</button>
@@ -921,35 +994,54 @@ export function buildFloatingPillHtml(): string {
 
   <script>
     var API = '';
-    if (window.omnideskPill && window.BroadcastChannel) {
+    if (window.BroadcastChannel) {
       var controls = new BroadcastChannel('omni-desktop-controls');
       var setupShown = false;
       controls.onmessage = function(event) {
         var state = event.data;
         if (!state || typeof state !== 'object') return;
         var owner = document.getElementById('controlOwner');
-        owner.textContent = state.owner;
-        owner.title = state.owner + ' · ' + state.policy;
+        if (owner) {
+          owner.textContent = state.owner || '';
+          owner.title = (state.owner || '') + (state.policy ? ' · ' + state.policy : '');
+        }
         var polSel = document.getElementById('policySelect');
         if (polSel && state.policyValue && polSel.value !== state.policyValue && document.activeElement !== polSel) {
           polSel.value = state.policyValue;
         }
         ['voice','screen'].forEach(function(key) {
           var btn = document.getElementById(key + 'Toggle');
+          if (!btn) return;
           var name = key === 'voice' ? 'Voice' : 'Screen';
           btn.textContent = name + (state[key + 'Pending'] ? '…' : state[key] ? ' on' : ' off');
           btn.disabled = !state[key] && (key === 'voice' ? state.blockVoice : state.blockScreen);
-          btn.setAttribute('aria-pressed', String(state[key]));
-          btn.classList.toggle('resume', state[key]);
+          btn.setAttribute('aria-pressed', String(Boolean(state[key])));
+          btn.classList.toggle('resume', Boolean(state[key]));
           btn.title = key === 'screen' && state.observing ? 'View only · Stop sharing' :
             (state[key] ? 'Stop Live ' : 'Start Live ') + name;
         });
-        if (state.setup && !setupShown) window.omnideskPill.openConsole();
+        var muteBtn = document.getElementById('muteToggle');
+        if (muteBtn && typeof state.outputMuted === 'boolean') {
+          muteBtn.textContent = state.outputMuted ? 'AI muted' : 'AI voice';
+          muteBtn.setAttribute('aria-pressed', String(state.outputMuted));
+          muteBtn.classList.toggle('stop', state.outputMuted);
+          muteBtn.title = state.outputMuted
+            ? 'Unmute AI voice output (listening and control remain active)'
+            : 'Mute AI voice output (keeps listening and control active)';
+        }
+        if (state.setup && !setupShown && window.omnideskPill && window.omnideskPill.openConsole) {
+          window.omnideskPill.openConsole();
+        }
         setupShown = Boolean(state.setup);
       };
       ['voice','screen'].forEach(function(key) {
-        document.getElementById(key + 'Toggle').onclick = function() { controls.postMessage(key); };
+        var btn = document.getElementById(key + 'Toggle');
+        if (btn) btn.onclick = function() { controls.postMessage(key); };
       });
+      var muteToggleBtn = document.getElementById('muteToggle');
+      if (muteToggleBtn) {
+        muteToggleBtn.onclick = function() { controls.postMessage('output_mute'); };
+      }
       controls.postMessage('sync');
     }
     var current = {
@@ -1231,6 +1323,12 @@ export function buildFloatingPillHtml(): string {
       if (actionsIdleTimer) { clearTimeout(actionsIdleTimer); actionsIdleTimer = null; }
 
       openPanel = nextPanel;
+      if (nextPanel !== 'none') {
+        cancelCompactCollapse();
+        setCompact(false);
+      } else if (!hovering && !policyInteracting) {
+        scheduleCompactCollapse(280);
+      }
       if (nextPanel !== 'prompt') {
         promptPinned = false;
       } else if (opts.pin === true) {
@@ -1418,7 +1516,7 @@ export function buildFloatingPillHtml(): string {
       var chipBadge = document.getElementById('chipBadge');
       var chipModel = document.getElementById('chipModel');
 
-      pill.className = 'pill';
+      pill.className = isCompact ? 'pill compact' : (compactFadeTimer ? 'pill collapsing' : 'pill');
       dot.className = 'dot';
       pauseBtn.className = 'ctrl';
 
@@ -1426,40 +1524,37 @@ export function buildFloatingPillHtml(): string {
         pill.classList.add('hard-stopped');
         dot.classList.add('red');
         label.textContent = 'Stopped';
-        pauseBtn.textContent = 'Resume';
         pauseBtn.classList.add('resume');
       } else if (current.overlayState === 'waiting_for_user') {
         pill.classList.add('waiting');
         dot.classList.add('blue');
         label.textContent = 'Waiting';
-        pauseBtn.textContent = current.hostPausedByUser ? 'Resume' : 'Pause';
       } else if (current.humanIdleYielding) {
         pill.classList.add('foreground');
-        dot.classList.add('amber');
+        dot.classList.add('blue');
         label.textContent = 'Yielding';
-        pauseBtn.textContent = 'Pause';
       } else if (current.overlayState === 'foreground') {
         pill.classList.add('foreground');
-        dot.classList.add('amber');
+        dot.classList.add('blue');
         label.textContent = 'Active';
-        pauseBtn.textContent = 'Pause';
-      } else if (current.overlayState === 'background') {
+      } else if (current.overlayState === 'background' || current.chatBusy || current.isInAction) {
         pill.classList.add('background');
-        dot.classList.add('amber');
+        dot.classList.add('blue');
         label.textContent = 'Working';
-        pauseBtn.textContent = 'Pause';
       } else if (current.hostPausedByUser) {
         pill.classList.add('background');
         dot.classList.add('amber');
         label.textContent = 'Host paused';
-        pauseBtn.textContent = 'Resume';
         pauseBtn.classList.add('resume');
       } else {
         label.textContent = 'Ready';
-        pauseBtn.textContent = 'Pause';
       }
 
       pauseBtn.textContent = current.hardStopped ? 'Resume' : current.hostPausedByUser ? 'Resume host' : 'Pause host';
+      var polEl = document.getElementById('policySelect');
+      if (polEl && current.safetyPolicy && polEl.value !== current.safetyPolicy && document.activeElement !== polEl) {
+        polEl.value = current.safetyPolicy;
+      }
       var prov = getActiveProviderItem();
       if (label.textContent === 'Ready' && (!prov || prov.status !== 'verified' || !prov.selectedModel)) {
         label.textContent = 'Setup';
@@ -1523,28 +1618,113 @@ export function buildFloatingPillHtml(): string {
     var pillEl = document.getElementById('pill');
     var hovering = false;
     var isCompact = true;
+    var policyInteracting = false;
+    var compactDelayTimer = null;
+    var compactFadeTimer = null;
+
+    function cancelCompactCollapse() {
+      if (compactDelayTimer) { clearTimeout(compactDelayTimer); compactDelayTimer = null; }
+      if (compactFadeTimer) { clearTimeout(compactFadeTimer); compactFadeTimer = null; }
+      if (pillEl) pillEl.classList.remove('collapsing');
+    }
+
+    function canCollapseToSmall() {
+      if (isCompact || hovering || openPanel !== 'none' || policyInteracting) return false;
+      var ae = document.activeElement;
+      if (ae && (ae.id === 'policySelect' || ae.id === 'promptInput' || ae.id === 'modelSearch')) return false;
+      return true;
+    }
+
     function setCompact(c) {
+      if (!c) cancelCompactCollapse();
       if (c === isCompact) return;
       isCompact = c;
+      pillEl.classList.remove('collapsing');
       pillEl.classList.toggle('compact', c);
       if (window.omnideskPill && window.omnideskPill.setCompact) window.omnideskPill.setCompact(c);
     }
-    stageEl.addEventListener('mouseenter', function() { hovering = true; setCompact(false); });
-    stageEl.addEventListener('mouseleave', function() { hovering = false; });
-    setInterval(function() {
-      if (isCompact || hovering || openPanel !== 'none') return;
-      var ae = document.activeElement;
-      if (ae && (ae.id === 'policySelect' || ae.id === 'promptInput')) return;
-      setCompact(true);
-    }, 900);
+
+    function scheduleCompactCollapse(delayMs) {
+      cancelCompactCollapse();
+      if (!canCollapseToSmall()) return;
+      compactDelayTimer = setTimeout(function() {
+        compactDelayTimer = null;
+        if (!canCollapseToSmall()) return;
+        pillEl.classList.add('collapsing');
+        compactFadeTimer = setTimeout(function() {
+          compactFadeTimer = null;
+          if (!canCollapseToSmall()) {
+            pillEl.classList.remove('collapsing');
+            return;
+          }
+          setCompact(true);
+        }, 105);
+      }, typeof delayMs === 'number' ? delayMs : 320);
+    }
+
+    stageEl.addEventListener('mouseenter', function() {
+      hovering = true;
+      cancelCompactCollapse();
+      setCompact(false);
+      if (hoverCloseTimer) { clearTimeout(hoverCloseTimer); hoverCloseTimer = null; }
+      if (openPanel !== 'none') return;
+      var hasMessages = Array.isArray(current.recentMessages) && current.recentMessages.length > 0;
+      if (!hasMessages && !current.chatBusy && !localSending) return;
+      hoverOpenTimer = setTimeout(function() {
+        if (openPanel === 'none') {
+          setPanel('prompt', { pin: false, focusInput: false });
+        }
+      }, 180);
+    });
+    stageEl.addEventListener('mouseleave', function() {
+      hovering = false;
+      if (hoverOpenTimer) { clearTimeout(hoverOpenTimer); hoverOpenTimer = null; }
+      if (openPanel === 'prompt' && !promptPinned && !localSending && !current.chatBusy) {
+        var inp = document.getElementById('promptInput');
+        if (!inp || (document.activeElement !== inp && (inp.value || '').trim().length === 0 && pendingAttachments.length === 0)) {
+          hoverCloseTimer = setTimeout(function() {
+            if (openPanel === 'prompt' && !promptPinned && !localSending && !current.chatBusy) {
+              setPanel('none');
+            }
+          }, 300);
+        }
+        return;
+      }
+      scheduleCompactCollapse(320);
+    });
+    stageEl.addEventListener('focusin', function() {
+      cancelCompactCollapse();
+      setCompact(false);
+    });
+    stageEl.addEventListener('focusout', function() {
+      setTimeout(function() {
+        if (!hovering && !policyInteracting) scheduleCompactCollapse(340);
+      }, 30);
+    });
     var policySel = document.getElementById('policySelect');
     if (policySel) {
+      policySel.addEventListener('mousedown', function() {
+        policyInteracting = true;
+        cancelCompactCollapse();
+      });
+      policySel.addEventListener('focus', function() {
+        policyInteracting = true;
+        cancelCompactCollapse();
+      });
+      policySel.addEventListener('blur', function() {
+        policyInteracting = false;
+        if (!hovering) scheduleCompactCollapse(340);
+      });
       policySel.addEventListener('change', function() {
+        var nextPolicy = policySel.value;
+        current.safetyPolicy = nextPolicy;
+        policyInteracting = false;
         fetch(API + '/api/settings', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ safetyPolicy: policySel.value }),
+          body: JSON.stringify({ safetyPolicy: nextPolicy }),
         }).catch(function() {});
+        if (!hovering) scheduleCompactCollapse(420);
       });
     }
     window.__animateCapsuleEnter = function() {
@@ -1556,30 +1736,6 @@ export function buildFloatingPillHtml(): string {
         stageEl.classList.remove('entering');
       }, 280);
     };
-
-    stageEl.addEventListener('mouseenter', function() {
-      if (hoverCloseTimer) { clearTimeout(hoverCloseTimer); hoverCloseTimer = null; }
-      if (openPanel !== 'none') return;
-      var hasMessages = Array.isArray(current.recentMessages) && current.recentMessages.length > 0;
-      if (!hasMessages && !current.chatBusy && !localSending) return;
-      hoverOpenTimer = setTimeout(function() {
-        if (openPanel === 'none') {
-          setPanel('prompt', { pin: false, focusInput: false });
-        }
-      }, 180);
-    });
-
-    stageEl.addEventListener('mouseleave', function() {
-      if (hoverOpenTimer) { clearTimeout(hoverOpenTimer); hoverOpenTimer = null; }
-      if (openPanel !== 'prompt' || promptPinned || localSending || current.chatBusy) return;
-      var inp = document.getElementById('promptInput');
-      if (inp && (document.activeElement === inp || (inp.value || '').trim().length > 0 || pendingAttachments.length > 0)) return;
-      hoverCloseTimer = setTimeout(function() {
-        if (openPanel === 'prompt' && !promptPinned && !localSending && !current.chatBusy) {
-          setPanel('none');
-        }
-      }, 320);
-    });
 
     document.getElementById('modelChip').addEventListener('click', function() {
       setPanel(openPanel === 'models' ? 'none' : 'models');
@@ -1842,6 +1998,7 @@ export function buildFloatingPillHtml(): string {
             hostPausedByUser: Boolean(boot.arbiter && boot.arbiter.hostPausedByUser),
             humanIdleYielding: Boolean(boot.arbiter && boot.arbiter.humanIdleYielding),
             hostMode: boot.settings ? boot.settings.hostMode : 'direct',
+            safetyPolicy: (boot.arbiter && boot.arbiter.safetyPolicy) || (boot.settings && boot.settings.safetyPolicy) || 'confirm_risky',
             chatBusy: Boolean(boot.arbiter && boot.arbiter.activeController === 'text_chat'),
             coSupportCursor: boot.settings ? boot.settings.coSupportCursor !== false : true,
             lastAiCursor: boot.lastAiCursor || null,

@@ -370,6 +370,74 @@ export async function startOmniDeskServer(options?: {
     res.json({ ok: state.status !== 'deferred_busy', updateState: state });
   });
 
+  // Optional Post-Install Local ASR (Speech-to-Text) routes
+  app.get('/api/voice/local-asr', async (_req: Request, res: Response) => {
+    await runtime.localAsr.ensureEngineDetected();
+    res.json({ ok: true, localAsr: runtime.localAsr.getState() });
+  });
+
+  app.post('/api/voice/local-asr/download', (req: Request, res: Response) => {
+    const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId : '';
+    if (!modelId) {
+      res.status(400).json({ ok: false, error: 'modelId is required.' });
+      return;
+    }
+    const existing = runtime.localAsr.getState();
+    if (!existing.models.some((m) => m.id === modelId)) {
+      res.status(400).json({ ok: false, error: `Unknown Local ASR model "${modelId}".` });
+      return;
+    }
+    if (existing.activeDownloadId && existing.activeDownloadId !== modelId) {
+      res.status(409).json({
+        ok: false,
+        error: `Another Local ASR model (${existing.activeDownloadId}) is currently downloading.`,
+        localAsr: existing,
+      });
+      return;
+    }
+    // Kick off streaming download in background; progress streams via SSE `local_asr`
+    void runtime.localAsr.downloadModel(modelId).catch(() => {
+      // Error state is emitted via SSE `local_asr`
+    });
+    res.status(202).json({ ok: true, localAsr: runtime.localAsr.getState() });
+  });
+
+  app.post('/api/voice/local-asr/cancel', (_req: Request, res: Response) => {
+    const state = runtime.localAsr.cancelDownload();
+    res.json({ ok: true, localAsr: state });
+  });
+
+  app.post('/api/voice/local-asr/select', (req: Request, res: Response) => {
+    try {
+      const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId : '';
+      const state = runtime.localAsr.selectModel(modelId);
+      runtime.updateSettings({ voice: { ...runtime.getSettings().voice, localAsrModelId: state.selectedModelId } });
+      res.json({ ok: true, localAsr: state });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.delete('/api/voice/local-asr/:modelId', (req: Request, res: Response) => {
+    try {
+      const state = runtime.localAsr.deleteModel(String(req.params.modelId || ''));
+      res.json({ ok: true, localAsr: state });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/voice/local-asr/transcribe', async (req: Request, res: Response) => {
+    try {
+      const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64 : '';
+      const modelId = typeof req.body?.modelId === 'string' ? req.body.modelId : undefined;
+      const result = await runtime.localAsr.transcribeWavBase64({ audioBase64, modelId });
+      res.status(result.ok ? 200 : 200).json(result);
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   // Native Electron Window Minimize-to-Capsule / Expand Console bridge
   app.post('/api/window/minimize-to-capsule', (_req: Request, res: Response) => {
     runtime.requestMinimizeToCapsule();

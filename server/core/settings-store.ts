@@ -29,6 +29,10 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
     liveScreenResolution: 'low',
     liveScreenDiffThreshold: 0.025,
     liveToolControl: true,
+    liveOutputMuted: false,
+    localAsrEnabled: false,
+    localAsrModelId: 'whisper-tiny-en',
+    localAsrAutoExecute: true,
   },
   updates: {
     channel: 'stable',
@@ -101,6 +105,16 @@ export class SettingsStore {
       ? Math.min(Math.max(Number(rawDiff.toFixed(3)), 0.005), 0.25)
       : 0.025;
     next.voice.liveToolControl = next.voice.liveToolControl !== false;
+    next.voice.liveOutputMuted = Boolean(next.voice.liveOutputMuted);
+    next.voice.localAsrEnabled = Boolean(next.voice.localAsrEnabled);
+    next.voice.localAsrAutoExecute = next.voice.localAsrAutoExecute !== false;
+    if (
+      next.voice.localAsrModelId !== 'whisper-tiny-en' &&
+      next.voice.localAsrModelId !== 'whisper-base-en' &&
+      next.voice.localAsrModelId !== 'whisper-tiny-multi'
+    ) {
+      next.voice.localAsrModelId = 'whisper-tiny-en';
+    }
     if (Array.isArray(next.allowedLocalhostPorts)) {
       next.allowedLocalhostPorts = next.allowedLocalhostPorts
         .map((p) => Number(p))

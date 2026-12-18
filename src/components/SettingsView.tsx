@@ -1,16 +1,27 @@
 import { useEffect, useState } from 'react';
-import { Download, ExternalLink, RefreshCw, RotateCcw } from 'lucide-react';
-import type { LiveScreenResolution, UpdateState, WorkerSettings } from '../../shared/types.ts';
+import { Check, Download, ExternalLink, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react';
+import type {
+  LiveScreenResolution,
+  LocalAsrModelId,
+  LocalAsrState,
+  UpdateState,
+  WorkerSettings,
+} from '../../shared/types.ts';
 import { ProviderSettings } from './ProviderSettings.tsx';
 
 interface SettingsViewProps {
   settings: WorkerSettings;
   updateState: UpdateState;
+  localAsr: LocalAsrState;
   repoUrl: string;
   onSaveSettings: (patch: Partial<WorkerSettings>) => Promise<void>;
   onCheckUpdates: () => Promise<void>;
   onDownloadUpdate: () => Promise<void>;
   onInstallUpdate: () => Promise<void>;
+  onDownloadLocalAsr: (modelId: LocalAsrModelId) => Promise<void>;
+  onCancelLocalAsr: () => Promise<void>;
+  onDeleteLocalAsr: (modelId: LocalAsrModelId) => Promise<void>;
+  onSelectLocalAsr: (modelId: LocalAsrModelId) => Promise<void>;
 }
 
 type SettingsSection = 'providers' | 'automation' | 'voice' | 'updates';
@@ -25,11 +36,16 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
 export function SettingsView({
   settings,
   updateState,
+  localAsr,
   repoUrl,
   onSaveSettings,
   onCheckUpdates,
   onDownloadUpdate,
   onInstallUpdate,
+  onDownloadLocalAsr,
+  onCancelLocalAsr,
+  onDeleteLocalAsr,
+  onSelectLocalAsr,
 }: SettingsViewProps) {
   const [section, setSection] = useState<SettingsSection>('providers');
   const [hostMode, setHostMode] = useState(settings.hostMode);
@@ -49,6 +65,14 @@ export function SettingsView({
     Boolean(settings.voice.liveScreenEnabled),
   );
   const [liveToolControl, setLiveToolControl] = useState(settings.voice.liveToolControl !== false);
+  const [liveOutputMuted, setLiveOutputMuted] = useState(Boolean(settings.voice.liveOutputMuted));
+  const [localAsrEnabled, setLocalAsrEnabled] = useState(Boolean(settings.voice.localAsrEnabled));
+  const [localAsrAutoExecute, setLocalAsrAutoExecute] = useState(
+    settings.voice.localAsrAutoExecute !== false,
+  );
+  const [localAsrModelId, setLocalAsrModelId] = useState<LocalAsrModelId>(
+    settings.voice.localAsrModelId ?? 'whisper-tiny-en',
+  );
   const [channel, setChannel] = useState(settings.updates.channel);
   const [launchAtStartup, setLaunchAtStartup] = useState(settings.updates.launchAtStartup);
   const [autoObserveScreen, setAutoObserveScreen] = useState(settings.autoObserveScreen !== false);
@@ -71,6 +95,10 @@ export function SettingsView({
     setLiveScreenDiffThreshold(String(settings.voice.liveScreenDiffThreshold ?? 0.025));
     setLiveScreenEnabled(Boolean(settings.voice.liveScreenEnabled));
     setLiveToolControl(settings.voice.liveToolControl !== false);
+    setLiveOutputMuted(Boolean(settings.voice.liveOutputMuted));
+    setLocalAsrEnabled(Boolean(settings.voice.localAsrEnabled));
+    setLocalAsrAutoExecute(settings.voice.localAsrAutoExecute !== false);
+    setLocalAsrModelId(settings.voice.localAsrModelId ?? 'whisper-tiny-en');
     setChannel(settings.updates.channel);
     setLaunchAtStartup(settings.updates.launchAtStartup);
     setAutoObserveScreen(settings.autoObserveScreen !== false);
@@ -104,12 +132,16 @@ export function SettingsView({
       voice: {
         defaultMode: voiceDefaultMode,
         liveModel,
-        idleTimeoutSec: Number(idleTimeoutSec) || 60,
+        idleTimeoutSec: Math.min(Math.max(Number(idleTimeoutSec) || 60, 15), 600),
         voiceName: voiceName.trim() || 'Zephyr',
         liveScreenResolution,
         liveScreenDiffThreshold: clampedDiffThreshold,
         liveScreenEnabled,
         liveToolControl,
+        liveOutputMuted,
+        localAsrEnabled,
+        localAsrAutoExecute,
+        localAsrModelId,
       },
       updates: {
         channel,
@@ -391,10 +423,10 @@ export function SettingsView({
                         className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-60"
                       >
                         <option value="ptt" className="bg-white dark:bg-[#111114]">
-                          Push-to-Talk Dictation (Zero Streaming)
+                          Push-to-Talk (Zero Streaming)
                         </option>
                         <option value="live" className="bg-white dark:bg-[#111114]">
-                          Opt-in Gemini Live WebSocket
+                          Gemini Live WebSocket
                         </option>
                       </select>
                     </div>
@@ -519,7 +551,7 @@ export function SettingsView({
                           Start Diff-Gated Live Screen with Live Voice
                         </div>
                         <p className="text-xs text-zinc-500">
-                          Automatically streams changed screen frames (max 1 FPS) whenever a Live Voice session connects. Respects NO_VISION.
+                          Streams changed screen frames (max 1 FPS) automatically when starting a voice session. You can also toggle Screen independently at any time. Respects NO_VISION.
                         </p>
                       </div>
                       <input
@@ -540,7 +572,7 @@ export function SettingsView({
                           Non-Blocking Live Voice Tool Control
                         </div>
                         <p className="text-xs text-zinc-500">
-                          Lets Gemini Live execute batched run_steps, clicks, and browser CDP commands asynchronously while you continue speaking.
+                          Lets Gemini Live execute desktop, browser CDP, shell, clipboard, and batched run_steps actions asynchronously while you continue speaking.
                         </p>
                       </div>
                       <input
@@ -551,6 +583,204 @@ export function SettingsView({
                         className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
                       />
                     </label>
+
+                    <label
+                      htmlFor="voice-live-output-muted"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Mute AI Voice Output (Silent Mode)
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Mutes the model&apos;s spoken audio replies while keeping Live listening, screen observation, text transcripts, and desktop control active.
+                        </p>
+                      </div>
+                      <input
+                        id="voice-live-output-muted"
+                        type="checkbox"
+                        checked={liveOutputMuted}
+                        onChange={(e) => setLiveOutputMuted(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Optional Post-Install Local ASR (Offline Voice Commands) */}
+                  <div
+                    data-testid="local-asr-section"
+                    className="space-y-4 pt-2"
+                  >
+                    <div>
+                      <h3 className="font-display text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                        Optional Local Speech Recognition (Post-Install)
+                      </h3>
+                      <p className="text-xs text-zinc-500 mt-0.5">
+                        Not bundled in the installer (0 MB upfront). Download an optional quantized Whisper model to speak desktop commands with any provider (Ollama, Claude, OpenAI, or Gemini) without cloud voice streaming.
+                      </p>
+                    </div>
+
+                    <div className="divide-y divide-zinc-200/80 dark:divide-white/[0.07] border-y border-zinc-200/80 dark:border-white/[0.07]">
+                      <label
+                        htmlFor="voice-local-asr-enabled"
+                        className="py-3.5 flex items-start justify-between gap-4 cursor-pointer"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                            Use Local ASR for Voice Commands
+                          </div>
+                          <p className="text-xs text-zinc-500">
+                            Switches the Voice button to local speech-to-command so it works with any active model, no Google AI key required.
+                          </p>
+                        </div>
+                        <input
+                          id="voice-local-asr-enabled"
+                          data-testid="local-asr-enabled-toggle"
+                          type="checkbox"
+                          checked={localAsrEnabled}
+                          onChange={(e) => setLocalAsrEnabled(e.target.checked)}
+                          className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                        />
+                      </label>
+
+                      <label
+                        htmlFor="voice-local-asr-auto-execute"
+                        className="py-3.5 flex items-start justify-between gap-4 cursor-pointer"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                            Auto-Run Spoken Commands
+                          </div>
+                          <p className="text-xs text-zinc-500">
+                            Automatically sends transcribed speech to OmniDesk so it executes actions immediately. Turn off to review text in the composer first.
+                          </p>
+                        </div>
+                        <input
+                          id="voice-local-asr-auto-execute"
+                          type="checkbox"
+                          checked={localAsrAutoExecute}
+                          onChange={(e) => setLocalAsrAutoExecute(e.target.checked)}
+                          className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between text-[11px] text-zinc-500">
+                        <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                          Downloadable Local Models
+                        </span>
+                        <span className="font-mono">
+                          {localAsr.nativeEngineAvailable
+                            ? `Engine: ${localAsr.nativeEngineBinary}`
+                            : 'Browser speech fallback ready (install whisper-cli for 100% offline decoding)'}
+                        </span>
+                      </div>
+
+                      <div className="divide-y divide-zinc-200/80 dark:divide-white/[0.07] border border-zinc-200/80 dark:border-white/[0.08] rounded-xl overflow-hidden bg-zinc-50/40 dark:bg-white/[0.015]">
+                        {localAsr.models.map((model) => {
+                          const isSelected = localAsr.selectedModelId === model.id;
+                          const isDownloading = model.status === 'downloading';
+                          const isInstalled = model.status === 'installed';
+                          const anotherDownloading =
+                            Boolean(localAsr.activeDownloadId) &&
+                            localAsr.activeDownloadId !== model.id;
+
+                          return (
+                            <div
+                              key={model.id}
+                              data-testid={`local-asr-model-${model.id}`}
+                              className="px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                            >
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs">
+                                  <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                                    {model.name}
+                                  </span>
+                                  <span className="font-mono text-[11px] text-zinc-500">
+                                    ~{model.sizeMb} MB · {model.language}
+                                  </span>
+                                  {isInstalled && (
+                                    <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                                      · Installed{isSelected ? ' (Selected)' : ''}
+                                    </span>
+                                  )}
+                                  {isDownloading && (
+                                    <span className="font-mono text-[11px] text-sky-600 dark:text-sky-400">
+                                      · Downloading {model.progressPercent}%
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[11.5px] text-zinc-500">
+                                  {model.description}
+                                </p>
+                                {model.error && (
+                                  <p className="text-[11px] text-red-600 dark:text-red-400">
+                                    {model.error}
+                                  </p>
+                                )}
+                                {isDownloading && (
+                                  <div className="w-full max-w-xs h-1.5 rounded-full bg-zinc-200 dark:bg-white/[0.08] overflow-hidden mt-1">
+                                    <div
+                                      className="h-full bg-sky-500 transition-all duration-150"
+                                      style={{ width: `${Math.max(4, model.progressPercent)}%` }}
+                                    />
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {isDownloading ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => void onCancelLocalAsr()}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                    Cancel
+                                  </button>
+                                ) : isInstalled ? (
+                                  <>
+                                    {!isSelected && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setLocalAsrModelId(model.id);
+                                          void onSelectLocalAsr(model.id);
+                                        }}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                                      >
+                                        <Check className="w-3.5 h-3.5" />
+                                        Use
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => void onDeleteLocalAsr(model.id)}
+                                      aria-label={`Remove ${model.name}`}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      Remove
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={anotherDownloading}
+                                    onClick={() => void onDownloadLocalAsr(model.id)}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white text-xs font-medium disabled:opacity-40 transition-colors"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    Download
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}

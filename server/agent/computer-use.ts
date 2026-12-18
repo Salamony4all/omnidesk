@@ -86,12 +86,12 @@ export function resolveDesktopCoordinates(params: {
   const safeH = Math.max(1, Math.round(virtualBounds?.height || resolution.height || 1080));
   const space = String(params.coordSpace || 'screen_px').toLowerCase();
 
-  if (space === 'norm_1000' || space === 'normalized' || space === 'norm') {
+  if (space === 'norm_1000' || space === 'normalized_1000' || space === 'normalized' || space === 'norm') {
     const pt = denormalizeComputerUseCoords(params.x, params.y, resolution, virtualBounds);
     return { ...pt, coordSpaceUsed: 'norm_1000' };
   }
 
-  if (space === 'image_px' || space === 'screenshot_px') {
+  if (space === 'image_px' || space === 'screenshot_px' || space === 'screenshot') {
     const imgW = Math.max(1, Math.round(params.screenshotSize?.width || safeW));
     const imgH = Math.max(1, Math.round(params.screenshotSize?.height || safeH));
     const rx = Math.min(imgW, Math.max(0, Number.isFinite(params.x) ? params.x : 0)) / imgW;
