@@ -1,4 +1,4 @@
-## OmniDesk MCP v1.4.5
+## OmniDesk MCP v1.4.6
 
 ### Prioritized Google Model Selection & Automatic Fallback
 
@@ -19,6 +19,6 @@
 
 ### Update on Windows
 
-**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.4.5.exe`.
+**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.4.6.exe`.
 
-**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.4.5.exe`.
+**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.4.6.exe`.

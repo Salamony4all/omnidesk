@@ -71,7 +71,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.4.5';
+export const OMNIDESK_VERSION = '1.4.6';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -156,7 +156,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.5 — Prioritized Google Free-tier model selection & automatic multi-model fallback with cooldowns and fast thinking tuning, opt-in RAM-only Local Rolling Screen Buffer (0 idle tokens), Gemini Computer Use HTTP 400 (image/png) fix, compact active throbber capsule with hover-to-expand controls, refined screen edge glow, and wired Live Voice + optional Local ASR.',
+        'OmniDesk MCP v1.4.6 — Prioritized Google Free-tier model selection & automatic multi-model fallback with cooldowns and fast thinking tuning, opt-in RAM-only Local Rolling Screen Buffer (0 idle tokens) with permission check, Windows-safe Local ASR file cleanup, Gemini Computer Use HTTP 400 (image/png) fix, compact active throbber capsule, and wired Live Voice.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

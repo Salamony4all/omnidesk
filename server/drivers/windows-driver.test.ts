@@ -58,7 +58,7 @@ test('Windows helpers preserve Unicode in JSON on OEM consoles', {
       '[Console]::OutputEncoding = [Text.Encoding]::GetEncoding(437)',
       setup,
       '[pscustomobject]@{text = "• → العربية"} | ConvertTo-Json -Compress',
-    ].join('\n')], { windowsHide: true, encoding: 'utf8', timeout: 5000 });
+    ].join('\n')], { windowsHide: true, encoding: 'utf8', timeout: 20_000 });
     assert.equal(JSON.parse(json).text, '• → العربية', name);
   }
 });

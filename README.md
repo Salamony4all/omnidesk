@@ -1,4 +1,4 @@
-# OmniDesk MCP (v1.4.5)
+# OmniDesk MCP (v1.4.6)
 
 OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), and manage screen sharing from a minimal floating capsule.
 
@@ -6,8 +6,8 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.5.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.5/OmniDesk-MCP-Setup-1.4.5.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.5.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.5/OmniDesk-MCP-Portable-1.4.5.exe) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.6.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.6/OmniDesk-MCP-Setup-1.4.6.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.6.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.6/OmniDesk-MCP-Portable-1.4.6.exe) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -16,7 +16,7 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 For an installed copy, open **Settings → Updates & Shell → Check Updates**. Choose **Download**, wait for the download to finish, then select **Restart & Install** after active tasks finish. If you use the portable edition, close it and replace the executable with the new portable download.
 
-## What's New in v1.4.5
+## What's New in v1.4.6
 
 - **Prioritized Google free-tier model selection & automatic fallback.** Under a Free Google AI key, OmniDesk prioritizes high-limit fast models first (`gemini-3.5-flash-lite`, `gemini-2.5-flash-lite`, `gemini-helium`, `gemini-3.5-flash`, `gemini-2.5-flash`, `gemini-3.8-flash`, `gemini-4-hydrogen`) and automatically falls back down the chain on `429` limits, `503` high demand, or slow timeouts all the way to strictly limited Pro/flagship models (`gemini-2.5-pro`, `gemini-3.1-pro-preview`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`) at the end, with short per-model cooldowns.
 - **Opt-in Local Rolling Screen Buffer (RAM-only · 0 idle tokens).** Enable under **Settings → Automation & Safety** (with one-click screen-capture permission verification) to watch changed frames locally in RAM (max 4 keyframes, 45s TTL, never written to disk, zero API tokens while idle) for instant capture latency and temporal recall when you ask *"what just happened?"*.
@@ -71,4 +71,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.5`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.5.exe`.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.6`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.6.exe`.

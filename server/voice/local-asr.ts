@@ -154,6 +154,52 @@ export function cleanWhisperOutput(raw: string): string {
     .trim();
 }
 
+async function closeWriteStream(writer: fs.WriteStream, abort: boolean): Promise<void> {
+  if (writer.closed) return;
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const done = (err?: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (err && !abort) reject(err);
+      else resolve();
+    };
+    const timer = setTimeout(() => done(), 2000);
+    timer.unref?.();
+    writer.once('close', () => done());
+    writer.once('error', (err) => done(err));
+    try {
+      if (abort) {
+        writer.destroy();
+      } else {
+        writer.end();
+      }
+    } catch (err) {
+      done(err);
+    }
+  });
+}
+
+async function unlinkWithRetry(filePath: string, retries = 6): Promise<void> {
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') return;
+      if (attempt < retries && (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')) {
+        await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
+        continue;
+      }
+      return;
+    }
+  }
+}
+
 export class LocalAsrManager extends EventEmitter {
   private readonly modelsDir: string;
   private readonly fetcher: typeof fetch;
@@ -342,50 +388,54 @@ export class LocalAsrManager extends EventEmitter {
 
       fs.mkdirSync(this.modelsDir, { recursive: true });
       writer = fs.createWriteStream(partPath);
-      const reader = response.body.getReader();
+      let reader: ReadableStreamDefaultReader<Uint8Array> | null = response.body.getReader();
       let bytesDownloaded = 0;
       let lastEmitAt = 0;
       let lastEmitPercent = -1;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (!value || value.byteLength === 0) continue;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
 
-        bytesDownloaded += value.byteLength;
-        if (bytesDownloaded > entry.maxBytes) {
-          throw new Error(`Downloaded payload exceeded size cap (${entry.maxBytes} bytes).`);
+          bytesDownloaded += value.byteLength;
+          if (bytesDownloaded > entry.maxBytes) {
+            throw new Error(`Downloaded payload exceeded size cap (${entry.maxBytes} bytes).`);
+          }
+
+          if (!writer.write(Buffer.from(value))) {
+            await new Promise<void>((resolve) => writer!.once('drain', resolve));
+          }
+
+          const now = Date.now();
+          const percent = Math.min(99, Math.round((bytesDownloaded / Math.max(totalBytes, 1)) * 100));
+          if (now - lastEmitAt >= 150 || percent >= lastEmitPercent + 3) {
+            lastEmitAt = now;
+            lastEmitPercent = percent;
+            this.modelStates.set(entry.id, {
+              id: entry.id,
+              name: entry.name,
+              language: entry.language,
+              sizeMb: entry.sizeMb,
+              description: entry.description,
+              status: 'downloading',
+              progressPercent: percent,
+              bytesDownloaded,
+              totalBytes,
+              error: null,
+            });
+            this.emitState();
+          }
         }
-
-        if (!writer.write(Buffer.from(value))) {
-          await new Promise<void>((resolve) => writer!.once('drain', resolve));
-        }
-
-        const now = Date.now();
-        const percent = Math.min(99, Math.round((bytesDownloaded / Math.max(totalBytes, 1)) * 100));
-        if (now - lastEmitAt >= 150 || percent >= lastEmitPercent + 3) {
-          lastEmitAt = now;
-          lastEmitPercent = percent;
-          this.modelStates.set(entry.id, {
-            id: entry.id,
-            name: entry.name,
-            language: entry.language,
-            sizeMb: entry.sizeMb,
-            description: entry.description,
-            status: 'downloading',
-            progressPercent: percent,
-            bytesDownloaded,
-            totalBytes,
-            error: null,
-          });
-          this.emitState();
+      } finally {
+        if (reader) {
+          await reader.cancel().catch(() => {});
+          reader = null;
         }
       }
 
-      await new Promise<void>((resolve, reject) => {
-        writer!.on('error', reject);
-        writer!.end(() => resolve());
-      });
+      await closeWriteStream(writer, false);
       writer = null;
 
       if (bytesDownloaded < this.minModelBytes) {
@@ -413,17 +463,10 @@ export class LocalAsrManager extends EventEmitter {
       return this.getState();
     } catch (err) {
       if (writer) {
-        try {
-          writer.destroy();
-        } catch {
-          // ignore close errors
-        }
+        await closeWriteStream(writer, true);
+        writer = null;
       }
-      try {
-        if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
-      } catch {
-        // ignore cleanup errors
-      }
+      await unlinkWithRetry(partPath);
       const aborted = controller.signal.aborted;
       const message = aborted
         ? null

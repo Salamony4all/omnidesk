@@ -52,7 +52,7 @@ test('LocalAsrManager exposes curated catalog and rejects non-allowlisted model 
     assert.throws(() => mgr.selectModel('../evil'), /Unknown Local ASR model/);
     assert.throws(() => mgr.deleteModel('https://evil.example/model.bin'), /Unknown Local ASR model/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -115,7 +115,7 @@ test('LocalAsrManager downloads model with progress, persists on disk, transcrib
     assert.equal(tinyAfter?.status, 'not_installed');
     assert.equal(fs.existsSync(tiny!.localPath!), false);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -141,7 +141,7 @@ test('LocalAsrManager cancels in-flight download and removes partial file', asyn
     const files = fs.readdirSync(afterCancel.modelsDir);
     assert.equal(files.length, 0, 'Partial .part file must be cleaned up on cancel');
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 

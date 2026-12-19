@@ -1,6 +1,6 @@
 {
   "name": "omnidesk-mcp-desktop",
-  "version": "1.4.5",
+  "version": "1.4.6",
   "description": "Windows 11 Desktop Shell, System Tray, NSIS Installer & GitHub Releases Auto-Updater for OmniDesk MCP",
   "private": true,
   "main": "dist-electron/main.js",

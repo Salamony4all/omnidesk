@@ -75,8 +75,9 @@ test('OmniDeskRuntime delegate_desktop_task executes multi-step child tools and 
   const prevDataDir = process.env.OMNIDESK_DATA_DIR;
   const tempData = await fs.mkdtemp(path.join(os.tmpdir(), 'omnidesk-rt-test-'));
   process.env.OMNIDESK_DATA_DIR = tempData;
+  let runtime: OmniDeskRuntime | null = null;
   try {
-    const runtime = new OmniDeskRuntime(3999);
+    runtime = new OmniDeskRuntime(3999);
     runtime.updateSettings({ safetyPolicy: 'full', noVision: true });
     runtime.windowsDriver.setNativeCaptureProvider(async () => ({
       activeWindow: 'Test App',
@@ -134,8 +135,9 @@ test('OmniDeskRuntime delegate_desktop_task executes multi-step child tools and 
     assert.deepEqual(invoked, ['exists:true', 'blocked:true']);
     assert.equal(res.report, 'Delegated multi-step check completed.');
   } finally {
+    runtime?.dispose();
     if (prevDataDir === undefined) delete process.env.OMNIDESK_DATA_DIR;
     else process.env.OMNIDESK_DATA_DIR = prevDataDir;
-    await fs.rm(tempData, { recursive: true, force: true });
+    await fs.rm(tempData, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
