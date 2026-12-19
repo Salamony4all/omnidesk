@@ -32,6 +32,8 @@ const BASE_SETTINGS: WorkerSettings = {
   hostMode: 'direct',
   noVision: true,
   autoObserveScreen: false,
+  localScreenBufferEnabled: false,
+  localScreenBufferMaxFrames: 4,
   coSupportCursor: false,
   autoCompactSessions: true,
   hardStopped: false,

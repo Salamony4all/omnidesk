@@ -6,6 +6,11 @@
 - **Automatic multi-model fallback & per-model cooldowns:** When a model hits `429` rate limits, `503` high demand, timeouts, or `404`/tier restrictions (even mid-task), OmniDesk automatically switches to the next prioritized model on your key, cools down the failed model briefly so subsequent turns skip it immediately, and streams the model switch live in the capsule.
 - **Per-model fast thinking tuning:** Applies `minimal` thinking on `gemini-3.5-flash-lite` and `gemini-helium`, and `low` thinking on `gemini-3.8-flash` / `gemini-3.5-flash` / `gemini-4-*`, preventing 30s+ stalls on simple prompts.
 
+### Opt-In Local Rolling Screen Buffer (RAM-Only · 0 Idle Tokens)
+
+- **Zero-token-idle screen awareness:** Enable **Local Rolling Screen Buffer** under **Settings → Automation & Safety** (plus one-click **Verify Screen Permission**) to locally buffer only the last 4 changed frames in RAM (45s TTL, never written to disk, 0 API tokens while idle).
+- **Instant capture & temporal recall:** Gives 0ms screen capture on chat and automatically attaches 1–2 prior changed keyframes only when you ask about something that just changed or flashed (such as *"what just happened?"*), spending zero extra tokens on normal prompts.
+
 ### Gemini Computer Use Protocol Fix
 
 - **In-memory `image/png` responses for Computer Use models:** Fixed the HTTP `400 Computer Use Model requires function response to contain an image of mime_type image/png` error on `gemini-3.5-flash-lite`, `gemini-4-*`, `gemini-3.8-flash`, and `computer-use-preview`. Native Computer Use actions now capture a fast in-memory PNG post-action frame (never written to disk) while keeping fast JPEG for normal chat and Live Screen.

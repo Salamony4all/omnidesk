@@ -377,6 +377,8 @@ export interface WorkerSettings {
   safetyPolicy: SafetyPolicy;
   noVision: boolean;
   autoObserveScreen: boolean;
+  localScreenBufferEnabled: boolean;
+  localScreenBufferMaxFrames: number;
   coSupportCursor: boolean;
   autoCompactSessions: boolean;
   hardStopped: boolean;

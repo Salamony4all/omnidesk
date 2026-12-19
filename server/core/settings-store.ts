@@ -15,6 +15,8 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
   safetyPolicy: 'confirm_risky',
   noVision: false,
   autoObserveScreen: true,
+  localScreenBufferEnabled: false,
+  localScreenBufferMaxFrames: 4,
   coSupportCursor: true,
   autoCompactSessions: true,
   hardStopped: false,
@@ -56,6 +58,14 @@ export class SettingsStore {
       ...this.persisted,
       noVision: visionForcedDisabledByEnv || Boolean(this.persisted.noVision),
       autoObserveScreen: this.persisted.autoObserveScreen !== false,
+      localScreenBufferEnabled:
+        !visionForcedDisabledByEnv &&
+        !this.persisted.noVision &&
+        Boolean(this.persisted.localScreenBufferEnabled),
+      localScreenBufferMaxFrames: Math.min(
+        Math.max(Math.round(Number(this.persisted.localScreenBufferMaxFrames) || 4), 2),
+        8,
+      ),
       coSupportCursor: this.persisted.coSupportCursor !== false,
       autoCompactSessions: this.persisted.autoCompactSessions !== false,
       hardStopped: Boolean(this.persisted.hardStopped),
@@ -93,6 +103,11 @@ export class SettingsStore {
       Number.isFinite(parsedMaxSteps) && parsedMaxSteps === 0
         ? 0
         : Math.min(Math.max(Math.round(parsedMaxSteps) || 50, 1), 200);
+    next.localScreenBufferEnabled = !next.noVision && Boolean(next.localScreenBufferEnabled);
+    const parsedBufFrames = Number(next.localScreenBufferMaxFrames);
+    next.localScreenBufferMaxFrames = Number.isFinite(parsedBufFrames)
+      ? Math.min(Math.max(Math.round(parsedBufFrames), 2), 8)
+      : 4;
     next.voice.idleTimeoutSec = Math.min(
       Math.max(Number(next.voice.idleTimeoutSec) || 60, 15),
       600,

@@ -54,6 +54,7 @@ export interface WorkerPromptInput {
   settings: WorkerSettings;
   providerStore?: ProviderStore;
   snapshot?: DesktopSnapshot | null;
+  priorScreenDataUrls?: string[];
   userAttachments?: ChatImageAttachment[];
   history?: ConversationTurn[];
   sessionMemory?: string;
@@ -181,6 +182,10 @@ function collectInitialImages(input: WorkerPromptInput): Array<{ mimeType: strin
   const imgs: Array<{ mimeType: string; base64: string }> = [];
   for (const att of input.userAttachments ?? []) {
     const parsed = parseScreenshotDataUrl(att?.dataUrl);
+    if (parsed) imgs.push(parsed);
+  }
+  for (const priorUrl of input.priorScreenDataUrls ?? []) {
+    const parsed = parseScreenshotDataUrl(priorUrl);
     if (parsed) imgs.push(parsed);
   }
   const liveSnap = parseScreenshotDataUrl(input.snapshot?.screenshotDataUrl);

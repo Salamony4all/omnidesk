@@ -76,6 +76,13 @@ export function SettingsView({
   const [channel, setChannel] = useState(settings.updates.channel);
   const [launchAtStartup, setLaunchAtStartup] = useState(settings.updates.launchAtStartup);
   const [autoObserveScreen, setAutoObserveScreen] = useState(settings.autoObserveScreen !== false);
+  const [localScreenBufferEnabled, setLocalScreenBufferEnabled] = useState(
+    Boolean(settings.localScreenBufferEnabled),
+  );
+  const [screenVerifyBusy, setScreenVerifyBusy] = useState(false);
+  const [screenVerifyResult, setScreenVerifyResult] = useState<{ ok: boolean; message: string } | null>(
+    null,
+  );
   const [coSupportCursor, setCoSupportCursor] = useState(settings.coSupportCursor !== false);
   const [autoCompactSessions, setAutoCompactSessions] = useState(
     settings.autoCompactSessions !== false,
@@ -102,10 +109,31 @@ export function SettingsView({
     setChannel(settings.updates.channel);
     setLaunchAtStartup(settings.updates.launchAtStartup);
     setAutoObserveScreen(settings.autoObserveScreen !== false);
+    setLocalScreenBufferEnabled(Boolean(settings.localScreenBufferEnabled));
     setCoSupportCursor(settings.coSupportCursor !== false);
     setAutoCompactSessions(settings.autoCompactSessions !== false);
     setNoVision(settings.noVision);
   }, [settings]);
+
+  const handleVerifyScreenPermission = async () => {
+    setScreenVerifyBusy(true);
+    setScreenVerifyResult(null);
+    try {
+      const res = await fetch('/api/screen-buffer/verify', { method: 'POST' });
+      const data = await res.json();
+      setScreenVerifyResult({
+        ok: Boolean(data.ok),
+        message: String(data.message || (data.ok ? 'Screen capture verified.' : 'Verification failed.')),
+      });
+    } catch {
+      setScreenVerifyResult({
+        ok: false,
+        message: 'Unable to reach local OmniDesk server to verify screen capture.',
+      });
+    } finally {
+      setScreenVerifyBusy(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -121,6 +149,7 @@ export function SettingsView({
     await onSaveSettings({
       hostMode,
       autoObserveScreen,
+      localScreenBufferEnabled: noVision ? false : localScreenBufferEnabled,
       coSupportCursor,
       autoCompactSessions,
       noVision,
@@ -293,6 +322,58 @@ export function SettingsView({
                         className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
                       />
                     </label>
+
+                    <div className="py-4 space-y-2.5">
+                      <label
+                        htmlFor="local-screen-buffer-toggle"
+                        className="flex items-start justify-between gap-4 cursor-pointer"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                            Local Rolling Screen Buffer (RAM-Only · 0 Idle Tokens)
+                          </div>
+                          <p className="text-xs text-zinc-500">
+                            Watches your screen locally in RAM (~1 check every 2s, keeping only the last 4 changed frames for 45s — never written to disk, zero API tokens while idle). Gives instant capture and lets you ask “what just happened?” with 1–3 frames sent only when you ask.
+                          </p>
+                        </div>
+                        <input
+                          id="local-screen-buffer-toggle"
+                          type="checkbox"
+                          checked={
+                            localScreenBufferEnabled &&
+                            !(noVision || settings.keyStatus.visionForcedDisabledByEnv)
+                          }
+                          disabled={noVision || settings.keyStatus.visionForcedDisabledByEnv}
+                          onChange={(e) => setLocalScreenBufferEnabled(e.target.checked)}
+                          className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 disabled:opacity-60 shrink-0"
+                        />
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          disabled={
+                            screenVerifyBusy ||
+                            noVision ||
+                            settings.keyStatus.visionForcedDisabledByEnv
+                          }
+                          onClick={handleVerifyScreenPermission}
+                          className="px-2.5 py-1 text-xs font-medium rounded-md border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.05] disabled:opacity-50 transition-colors"
+                        >
+                          {screenVerifyBusy ? 'Checking...' : 'Verify Screen Permission'}
+                        </button>
+                        {screenVerifyResult && (
+                          <span
+                            className={`text-xs ${
+                              screenVerifyResult.ok
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {screenVerifyResult.message}
+                          </span>
+                        )}
+                      </div>
+                    </div>
 
                     <label
                       htmlFor="co-support-cursor-toggle"

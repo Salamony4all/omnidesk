@@ -22,6 +22,7 @@ import {
 } from '../../shared/action-stream.ts';
 import { PriorityArbiter } from './arbiter.ts';
 import { AuditLogger } from './audit-log.ts';
+import { ScreenRingBuffer } from './screen-ring-buffer.ts';
 import { SettingsStore } from './settings-store.ts';
 import { ProviderStore } from './provider-store.ts';
 import { SessionStore } from './session-store.ts';
@@ -109,6 +110,7 @@ export class OmniDeskRuntime extends EventEmitter {
   readonly cdpDriver: BrowserCdpDriver;
   readonly workerBrain: WorkerBrain;
   readonly localAsr: LocalAsrManager;
+  readonly screenRingBuffer: ScreenRingBuffer;
 
   private readonly httpPort: number;
   private liveActions: LiveActionStep[] = [];
@@ -116,6 +118,8 @@ export class OmniDeskRuntime extends EventEmitter {
   private lastVerification: VerificationOutcome | null = null;
   private updateState: UpdateState;
   private desktopUpdateHandlers: DesktopUpdateHandlers | null = null;
+  private screenBufferTimer: ReturnType<typeof setInterval> | null = null;
+  private screenBufferTickInFlight = false;
 
   constructor(httpPort: number) {
     super();
@@ -139,6 +143,9 @@ export class OmniDeskRuntime extends EventEmitter {
     this.localAsr = new LocalAsrManager({
       selectedModelId: initial.voice.localAsrModelId,
     });
+    this.screenRingBuffer = new ScreenRingBuffer({
+      maxFrames: initial.localScreenBufferMaxFrames,
+    });
     this.localAsr.on('state', (asrState) => {
       this.broadcast('local_asr', asrState);
     });
@@ -149,7 +156,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.5 — Prioritized Google Free-tier model selection & automatic multi-model fallback with cooldowns and fast thinking tuning, Gemini Computer Use HTTP 400 (image/png) fix, compact active throbber capsule with hover-to-expand controls, refined screen edge glow, and wired Live Voice + optional Local ASR.',
+        'OmniDesk MCP v1.4.5 — Prioritized Google Free-tier model selection & automatic multi-model fallback with cooldowns and fast thinking tuning, opt-in RAM-only Local Rolling Screen Buffer (0 idle tokens), Gemini Computer Use HTTP 400 (image/png) fix, compact active throbber capsule with hover-to-expand controls, refined screen edge glow, and wired Live Voice + optional Local ASR.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -183,6 +190,145 @@ export class OmniDeskRuntime extends EventEmitter {
         this.pushSystemMessage(`Stopped: ${reason}`);
       }
     });
+
+    this.syncLocalScreenBufferLoop();
+  }
+
+  /**
+   * Starts or stops the local RAM-only rolling screen buffer sampler (0 idle API tokens).
+   * Immediately clears all frames from RAM when disabled, hard-stopped, or under NO_VISION.
+   */
+  syncLocalScreenBufferLoop(): void {
+    const settings = this.getSettings();
+    const noVision = isVisionDisabled(settings.noVision);
+    this.screenRingBuffer.updateConfig({ maxFrames: settings.localScreenBufferMaxFrames });
+
+    const canSample =
+      settings.localScreenBufferEnabled &&
+      !noVision &&
+      !settings.hardStopped &&
+      (this.windowsDriver.getRuntimeMode() !== 'unix-host' ||
+        this.windowsDriver.hasNativeCaptureProvider());
+
+    if (!canSample) {
+      if (this.screenBufferTimer) {
+        clearInterval(this.screenBufferTimer);
+        this.screenBufferTimer = null;
+      }
+      if (!settings.localScreenBufferEnabled || noVision || settings.hardStopped) {
+        this.screenRingBuffer.clear();
+      }
+      return;
+    }
+
+    if (this.screenBufferTimer) return;
+
+    const timer = setInterval(() => {
+      void this.sampleScreenIntoRingBuffer();
+    }, 2000);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+    this.screenBufferTimer = timer;
+  }
+
+  private async sampleScreenIntoRingBuffer(): Promise<void> {
+    if (this.screenBufferTickInFlight) return;
+    const settings = this.getSettings();
+    if (
+      !settings.localScreenBufferEnabled ||
+      isVisionDisabled(settings.noVision) ||
+      settings.hardStopped
+    ) {
+      this.syncLocalScreenBufferLoop();
+      return;
+    }
+    // Never compete with active foreground automation or MCP host control
+    if (this.arbiter.getState().activeController !== 'idle') {
+      return;
+    }
+    this.screenBufferTickInFlight = true;
+    try {
+      const snap = await Promise.race([
+        this.windowsDriver.getDesktopState({
+          include_ui_tree: false,
+          include_screenshot: true,
+          no_vision: false,
+        }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+      ]);
+      if (snap?.screenshotDataUrl) {
+        this.screenRingBuffer.ingest(snap);
+      }
+    } catch {
+      // Non-fatal; retry on next local tick
+    } finally {
+      this.screenBufferTickInFlight = false;
+    }
+  }
+
+  /**
+   * One-click screen capture permission check (like Windows Graphics Capture setup).
+   * Captures one in-memory frame without saving to disk and seeds the RAM buffer if enabled.
+   */
+  async verifyScreenCapturePermission(): Promise<{ ok: boolean; message: string }> {
+    const settings = this.getSettings();
+    if (isVisionDisabled(settings.noVision)) {
+      return {
+        ok: false,
+        message: 'Screenshots are disabled by NO_VISION. Uncheck NO_VISION first to verify screen capture.',
+      };
+    }
+    const env = this.windowsDriver.getRuntimeMode();
+    if (env === 'unix-host' && !this.windowsDriver.hasNativeCaptureProvider()) {
+      return {
+        ok: false,
+        message:
+          'Screen capture requires the Windows desktop app (running on Linux preview host right now).',
+      };
+    }
+
+    try {
+      const snap = await Promise.race([
+        this.windowsDriver.getDesktopState({
+          include_ui_tree: false,
+          include_screenshot: true,
+          no_vision: false,
+        }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+      ]);
+      if (snap?.screenshotDataUrl) {
+        if (settings.localScreenBufferEnabled) {
+          this.screenRingBuffer.ingest(snap, { force: true });
+        }
+        return {
+          ok: true,
+          message: `Screen capture verified (${snap.resolution.width}×${snap.resolution.height}, RAM-only — never saved to disk).`,
+        };
+      }
+      return {
+        ok: false,
+        message:
+          'Windows blocked screen capture or returned an empty frame. Check Windows Settings → Privacy & security → Screen capture / Graphics capture.',
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to verify screen capture permission.',
+      };
+    }
+  }
+
+  clearScreenRingBuffer(): void {
+    this.screenRingBuffer.clear();
+  }
+
+  dispose(): void {
+    if (this.screenBufferTimer) {
+      clearInterval(this.screenBufferTimer);
+      this.screenBufferTimer = null;
+    }
+    this.screenRingBuffer.clear();
   }
 
   getSettings(): WorkerSettings {
@@ -201,6 +347,7 @@ export class OmniDeskRuntime extends EventEmitter {
         // Ignore unknown model id
       }
     }
+    this.syncLocalScreenBufferLoop();
     this.broadcast('settings', updated);
     this.emit('settings_changed', updated);
     if (updated.autoCompactSessions) {
@@ -225,12 +372,14 @@ export class OmniDeskRuntime extends EventEmitter {
   triggerHardStop(reason = 'Hard Stop activated via Floating Pill'): void {
     this.settingsStore.update({ hardStopped: true });
     this.arbiter.triggerHardStop(reason);
+    this.syncLocalScreenBufferLoop();
     this.broadcast('settings', this.getSettings());
   }
 
   resumeFromHardStop(): void {
     this.settingsStore.update({ hardStopped: false });
     this.arbiter.resumeFromHardStop();
+    this.syncLocalScreenBufferLoop();
     this.broadcast('settings', this.getSettings());
     this.pushSystemMessage('Hard Stop cleared. OmniDesk automation resumed.');
   }
@@ -1616,13 +1765,47 @@ export class OmniDeskRuntime extends EventEmitter {
    * screenshot unless NO_VISION is enabled) for automatic chat context on Windows
    * without blocking on a full UIAutomation crawl of OmniDesk's own window.
    */
-  private async captureChatScreenContext(noVision: boolean): Promise<{
+  private async captureChatScreenContext(
+    noVision: boolean,
+    useRollingBuffer = false,
+  ): Promise<{
     snapshot: ReturnType<WindowsDesktopDriver['getLastSnapshot']>;
     contextText: string;
   }> {
     const env = this.windowsDriver.getRuntimeMode();
     if (env === 'unix-host' && !this.windowsDriver.hasNativeCaptureProvider()) {
       return { snapshot: null, contextText: '' };
+    }
+
+    // Fast path: if the RAM-only rolling buffer has a fresh frame (<2.5s old),
+    // return it immediately with zero capture delay.
+    if (useRollingBuffer && !noVision) {
+      const fresh = this.screenRingBuffer.getFreshLatest(2500);
+      if (fresh) {
+        const bufferedSnap = {
+          timestamp: fresh.capturedAt,
+          environment: env,
+          activeWindow: fresh.activeWindow,
+          windows: fresh.windows,
+          uiTree: [],
+          screenshotDataUrl: fresh.screenshotDataUrl,
+          screenshotSize: fresh.screenshotSize,
+          resolution: fresh.resolution,
+          virtualBounds: fresh.virtualBounds,
+        };
+        const windowTitles = fresh.windows
+          .slice(0, 12)
+          .map((w) => `${w.focused ? '[ACTIVE] ' : ''}${w.title} (${w.processName})`)
+          .join('; ');
+        const contextText = [
+          `Live desktop (physical ${fresh.resolution.width}x${fresh.resolution.height}; for screenshot clicks use coord_space="norm_1000" on 0..1000 grid):`,
+          `Active window: ${wrapUntrustedScreenData(fresh.activeWindow)}`,
+          windowTitles ? `Open windows: ${wrapUntrustedScreenData(windowTitles)}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+        return { snapshot: bufferedSnap, contextText };
+      }
     }
 
     try {
@@ -1636,6 +1819,9 @@ export class OmniDeskRuntime extends EventEmitter {
       ]);
       if (!snap) {
         return { snapshot: this.windowsDriver.getLastSnapshot(), contextText: '' };
+      }
+      if (useRollingBuffer && !noVision && snap.screenshotDataUrl) {
+        this.screenRingBuffer.ingest(snap, { force: true });
       }
       this.broadcast('snapshot', snap);
 
@@ -1718,24 +1904,48 @@ export class OmniDeskRuntime extends EventEmitter {
       const settings = this.getSettings();
       const noVision = isVisionDisabled(settings.noVision);
       const provPub = this.providerStore.getPublicState();
-      const activeModel = provPub.activeModel || settings.geminiModel || 'gemini-4-hydrogen';
+      const activeModel = provPub.activeModel || settings.geminiModel || 'gemini-3.5-flash-lite';
       const isCuModel =
         provPub.activeProvider === 'google' && isDedicatedComputerUseModel(activeModel);
+      const useRollingBuffer = Boolean(settings.localScreenBufferEnabled) && !noVision;
 
-      // Automatically observe live screen on Windows when autoObserveScreen is enabled
+      // Automatically observe live screen on Windows when autoObserveScreen / rolling buffer is enabled
       // (or always when running a dedicated Computer Use model)
       let snapshot = noVision ? null : this.windowsDriver.getLastSnapshot();
       let screenContextText = '';
-      if (settings.autoObserveScreen || isCuModel) {
-        const observed = await this.captureChatScreenContext(noVision);
+      let priorScreenDataUrls: string[] = [];
+
+      if (settings.autoObserveScreen || useRollingBuffer || isCuModel) {
+        const observed = await this.captureChatScreenContext(noVision, useRollingBuffer);
         snapshot = noVision ? null : observed.snapshot;
         screenContextText = observed.contextText;
+      }
+
+      if (useRollingBuffer) {
+        const buffered = this.screenRingBuffer.selectContextForPrompt(prompt);
+        if (buffered.timelineText) {
+          screenContextText = [
+            screenContextText,
+            wrapUntrustedScreenData(buffered.timelineText),
+          ]
+            .filter(Boolean)
+            .join('\n');
+        }
+        if (buffered.usedTemporalHistory && buffered.priorFrames.length > 0) {
+          priorScreenDataUrls = buffered.priorFrames.map((f) => f.screenshotDataUrl);
+          screenContextText = [
+            screenContextText,
+            `Attached ${buffered.priorFrames.length} earlier changed screen frame(s) from the local RAM buffer before the current screen so you can see what just changed.`,
+          ]
+            .filter(Boolean)
+            .join('\n');
+        }
       }
 
       const systemInstruction = buildBackendSystemInstruction({
         environment: this.windowsDriver.getRuntimeMode(),
         noVision,
-        autoObserveScreen: settings.autoObserveScreen,
+        autoObserveScreen: settings.autoObserveScreen || useRollingBuffer,
         hasLiveScreenContext: Boolean(
           screenContextText || snapshot?.screenshotDataUrl || attachments.length > 0,
         ),
@@ -1746,6 +1956,7 @@ export class OmniDeskRuntime extends EventEmitter {
         settings,
         providerStore: this.providerStore,
         snapshot,
+        ...(priorScreenDataUrls.length > 0 ? { priorScreenDataUrls } : {}),
         userAttachments: attachments,
         history,
         sessionMemory,

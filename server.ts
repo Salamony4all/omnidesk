@@ -342,6 +342,17 @@ export async function startOmniDeskServer(options?: {
     }
   });
 
+  // Local RAM-only rolling screen buffer permission verification & manual wipe
+  app.post('/api/screen-buffer/verify', async (_req: Request, res: Response) => {
+    const result = await runtime.verifyScreenCapturePermission();
+    res.json(result);
+  });
+
+  app.post('/api/screen-buffer/clear', (_req: Request, res: Response) => {
+    runtime.clearScreenRingBuffer();
+    res.json({ ok: true });
+  });
+
   // Dynamic MCP Client Config Generator
   app.get('/api/mcp-configs', (req: Request, res: Response) => {
     const modeParam = req.query.mode === 'local-dev' ? 'local-dev' : 'installed-exe';
@@ -563,6 +574,9 @@ export async function startOmniDeskServer(options?: {
   );
 
   const close = async () => {
+    // 0) Stop background local rolling screen buffer and wipe RAM frames
+    runtime.dispose();
+
     // 1) Immediately terminate all active SSE streams and keep-alive timers
     for (const client of openSseClients) {
       clearInterval(client.keepAlive);
