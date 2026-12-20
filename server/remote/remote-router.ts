@@ -228,7 +228,24 @@ export function createRemoteControlRouter(
         return;
       }
 
+      const wantBinary =
+        req.query.format === 'binary' ||
+        (typeof req.headers.accept === 'string' &&
+          req.headers.accept.includes('image/') &&
+          !req.headers.accept.includes('application/json'));
+
       res.setHeader('ETag', etag);
+      if (wantBinary) {
+        res.setHeader('Content-Type', frame.mimeType);
+        res.setHeader('X-OmniDesk-Width', String(frame.width));
+        res.setHeader('X-OmniDesk-Height', String(frame.height));
+        res.setHeader('X-OmniDesk-Window', encodeURIComponent(frame.activeWindow || 'Desktop'));
+        res.setHeader('X-OmniDesk-Timestamp', frame.timestamp);
+        res.setHeader('X-OmniDesk-Hash', frame.hash);
+        res.send(Buffer.from(frame.base64, 'base64'));
+        return;
+      }
+
       res.json({
         ok: true,
         hash: frame.hash,
@@ -246,8 +263,8 @@ export function createRemoteControlRouter(
     }
   });
 
-  // Send an AI task from the phone
-  router.post('/chat', requireRemoteAuth, async (req: AuthenticatedRemoteRequest, res) => {
+  // Send an AI task from the phone (non-blocking 202 Accepted so mobile HTTP never times out)
+  router.post('/chat', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
     const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
     if (!prompt) {
       res.status(400).json({ ok: false, error: 'Message cannot be empty.' });
@@ -257,15 +274,43 @@ export function createRemoteControlRouter(
       res.status(400).json({ ok: false, error: 'Message exceeds maximum length (8,000 chars).' });
       return;
     }
-    try {
-      const msg = await runtime.handleConsoleChat(prompt, []);
-      res.json({ ok: true, message: msg });
-    } catch (err) {
+
+    const arbiter = runtime.arbiter.getState();
+    if (arbiter.hardStopped) {
       res.status(409).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'Task failed.',
+        error: 'Automation is hard-stopped. Tap Resume to re-enable.',
       });
+      return;
     }
+    if (arbiter.pauseForUser) {
+      res.status(409).json({
+        ok: false,
+        error: 'Respond to the active prompt card before starting a new task.',
+      });
+      return;
+    }
+    if (arbiter.activeController === 'mcp_host') {
+      res.status(409).json({
+        ok: false,
+        error: `PC is currently controlled by ${arbiter.activeHostName || 'an external MCP host'}.`,
+      });
+      return;
+    }
+    if (arbiter.activeController === 'text_chat') {
+      res.status(409).json({
+        ok: false,
+        error: 'A task is already running. Wait for it to finish or tap Stop first.',
+      });
+      return;
+    }
+
+    // Dispatch asynchronously; all chat messages and step progress stream live over SSE
+    void runtime.handleConsoleChat(prompt, []).catch(() => {
+      // Errors are surfaced via runtime chat stream SSE
+    });
+
+    res.status(202).json({ ok: true, accepted: true });
   });
 
   // Direct touch / keyboard control (AnyDesk-lite fallback), strictly bounded & safety-checked

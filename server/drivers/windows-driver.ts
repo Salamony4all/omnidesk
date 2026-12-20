@@ -438,11 +438,35 @@ export class WindowsDesktopDriver {
 
     if (
       this.lastRemoteFrameCache &&
-      now - this.lastRemoteFrameCache.capturedAtMs < 350 &&
+      now - this.lastRemoteFrameCache.capturedAtMs < 450 &&
       this.lastRemoteFrameCache.maxWidth === maxWidth &&
       this.lastRemoteFrameCache.jpegQuality === jpegQuality
     ) {
       return { ...this.lastRemoteFrameCache.frame, cacheHit: true };
+    }
+
+    // If an active Computer Use step just captured a JPEG desktop snapshot within 450ms,
+    // reuse it directly instead of contending on a duplicate capture call.
+    if (this.lastSnapshot?.screenshotDataUrl) {
+      const snapAgeMs = now - Date.parse(this.lastSnapshot.timestamp || '');
+      if (Number.isFinite(snapAgeMs) && snapAgeMs >= 0 && snapAgeMs < 450) {
+        const snapMatch = this.lastSnapshot.screenshotDataUrl.match(
+          /^data:(image\/jpeg);base64,(.+)$/i,
+        );
+        if (snapMatch) {
+          const frame = {
+            base64: snapMatch[2],
+            mimeType: 'image/jpeg',
+            hash: computeFrameHash(snapMatch[2]),
+            width: this.lastSnapshot.screenshotSize?.width ?? this.lastSnapshot.resolution.width,
+            height: this.lastSnapshot.screenshotSize?.height ?? this.lastSnapshot.resolution.height,
+            activeWindow: this.lastSnapshot.activeWindow || 'Desktop',
+            timestamp: this.lastSnapshot.timestamp,
+          };
+          this.lastRemoteFrameCache = { capturedAtMs: now, maxWidth, jpegQuality, frame };
+          return { ...frame, cacheHit: true };
+        }
+      }
     }
 
     if (this.nativeCaptureProvider) {

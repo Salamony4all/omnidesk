@@ -65,6 +65,7 @@ import {
 import { executeStepBatch, normalizeRunStepsInput } from './step-batcher.ts';
 import { LocalAsrManager } from '../voice/local-asr.ts';
 import { VisionDeltaTracker } from '../drivers/vision-optimizer.ts';
+import { shouldProactivelyMinimizeForPrompt } from '../../shared/remote-ui-utils.ts';
 
 export interface DesktopUpdateHandlers {
   checkNow: () => Promise<void>;
@@ -1240,7 +1241,7 @@ export class OmniDeskRuntime extends EventEmitter {
 
           if (!args._skipPostSnapshot) {
             const snap = await this.windowsDriver.getDesktopState({
-              include_ui_tree: true,
+              include_ui_tree: false,
               include_screenshot: !noVision,
               no_vision: noVision,
             });
@@ -1991,6 +1992,20 @@ export class OmniDeskRuntime extends EventEmitter {
       const isCuModel =
         provPub.activeProvider === 'google' && isDedicatedComputerUseModel(activeModel);
       const useRollingBuffer = Boolean(settings.localScreenBufferEnabled) && !noVision;
+
+      // Proactively minimize OmniDesk into the floating capsule BEFORE capturing
+      // the first desktop screenshot when the user requests a hands-on desktop/app
+      // task so the model immediately sees the unobstructed target desktop.
+      if (
+        (isCuModel || shouldProactivelyMinimizeForPrompt(prompt)) &&
+        this.windowsDriver.getRuntimeMode() !== 'unix-host'
+      ) {
+        await this.ensureAutoMinimizedForWorkflow(
+          { source: 'text_chat', parentTaskId: lock.taskId },
+          'desktop_action',
+          lock.signal,
+        );
+      }
 
       // Automatically observe live screen on Windows when autoObserveScreen / rolling buffer is enabled
       // (or always when running a dedicated Computer Use model)

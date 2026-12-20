@@ -60,11 +60,24 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
   }, [fetchRemoteState]);
 
   useEffect(() => {
-    if (clientTab !== 'phone' || !remoteState?.enabled) return;
-    const timer = setInterval(() => {
+    if (clientTab !== 'phone') return;
+    const es = new EventSource('/api/events');
+    const onRemotePairing = () => {
       void fetchRemoteState();
-    }, 5000);
-    return () => clearInterval(timer);
+    };
+    es.addEventListener('remote_pairing', onRemotePairing);
+
+    const timer = remoteState?.enabled
+      ? setInterval(() => {
+          void fetchRemoteState();
+        }, 12_000)
+      : null;
+
+    return () => {
+      es.removeEventListener('remote_pairing', onRemotePairing);
+      es.close();
+      if (timer) clearInterval(timer);
+    };
   }, [clientTab, remoteState?.enabled, fetchRemoteState]);
 
   const handleToggleRemote = async () => {

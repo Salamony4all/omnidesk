@@ -79,6 +79,13 @@ export async function startOmniDeskServer(options?: {
     distDir,
   });
 
+  remotePairing.on('changed', () => {
+    runtime.emit('sse', {
+      type: 'remote_pairing',
+      data: { updatedAt: new Date().toISOString() },
+    });
+  });
+
   // Enforce strict same-origin validation on all browser-initiated API mutations
   // to block cross-site localhost requests and opaque `Origin: null` callers.
   app.use('/api', (req: Request, res: Response, next) => {

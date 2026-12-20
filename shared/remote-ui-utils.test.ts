@@ -1,0 +1,136 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  clampPanOffset,
+  computeRemoteScreenPollMs,
+  computeZoomedTapNormCoords,
+  QUICK_REMOTE_HOTKEYS,
+  shouldProactivelyMinimizeForPrompt,
+} from './remote-ui-utils.ts';
+
+describe('remote-ui-utils', () => {
+  it('computes adaptive screen polling cadence and pauses completely when tab is hidden', () => {
+    assert.equal(
+      computeRemoteScreenPollMs({
+        hidden: true,
+        activeTask: true,
+        recentInteraction: true,
+        unchangedStreak: 0,
+      }),
+      null,
+    );
+    assert.equal(
+      computeRemoteScreenPollMs({
+        hidden: false,
+        activeTask: false,
+        recentInteraction: true,
+        unchangedStreak: 5,
+      }),
+      450,
+    );
+    assert.equal(
+      computeRemoteScreenPollMs({
+        hidden: false,
+        activeTask: true,
+        recentInteraction: false,
+        unchangedStreak: 3,
+      }),
+      600,
+    );
+    assert.equal(
+      computeRemoteScreenPollMs({
+        hidden: false,
+        activeTask: false,
+        recentInteraction: false,
+        unchangedStreak: 0,
+      }),
+      1200,
+    );
+    assert.equal(
+      computeRemoteScreenPollMs({
+        hidden: false,
+        activeTask: false,
+        recentInteraction: false,
+        unchangedStreak: 6,
+      }),
+      2800,
+    );
+  });
+
+  it('maps unzoomed and zoomed/panned screen taps accurately to 0..1000 normalized desktop coordinates', () => {
+    const centerUnzoomed = computeZoomedTapNormCoords({
+      clientX: 200,
+      clientY: 100,
+      rectLeft: 0,
+      rectTop: 0,
+      rectWidth: 400,
+      rectHeight: 200,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+    });
+    assert.equal(centerUnzoomed.normX, 500);
+    assert.equal(centerUnzoomed.normY, 500);
+
+    // At 2x zoom with zero pan, tapping the left edge (clientX=0) corresponds to 25% (250) on the original screen
+    const leftEdgeZoom2x = computeZoomedTapNormCoords({
+      clientX: 0,
+      clientY: 100,
+      rectLeft: 0,
+      rectTop: 0,
+      rectWidth: 400,
+      rectHeight: 200,
+      zoom: 2,
+      panX: 0,
+      panY: 0,
+    });
+    assert.equal(leftEdgeZoom2x.normX, 250);
+    assert.equal(leftEdgeZoom2x.normY, 500);
+
+    // At 2x zoom panned right by +200px (full left edge exposed), tapping left edge (clientX=0) hits 0
+    const pannedLeftEdge = computeZoomedTapNormCoords({
+      clientX: 0,
+      clientY: 0,
+      rectLeft: 0,
+      rectTop: 0,
+      rectWidth: 400,
+      rectHeight: 200,
+      zoom: 2,
+      panX: 200,
+      panY: 100,
+    });
+    assert.equal(pannedLeftEdge.normX, 0);
+    assert.equal(pannedLeftEdge.normY, 0);
+  });
+
+  it('clamps pan offsets cleanly inside zoomed image boundaries', () => {
+    assert.deepEqual(
+      clampPanOffset({ panX: 100, panY: -80, zoom: 1, width: 400, height: 200 }),
+      { panX: 0, panY: 0 },
+    );
+    assert.deepEqual(
+      clampPanOffset({ panX: 500, panY: -300, zoom: 2, width: 400, height: 200 }),
+      { panX: 200, panY: -100 },
+    );
+  });
+
+  it('proactively minimizes OmniDesk for hands-on desktop tasks but keeps console open for pure Q&A', () => {
+    assert.equal(
+      shouldProactivelyMinimizeForPrompt(
+        'open excel and create a table with nice format for monthly expenses of 1000 omr',
+      ),
+      true,
+    );
+    assert.equal(shouldProactivelyMinimizeForPrompt('click the submit button in Chrome'), true);
+    assert.equal(shouldProactivelyMinimizeForPrompt('how does AnyDesk work?'), false);
+    assert.equal(shouldProactivelyMinimizeForPrompt('explain what MCP is'), false);
+    assert.equal(shouldProactivelyMinimizeForPrompt(''), false);
+  });
+
+  it('exposes essential quick remote hotkeys including Escape, Backspace, Tab, Alt+Tab, Undo, Save, Win', () => {
+    const keys = QUICK_REMOTE_HOTKEYS.map((k) => k.keys);
+    for (const expected of ['Escape', 'Backspace', 'Tab', 'Alt+Tab', 'Ctrl+z', 'Ctrl+s', 'Win']) {
+      assert.ok(keys.includes(expected), `Missing quick hotkey ${expected}`);
+    }
+  });
+});
