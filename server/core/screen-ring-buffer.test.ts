@@ -120,6 +120,42 @@ test('SettingsStore persists opt-in localScreenBufferEnabled and disables it whe
     // Clamps maxFrames into [2, 8]
     store.update({ noVision: false, localScreenBufferEnabled: true, localScreenBufferMaxFrames: 99 });
     assert.equal(store.get().localScreenBufferMaxFrames, 8);
+
+    // Fresh store defaults to Live Voice with AI voice muted by default
+    assert.equal(store.get().voice.defaultMode, 'live');
+    assert.equal(store.get().voice.liveOutputMuted, true);
+
+    // Explicit user unmute persists across reloads once migrated
+    store.update({ voice: { ...store.get().voice, liveOutputMuted: false } });
+    assert.equal(new SettingsStore(dir).get().voice.liveOutputMuted, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('SettingsStore migrates legacy unmuted ptt settings once to muted Live Voice', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnidesk-voice-migrate-'));
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'settings.json'),
+      JSON.stringify({
+        voice: {
+          defaultMode: 'ptt',
+          liveModel: 'gemini-4-live',
+          idleTimeoutSec: 60,
+          voiceName: 'Zephyr',
+          liveOutputMuted: false,
+        },
+      }),
+      'utf8',
+    );
+    const store = new SettingsStore(dir);
+    assert.equal(store.get().voice.defaultMode, 'live');
+    assert.equal(store.get().voice.liveOutputMuted, true);
+
+    // After migration, explicitly unmuting stays unmuted on reload
+    store.update({ voice: { ...store.get().voice, liveOutputMuted: false } });
+    assert.equal(new SettingsStore(dir).get().voice.liveOutputMuted, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }

@@ -71,7 +71,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.4.7';
+export const OMNIDESK_VERSION = '1.4.8';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -161,7 +161,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.7 — Fixed Windows RAM/GPU spike when left open by separating screen capture from zero-bitmap window listing, adding adaptive idle/lock backoff for the Local Rolling Screen Buffer, and lazy-creating/auto-freeing the full-screen Edge Glow overlay.',
+        'OmniDesk MCP v1.4.8 — Merged the composer Mic and Live Voice buttons into one unified voice control with AI voice output muted by default (silent listening & tool execution until you unmute), plus all v1.4.7 Windows RAM/CPU idle fixes.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

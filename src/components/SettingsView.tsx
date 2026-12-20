@@ -503,11 +503,11 @@ export function SettingsView({
                         onChange={(e) => setVoiceDefaultMode(e.target.value as 'ptt' | 'live')}
                         className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-60"
                       >
-                        <option value="ptt" className="bg-white dark:bg-[#111114]">
-                          Push-to-Talk (Zero Streaming)
-                        </option>
                         <option value="live" className="bg-white dark:bg-[#111114]">
-                          Gemini Live WebSocket
+                          Gemini Live Voice (Default · AI Muted)
+                        </option>
+                        <option value="ptt" className="bg-white dark:bg-[#111114]">
+                          Local ASR / Command Capture
                         </option>
                       </select>
                     </div>
@@ -671,10 +671,10 @@ export function SettingsView({
                     >
                       <div className="space-y-0.5">
                         <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                          Mute AI Voice Output (Silent Mode)
+                          Mute AI Voice Output (Silent Mode · Default)
                         </div>
                         <p className="text-xs text-zinc-500">
-                          Mutes the model&apos;s spoken audio replies while keeping Live listening, screen observation, text transcripts, and desktop control active.
+                          On by default: mutes the model&apos;s spoken audio replies while keeping Live listening, screen observation, text transcripts, and desktop control active. Uncheck or click AI muted in the top bar anytime to hear spoken replies.
                         </p>
                       </div>
                       <input

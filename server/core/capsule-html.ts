@@ -1036,7 +1036,7 @@ export function buildFloatingPillHtml(): string {
       </select>
       <button id="screenToggle" type="button" class="ctrl" disabled>Screen off</button>
       <button id="voiceToggle" type="button" class="ctrl" disabled>Voice off</button>
-      <button id="muteToggle" type="button" class="ctrl" title="Mute or unmute AI voice output (keeps listening and control active)" aria-pressed="false">AI voice</button>
+      <button id="muteToggle" type="button" class="ctrl" title="Unmute AI voice output (listening and control remain active)" aria-pressed="true">AI muted</button>
       <button id="pauseBtn" type="button" class="ctrl">Pause</button>
       <button id="stopBtn" type="button" class="ctrl stop">Stop</button>
       <button id="openBtn" type="button" class="ctrl icon-only" title="Open OmniDesk Console">↗</button>

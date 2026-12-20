@@ -126,7 +126,7 @@ export default function App() {
     idleTimeoutSec: bootstrap?.settings.voice.idleTimeoutSec ?? 60,
     liveScreenDefault: Boolean(bootstrap?.settings.voice.liveScreenEnabled),
     liveScreenResolution: bootstrap?.settings.voice.liveScreenResolution ?? 'low',
-    liveOutputMutedDefault: Boolean(bootstrap?.settings.voice.liveOutputMuted),
+    liveOutputMutedDefault: bootstrap?.settings.voice.liveOutputMuted ?? true,
     noVision: visionDisabled,
     localAsrEnabled,
     localAsrModelId: selectedLocalAsrModelId,
@@ -766,10 +766,8 @@ export default function App() {
           sending={sending}
           theme={theme}
           composerValue={composerValue}
-          pttActive={voice.pttActive}
           onComposerChange={setComposerValue}
           onSendMessage={handleSendMessage}
-          onTogglePtt={voice.togglePtt}
           onToggleTheme={handleToggleTheme}
           onExpandConsole={() => setCapsuleMode(false)}
           onOpenSettings={() => {
@@ -844,8 +842,9 @@ export default function App() {
                   onToggleHostMode={handleToggleHostMode}
                   onChangeSafetyPolicy={handleChangeSafetyPolicy}
                   onOpenProviderSettings={() => setActiveTab('settings')}
-                  pttActive={voice.pttActive}
-                  liveActive={voice.liveActive}
+                  liveActive={liveControls.voice}
+                  voiceMode={liveControls.voiceMode}
+                  voicePending={liveControls.voicePending}
                   outputMuted={voice.outputMuted}
                   liveStatus={voice.liveStatus}
                   idleRemainingSec={voice.idleRemainingSec}
@@ -853,7 +852,6 @@ export default function App() {
                   screenStats={voice.screenStats}
                   liveToolStatus={voice.liveToolStatus}
                   noVision={visionDisabled}
-                  onTogglePtt={voice.togglePtt}
                   onToggleLiveVoice={liveControls.toggleVoice}
                   onToggleOutputMute={voice.toggleOutputMute}
                   onToggleLiveScreen={liveControls.toggleScreen}

@@ -80,10 +80,8 @@ interface MinimizedCapsuleProps {
   sending: boolean;
   theme: ThemeMode;
   composerValue: string;
-  pttActive: boolean;
   onComposerChange: (val: string) => void;
   onSendMessage: (text: string, attachments?: ChatImageAttachment[]) => Promise<void>;
-  onTogglePtt: () => void;
   onToggleTheme: () => void;
   onExpandConsole: () => void;
   onOpenSettings: () => void;
@@ -107,10 +105,8 @@ export function MinimizedCapsule({
   sending,
   theme,
   composerValue,
-  pttActive,
   onComposerChange,
   onSendMessage,
-  onTogglePtt,
   onToggleTheme,
   onExpandConsole,
   onOpenSettings,
@@ -497,15 +493,24 @@ export function MinimizedCapsule({
 
           <button
             type="button"
-            onClick={onTogglePtt}
-            aria-label={pttActive ? 'Stop dictation' : 'Voice dictation'}
-            className={`p-1.5 rounded-full transition-colors shrink-0 ${
-              pttActive
+            onClick={live.toggleVoice}
+            disabled={!live.voice && (arbiter.hardStopped || arbiter.activeController === 'mcp_host')}
+            aria-label={live.voice ? 'Stop Live Voice' : 'Start Live Voice'}
+            aria-pressed={live.voice}
+            title={
+              live.voice
+                ? 'Stop Live Voice session'
+                : live.outputMuted
+                  ? 'Start Live Voice (AI voice muted by default)'
+                  : 'Start Live Voice session'
+            }
+            className={`p-1.5 rounded-full transition-colors shrink-0 disabled:opacity-35 ${
+              live.voice
                 ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
                 : 'text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
             }`}
           >
-            {pttActive ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+            {live.voice ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
           </button>
 
           <button

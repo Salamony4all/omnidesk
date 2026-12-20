@@ -17,7 +17,6 @@ import {
   MonitorOff,
   PanelRight,
   Plus,
-  Radio,
   ShieldAlert,
   Square,
   Volume2,
@@ -70,8 +69,9 @@ interface ConsoleViewProps {
   onToggleHostMode: (nextMode: HostOperatingMode) => void;
   onChangeSafetyPolicy: (policy: SafetyPolicy) => void;
   onOpenProviderSettings: () => void;
-  pttActive: boolean;
   liveActive: boolean;
+  voiceMode?: 'live' | 'local_asr';
+  voicePending?: boolean;
   outputMuted?: boolean;
   liveStatus: string | null;
   idleRemainingSec: number;
@@ -79,7 +79,6 @@ interface ConsoleViewProps {
   screenStats?: LiveScreenStats | null;
   liveToolStatus?: string | null;
   noVision?: boolean;
-  onTogglePtt: () => void;
   onToggleLiveVoice: () => void;
   onToggleOutputMute?: () => void;
   onToggleLiveScreen?: () => void;
@@ -275,16 +274,16 @@ export function ConsoleView({
   onToggleHostMode,
   onChangeSafetyPolicy,
   onOpenProviderSettings,
-  pttActive,
   liveActive,
-  outputMuted = false,
+  voiceMode = 'live',
+  voicePending = false,
+  outputMuted = true,
   liveStatus,
   idleRemainingSec,
   liveScreenActive = false,
   screenStats = null,
   liveToolStatus = null,
   noVision = false,
-  onTogglePtt,
   onToggleLiveVoice,
   onToggleOutputMute,
   onToggleLiveScreen,
@@ -1118,38 +1117,46 @@ export function ConsoleView({
 
                 <button
                   type="button"
-                  onClick={onTogglePtt}
-                  aria-label={pttActive ? 'Stop push-to-talk dictation' : 'Push-to-talk voice dictation'}
-                  aria-pressed={pttActive}
-                  title="Push-to-Talk dictation"
-                  className={`w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors shrink-0 ${
-                    pttActive
-                      ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
-                      : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
-                  }`}
-                >
-                  {pttActive ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                </button>
-
-                <button
-                  type="button"
+                  data-testid="composer-voice-toggle"
                   onClick={onToggleLiveVoice}
                   disabled={!liveActive && (arbiter.hardStopped || arbiter.activeController === 'mcp_host')}
-                  aria-label={liveActive ? 'Stop Live Voice session' : 'Start Live Voice session'}
+                  aria-label={
+                    liveActive
+                      ? voiceMode === 'local_asr'
+                        ? 'Stop local voice command'
+                        : 'Stop Live Voice session'
+                      : voiceMode === 'local_asr'
+                        ? 'Start local voice command'
+                        : 'Start Live Voice session (AI muted by default)'
+                  }
                   aria-pressed={liveActive}
                   title={
                     liveActive
-                      ? `Live Voice ON (${idleRemainingSec}s)`
-                      : 'Opt-in Live Voice session'
+                      ? voiceMode === 'local_asr'
+                        ? 'Local voice listening (click to transcribe)'
+                        : `Live Voice ON (${idleRemainingSec}s · ${outputMuted ? 'AI muted' : 'AI voice on'})`
+                      : voiceMode === 'local_asr'
+                        ? 'Start local Whisper voice command'
+                        : outputMuted
+                          ? 'Start Live Voice (AI voice muted by default — click to talk)'
+                          : 'Start Live Voice session'
                   }
-                  className={`h-7 px-2 rounded-full inline-flex items-center gap-1 text-xs font-medium transition-colors shrink-0 ${
+                  className={`h-7 rounded-full inline-flex items-center justify-center gap-1 text-xs font-medium transition-colors shrink-0 disabled:opacity-35 disabled:cursor-not-allowed ${
                     liveActive
-                      ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
-                      : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+                      ? 'px-2 bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                      : 'w-7 text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
                   }`}
                 >
-                  <Radio className="w-3.5 h-3.5" />
-                  {liveActive && <span className="font-mono text-[11px]">{idleRemainingSec}s</span>}
+                  {voicePending ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : liveActive ? (
+                    <MicOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Mic className="w-3.5 h-3.5" />
+                  )}
+                  {liveActive && voiceMode !== 'local_asr' && (
+                    <span className="font-mono text-[11px]">{idleRemainingSec}s</span>
+                  )}
                 </button>
 
                 {liveActive && onToggleOutputMute && (

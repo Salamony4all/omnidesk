@@ -78,7 +78,7 @@ export function useVoice({
   idleTimeoutSec,
   liveScreenDefault = false,
   liveScreenResolution = 'low',
-  liveOutputMutedDefault = false,
+  liveOutputMutedDefault = true,
   noVision = false,
   localAsrEnabled = false,
   localAsrModelId = 'whisper-tiny-en',
@@ -237,7 +237,11 @@ export function useVoice({
           }
         };
         rec.onerror = (ev) => {
-          onStatusMessage(`Voice recognition stopped (${ev.error}).`);
+          onStatusMessage(
+            ev.error === 'network'
+              ? 'Built-in browser dictation is unavailable in the desktop app. Use the Mic button for Live Voice (AI muted by default) or install Local Whisper ASR under Settings → Voice.'
+              : `Voice recognition stopped (${ev.error}).`,
+          );
           setPttActive(false);
           setLocalVoiceActive(false);
         };

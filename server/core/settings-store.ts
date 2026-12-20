@@ -23,7 +23,7 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
   maxSteps: 50,
   allowedLocalhostPorts: [3000, 3840, 4173, 5173, 8000, 8080, 9222],
   voice: {
-    defaultMode: 'ptt',
+    defaultMode: 'live',
     liveModel: 'gemini-4-live',
     idleTimeoutSec: 60,
     voiceName: 'Zephyr',
@@ -31,7 +31,7 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
     liveScreenResolution: 'low',
     liveScreenDiffThreshold: 0.025,
     liveToolControl: true,
-    liveOutputMuted: false,
+    liveOutputMuted: true,
     localAsrEnabled: false,
     localAsrModelId: 'whisper-tiny-en',
     localAsrAutoExecute: true,
@@ -147,18 +147,44 @@ export class SettingsStore {
         return structuredClone(DEFAULT_PERSISTED_SETTINGS);
       }
       const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-      return {
+      const needsMuteDefaultMigration = raw?.voice?.muteDefaultMigrated !== true;
+      const merged: PersistedSettings = {
         ...DEFAULT_PERSISTED_SETTINGS,
         ...raw,
         voice: {
           ...DEFAULT_PERSISTED_SETTINGS.voice,
           ...(raw.voice ?? {}),
+          ...(needsMuteDefaultMigration
+            ? {
+                defaultMode: 'live' as const,
+                liveOutputMuted: true,
+              }
+            : {}),
         },
         updates: {
           ...DEFAULT_PERSISTED_SETTINGS.updates,
           ...(raw.updates ?? {}),
         },
       };
+      if (needsMuteDefaultMigration) {
+        try {
+          fs.writeFileSync(
+            this.filePath,
+            JSON.stringify(
+              {
+                ...merged,
+                voice: { ...merged.voice, muteDefaultMigrated: true },
+              },
+              null,
+              2,
+            ),
+            'utf8',
+          );
+        } catch {
+          // Ignore write failures in read-only environments
+        }
+      }
+      return merged;
     } catch {
       return structuredClone(DEFAULT_PERSISTED_SETTINGS);
     }
@@ -166,7 +192,18 @@ export class SettingsStore {
 
   private save(): void {
     try {
-      fs.writeFileSync(this.filePath, JSON.stringify(this.persisted, null, 2), 'utf8');
+      fs.writeFileSync(
+        this.filePath,
+        JSON.stringify(
+          {
+            ...this.persisted,
+            voice: { ...this.persisted.voice, muteDefaultMigrated: true },
+          },
+          null,
+          2,
+        ),
+        'utf8',
+      );
     } catch {
       // Ignore write failures in read-only environments
     }
