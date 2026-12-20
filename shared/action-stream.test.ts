@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   extractStepErrorDetail,
   findRetryPromptForBlock,
+  formatChatTranscriptForCopy,
   formatDurationCompact,
   formatLiveActionLabel,
   groupTimelineMessages,
@@ -211,4 +212,12 @@ test('extractStepErrorDetail, isRecoverableFailureMessage, and findRetryPromptFo
     findRetryPromptForBlock(blocks, 1),
     'open excel and create a table with nice format for monthly expenses of 1000 omr',
   );
+
+  const transcript = formatChatTranscriptForCopy(messages, 'Monthly Budget');
+  assert.match(transcript, /^# Monthly Budget/);
+  assert.match(transcript, /You \(12:23:35\):/);
+  assert.match(transcript, /Step \(run_command · FAILED\):/);
+  assert.match(transcript, /Command: python make_excel\.py/);
+  assert.match(transcript, /Error: python : The term 'python' is not recognized/);
+  assert.match(transcript, /OmniDesk \(12:25:14\):/);
 });

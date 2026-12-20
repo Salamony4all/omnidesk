@@ -97,28 +97,150 @@ const CLOUD_STEP_TIMEOUT_MS = 90_000;
 const FREE_FALLBACK_STEP0_TIMEOUT_MS = 35_000;
 const LOCAL_STEP_TIMEOUT_MS = 90_000;
 
-/**
- * Strips model-specific opaque thought blocks / thought signatures from prior
- * Interactions API steps when switching to a different fallback Gemini model mid-loop.
- */
-function stripThoughtArtifactsForModelSwitch(
+function extractTextFromInteractionContent(content: unknown): string {
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  const parts: string[] = [];
+  for (const item of content) {
+    if (!item || typeof item !== 'object') continue;
+    const block = item as Record<string, unknown>;
+    if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+      parts.push(block.text.trim());
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+function extractLatestImageBlock(
   steps: Array<Record<string, unknown>>,
+): Record<string, unknown> | null {
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i];
+    if (!step || typeof step !== 'object') continue;
+    const candidates = Array.isArray(step.result)
+      ? step.result
+      : Array.isArray(step.content)
+        ? step.content
+        : [];
+    for (let j = candidates.length - 1; j >= 0; j -= 1) {
+      const b = candidates[j] as Record<string, unknown> | null;
+      if (
+        b &&
+        b.type === 'image' &&
+        typeof b.data === 'string' &&
+        b.data.length > 200 &&
+        b.data !== PRUNED_COMPUTER_USE_PNG_BASE64
+      ) {
+        return {
+          type: 'image',
+          mime_type: typeof b.mime_type === 'string' ? b.mime_type : 'image/jpeg',
+          data: b.data,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Compacts prior Interactions API steps when switching to a different fallback Gemini
+ * model mid-loop (or recovering from a `thought_signature` 400 error).
+ *
+ * Gemini 3.x / 3.5 / 4 thinking models strictly reject unsigned `function_call` steps
+ * from another model family (e.g. `gemini-2.5-flash -> gemini-3.5-flash-lite`) with:
+ * `400 Function call is missing a thought_signature in functionCall parts`.
+ *
+ * Converting completed `function_call` + `function_result` pairs into a structured
+ * plain-text handoff inside `user_input` (plus the latest screenshot) preserves full
+ * progress and prevents repeating succeeded steps or regenerating created files.
+ */
+export function compactTranscriptForModelSwitch(
+  steps: Array<Record<string, unknown>>,
+  createdFiles: string[] = [],
 ): Array<Record<string, unknown>> {
-  const cleaned: Array<Record<string, unknown>> = [];
+  const preserved: Array<Record<string, unknown>> = [];
+  const callMetaById = new Map<string, { name: string; argsPreview: string }>();
+  const toolLogLines: string[] = [];
+
   for (const step of steps) {
     if (!step || typeof step !== 'object') continue;
-    if (step.type === 'thought') continue;
-    const copy: Record<string, unknown> = { ...step };
-    if ('thought_signature' in copy) delete copy.thought_signature;
-    if ('signature' in copy) delete copy.signature;
-    if (Array.isArray(copy.content)) {
-      copy.content = (copy.content as Array<Record<string, unknown>>).filter(
-        (b) => b && b.type !== 'thought',
-      );
+    const stepType = step.type;
+    if (stepType === 'thought') continue;
+
+    if (stepType === 'function_call') {
+      const id = typeof step.id === 'string' ? step.id : '';
+      const name = typeof step.name === 'string' ? step.name : 'tool';
+      let argsPreview = '';
+      if (step.arguments && typeof step.arguments === 'object') {
+        try {
+          argsPreview = JSON.stringify(step.arguments).slice(0, 260);
+        } catch {
+          argsPreview = '';
+        }
+      }
+      if (id) callMetaById.set(id, { name, argsPreview });
+      continue;
     }
-    cleaned.push(copy);
+
+    if (stepType === 'function_result') {
+      const callId = typeof step.call_id === 'string' ? step.call_id : '';
+      const meta = callId ? callMetaById.get(callId) : undefined;
+      const name = typeof step.name === 'string' ? step.name : meta?.name || 'tool';
+      const rawResult =
+        typeof step.result === 'string'
+          ? step.result
+          : extractTextFromInteractionContent(step.result);
+      const compactResult = rawResult.replace(/\s+/g, ' ').trim().slice(0, 420);
+      const argPart = meta?.argsPreview ? ` args=${meta.argsPreview}` : '';
+      toolLogLines.push(
+        `- ${name}${argPart} => ${compactResult || '(completed)'}`,
+      );
+      continue;
+    }
+
+    if (stepType === 'user_input' || stepType === 'model_output') {
+      const copy: Record<string, unknown> = { ...step };
+      if ('thought_signature' in copy) delete copy.thought_signature;
+      if ('signature' in copy) delete copy.signature;
+      if (Array.isArray(copy.content)) {
+        copy.content = (copy.content as Array<Record<string, unknown>>).filter(
+          (b) => b && b.type !== 'thought',
+        );
+        if ((copy.content as unknown[]).length === 0) continue;
+      }
+      preserved.push(copy);
+    }
   }
-  return cleaned;
+
+  if (toolLogLines.length > 0) {
+    const fileNote =
+      createdFiles.length > 0
+        ? `\nAlready created files on disk (DO NOT regenerate or duplicate these): ${createdFiles.join(', ')}\n`
+        : '';
+    const handoffText =
+      `[Model handoff summary — steps already executed in this task]\n` +
+      `${toolLogLines.slice(-16).join('\n')}${fileNote}\n` +
+      `Continue cleanly from this state. Do NOT repeat succeeded steps or recreate files that already exist; if the user's goal is already satisfied, verify briefly or report completion clearly.`;
+
+    const handoffBlocks: Array<Record<string, unknown>> = [];
+    const latestImg = extractLatestImageBlock(steps);
+    if (latestImg) {
+      handoffBlocks.push(latestImg);
+    }
+    handoffBlocks.push({ type: 'text', text: handoffText });
+
+    const last = preserved[preserved.length - 1];
+    if (last && last.type === 'user_input' && Array.isArray(last.content)) {
+      last.content = [...(last.content as Array<Record<string, unknown>>), ...handoffBlocks];
+    } else {
+      preserved.push({
+        type: 'user_input',
+        content: handoffBlocks,
+      });
+    }
+  }
+
+  return preserved;
 }
 
 /**
@@ -655,6 +777,7 @@ export class WorkerBrain {
   }> {
     let activeAi = ai;
     const retriedHttpErrorKeys = new Set<string>();
+    const compactedThoughtSigSteps = new Set<string>();
     let modelIndex = 0;
     let currentModel = modelChain[0] || 'gemini-3.5-flash-lite';
     if (attemptedTracker && !attemptedTracker.includes(currentModel)) {
@@ -772,6 +895,22 @@ export class WorkerBrain {
           throw new Error('Task aborted.');
         }
         const msg = err instanceof Error ? err.message : String(err);
+        if (
+          step > 0 &&
+          /\b400\b|INVALID_ARGUMENT/i.test(msg) &&
+          /thought[_ ]?signature/i.test(msg)
+        ) {
+          const compactKey = `${currentModel}:${step}`;
+          if (!compactedThoughtSigSteps.has(compactKey)) {
+            compactedThoughtSigSteps.add(compactKey);
+            transcriptSteps = compactTranscriptForModelSwitch(
+              transcriptSteps,
+              loopGuard.getCreatedFiles(),
+            );
+            step -= 1;
+            continue;
+          }
+        }
         if (step === 0 && /\b400\b|INVALID_ARGUMENT/i.test(msg)) {
           if (thinkingLevel && /thinking/i.test(msg)) {
             thinkingLevel = thinkingLevel === 'minimal' ? 'low' : null;
@@ -855,7 +994,10 @@ export class WorkerBrain {
             tools = buildTools();
             useTools = Boolean(tools);
             if (step > 0) {
-              transcriptSteps = stripThoughtArtifactsForModelSwitch(transcriptSteps);
+              transcriptSteps = compactTranscriptForModelSwitch(
+                transcriptSteps,
+                loopGuard.getCreatedFiles(),
+              );
             } else {
               useImage = initialImages.length > 0;
               transcriptSteps = [

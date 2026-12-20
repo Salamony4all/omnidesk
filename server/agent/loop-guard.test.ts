@@ -160,21 +160,58 @@ test('StepLoopGuard normalizes versioned filenames and blocks duplicate file reg
     'allow',
   );
 
-  // 2nd generation of a variant stem triggers early warning
-  const v2 = guard.record({
+  // Variant copy (_v2) is blocked BEFORE touching disk once the base file was already created
+  const preVariant = guard.checkBeforeExecute('file_system', {
+    action: 'write',
+    path: 'C:\\Temp\\expenses_v2.xlsx',
+  });
+  assert.equal(preVariant.action, 'break');
+  assert.match(preVariant.reason ?? '', /duplicate/i);
+
+  // Overwriting the exact same filename once triggers early warning, and a 3rd write is blocked
+  const overwriteSame = guard.record({
     toolName: 'file_system',
-    args: { action: 'write', path: 'C:\\Temp\\expenses_v2.xlsx' },
+    args: { action: 'write', path: 'C:\\Temp\\expenses.xlsx' },
     ok: true,
   });
-  assert.equal(v2.action, 'warn');
+  assert.equal(overwriteSame.action, 'warn');
 
-  // 3rd attempt is blocked BEFORE touching disk
   const pre3 = guard.checkBeforeExecute('file_system', {
     action: 'write',
-    path: 'C:\\Temp\\expenses_3.xlsx',
+    path: 'C:\\Temp\\expenses.xlsx',
   });
   assert.equal(pre3.action, 'break');
   assert.match(pre3.reason ?? '', /duplicate file generation/i);
+});
+
+test('StepLoopGuard detects variable-assigned Excel SaveAs and warns immediately on PowerShell syntax errors', () => {
+  const target = extractGeneratedFileTarget('run_command', {
+    command:
+      '$out = "C:\\Users\\me\\Desktop\\Monthly_Budget_1000_OMR.xlsx"; $wb.SaveAs($out)',
+  });
+  assert.equal(target?.canonicalKey, 'c:/users/me/desktop/monthly_budget_1000_omr.xlsx');
+
+  const guard = new StepLoopGuard();
+  guard.record({
+    toolName: 'run_command',
+    args: {
+      command: '$out = "C:\\Users\\me\\Desktop\\Monthly_Budget_1000_OMR.xlsx"; $wb.SaveAs($out)',
+    },
+    ok: true,
+    exitCode: 0,
+  });
+  assert.deepEqual(guard.getCreatedFiles(), ['c:/users/me/desktop/monthly_budget_1000_omr.xlsx']);
+
+  const psFail = guard.record({
+    toolName: 'run_command',
+    args: { command: '= : bad syntax' },
+    ok: false,
+    exitCode: 1,
+    error: "= : The term '=' is not recognized as the name of a cmdlet, function, script file.",
+  });
+  assert.equal(psFail.action, 'warn');
+  assert.match(psFail.hint ?? '', /monthly_budget_1000_omr\.xlsx/i);
+  assert.match(psFail.hint ?? '', /PowerShell/i);
 });
 
 test('StepLoopGuard blocks runaway generation of multiple distinct script/spreadsheet files', () => {

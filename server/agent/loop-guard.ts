@@ -133,13 +133,29 @@ export function extractGeneratedFileTarget(
     const patterns = [
       /\.SaveAs\(\s*["']([^"']+\.[a-z0-9]{1,6})["']/i,
       /\.save\(\s*["']([^"']+\.[a-z0-9]{1,6})["']/i,
-      /(?:Out-File|Set-Content|Add-Content|Export-Csv)\b[^\n;]*?(?:-FilePath|-Path)?\s*["']?([^"'\s;]+\.[a-z0-9]{1,6})["']?/i,
-      /(?:^|[^>])>\s*["']?([^"'\s;]+\.(?:xlsx|xls|csv|docx|doc|pdf|ps1|py|txt|html|json|md))["']?/i,
+      /\.to_excel\(\s*["']([^"']+\.[a-z0-9]{1,6})["']/i,
+      /\.to_csv\(\s*["']([^"']+\.[a-z0-9]{1,6})["']/i,
+      /(?:Out-File|Set-Content|Add-Content|Export-Csv|New-Item)\b[^\n;]*?(?:-FilePath|-Path)?\s*["']?([^"'\s;]+\.[a-z0-9]{1,6})["']?/i,
+      /(?:^|[^>])>\s*["']?([^"'\s;]+\.(?:xlsx|xls|csv|docx|doc|pptx|pdf|ps1|py|txt|html|json|md))["']?/i,
     ];
     for (const pattern of patterns) {
       const match = cmd.match(pattern);
       if (match?.[1]) {
         return normalizeGeneratedFileKey(match[1]);
+      }
+    }
+
+    // Also catch variable-assigned save targets (e.g. `$out = "...\Budget.xlsx"; $wb.SaveAs($out)`)
+    const looksLikeFileCreation =
+      /\.(?:SaveAs|save|to_excel|to_csv|WriteAllText)\s*\(|Out-File|Set-Content|Export-Csv|openpyxl|xlsxwriter|python-docx|python-pptx/i.test(
+        cmd,
+      );
+    if (looksLikeFileCreation) {
+      const literalDocMatch = cmd.match(
+        /["']([^"'\r\n]+?\.(?:xlsx|xls|csv|docx|doc|pptx|pdf|ps1|py))["']/i,
+      );
+      if (literalDocMatch?.[1]) {
+        return normalizeGeneratedFileKey(literalDocMatch[1]);
       }
     }
   }
@@ -230,21 +246,40 @@ interface RecordedStep {
 export class StepLoopGuard {
   private readonly history: RecordedStep[] = [];
   private readonly generatedStemCounts = new Map<string, number>();
+  private readonly generatedStemRawNames = new Map<string, Set<string>>();
   private readonly generatedExtCounts = new Map<string, number>();
+  private readonly createdFiles = new Set<string>();
   private consecutiveFailures = 0;
   private sameToolFailureStreak = 0;
   private lastFailedTool: string | null = null;
 
+  getCreatedFiles(): string[] {
+    return Array.from(this.createdFiles);
+  }
+
   /**
-   * Pre-execution gate that blocks duplicate file generation BEFORE a 3rd copy
-   * of the same file stem (or 4th generated file of the same document/script type)
-   * is ever written to disk.
+   * Pre-execution gate that blocks duplicate file generation BEFORE a variant copy
+   * (`_v2`, `_copy`, `_2`) or 3rd write of the same file stem is ever written to disk.
    */
   checkBeforeExecute(toolName: string, args: Record<string, unknown>): LoopGuardVerdict {
     const fileTarget = extractGeneratedFileTarget(toolName, args);
     if (!fileTarget) return { action: 'allow' };
 
     const priorStemCount = this.generatedStemCounts.get(fileTarget.canonicalKey) ?? 0;
+    const priorRawNames = this.generatedStemRawNames.get(fileTarget.canonicalKey);
+    if (
+      priorStemCount >= 1 &&
+      priorRawNames &&
+      priorRawNames.size > 0 &&
+      !priorRawNames.has(fileTarget.rawNormalized)
+    ) {
+      return {
+        action: 'break',
+        reason: `Blocked duplicate variant filename "${fileTarget.rawNormalized}" because "${Array.from(priorRawNames)[0]}" was already generated in this task.`,
+        hint: 'Do NOT create numbered or suffixed copies (_v2, _copy, _fixed). Open or verify the existing file directly.',
+      };
+    }
+
     if (priorStemCount >= 2) {
       return {
         action: 'break',
@@ -293,6 +328,10 @@ export class StepLoopGuard {
     if (fileTarget) {
       const nextStemCount = (this.generatedStemCounts.get(fileTarget.canonicalKey) ?? 0) + 1;
       this.generatedStemCounts.set(fileTarget.canonicalKey, nextStemCount);
+      const rawSet = this.generatedStemRawNames.get(fileTarget.canonicalKey) ?? new Set<string>();
+      rawSet.add(fileTarget.rawNormalized);
+      this.generatedStemRawNames.set(fileTarget.canonicalKey, rawSet);
+      this.createdFiles.add(fileTarget.rawNormalized);
       const nextExtCount = (this.generatedExtCounts.get(fileTarget.extension) ?? 0) + 1;
       this.generatedExtCounts.set(fileTarget.extension, nextExtCount);
 
@@ -398,15 +437,40 @@ export class StepLoopGuard {
       }
     }
 
+    // Immediate PowerShell syntax guidance on 1st failing run_command with parser/cmdlet error
+    if (
+      failed &&
+      input.toolName === 'run_command' &&
+      this.sameToolFailureStreak === 1 &&
+      input.error &&
+      /is not recognized as the name of a cmdlet|ParserError|Unexpected token|Missing closing/i.test(
+        input.error,
+      )
+    ) {
+      const existingFilesNote =
+        this.createdFiles.size > 0
+          ? ` Note: You already created ${Array.from(this.createdFiles).join(', ')} earlier — do NOT regenerate it; verify or open the existing file instead.`
+          : '';
+      return {
+        action: 'warn',
+        reason: `PowerShell syntax error in run_command (${input.error.slice(0, 120)}).`,
+        hint: `Windows PowerShell requires $var = ... (not bash var=...) and valid PowerShell syntax. Prefer file_system or Computer Use directly when appropriate.${existingFilesNote}`,
+      };
+    }
+
     if (
       (this.sameToolFailureStreak === 2 && input.toolName === 'run_command') ||
       this.sameToolFailureStreak === 3 ||
       this.consecutiveFailures === 3
     ) {
+      const existingFilesNote =
+        this.createdFiles.size > 0
+          ? ` Already created files: ${Array.from(this.createdFiles).join(', ')} — verify or summarize completion instead of regenerating.`
+          : '';
       return {
         action: 'warn',
         reason: `${this.consecutiveFailures} consecutive tool calls failed${input.error ? ` (${input.error.slice(0, 120)})` : ''}.`,
-        hint,
+        hint: `${hint}${existingFilesNote}`,
       };
     }
 

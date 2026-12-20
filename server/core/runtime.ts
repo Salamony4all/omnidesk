@@ -167,7 +167,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.13 — Direct official Tailscale Windows installer with UAC launch & auto-detection, faster Computer Use execution loop, duplicate-file blocker, and pro Phone Remote UI.',
+        'OmniDesk MCP v1.4.13 — Hardened Gemini mid-loop fallback (fixes 400 missing thought_signature), immediate duplicate-variant file blocking & PowerShell error recovery, one-click Copy Chat / Copy Message / Copy Error buttons, and direct official Tailscale Windows installer.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   ImagePlus,
   Loader2,
   Mic,
@@ -39,6 +40,7 @@ import type {
 import {
   extractStepErrorDetail,
   findRetryPromptForBlock,
+  formatChatTranscriptForCopy,
   formatDurationCompact,
   groupTimelineMessages,
   isRecoverableFailureMessage,
@@ -310,6 +312,7 @@ export function ConsoleView({
   const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const [dragOverComposer, setDragOverComposer] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<ChatImageAttachment | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -460,6 +463,43 @@ export function ConsoleView({
     setExpandedTools((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const copyTextToClipboard = async (id: string, text: string) => {
+    const payload = text.trim();
+    if (!payload) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(payload);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = payload;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setCopiedId(id);
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === id ? null : prev));
+      }, 1800);
+    }
+  };
+
   const lastBlock = timelineBlocks[timelineBlocks.length - 1];
   const trailingLiveStepGroupId =
     isActivelyWorking && lastBlock?.kind === 'step_group' ? lastBlock.id : null;
@@ -562,6 +602,33 @@ export function ConsoleView({
                           ? ' · auto'
                           : ''}
                     </span>
+
+                    {messages.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="copy-chat-btn"
+                        onClick={() =>
+                          void copyTextToClipboard(
+                            'copy-full-chat',
+                            formatChatTranscriptForCopy(messages, activeSession?.title),
+                          )
+                        }
+                        title="Copy entire chat transcript"
+                        className="inline-flex items-center gap-1 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
+                      >
+                        {copiedId === 'copy-full-chat' ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                            <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" />
+                            <span>Copy chat</span>
+                          </>
+                        )}
+                      </button>
+                    )}
 
                     {onCompactSession && activeSession.contextStats.activeTurns >= 2 && (
                       <button
@@ -735,19 +802,47 @@ export function ConsoleView({
                                 ? ` · exit ${block.latestError.exitCode}`
                                 : ''}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setExpandedGroups((prev) => ({ ...prev, [block.id]: true }));
-                                setExpandedTools((prev) => ({
-                                  ...prev,
-                                  [block.latestError!.stepId]: true,
-                                }));
-                              }}
-                              className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors shrink-0"
-                            >
-                              Inspect error
-                            </button>
+                            <div className="flex items-center gap-2.5 shrink-0">
+                              <button
+                                type="button"
+                                data-testid="copy-error-btn"
+                                onClick={() => {
+                                  const err = block.latestError!;
+                                  const parts = [
+                                    `${err.toolName}${typeof err.exitCode === 'number' ? ` (exit ${err.exitCode})` : ''}`,
+                                    err.command ? `Command: ${err.command}` : '',
+                                    err.stderr || err.error || err.summary,
+                                  ].filter(Boolean);
+                                  void copyTextToClipboard(`err-${block.id}`, parts.join('\n'));
+                                }}
+                                className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
+                              >
+                                {copiedId === `err-${block.id}` ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                    <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copy</span>
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setExpandedGroups((prev) => ({ ...prev, [block.id]: true }));
+                                  setExpandedTools((prev) => ({
+                                    ...prev,
+                                    [block.latestError!.stepId]: true,
+                                  }));
+                                }}
+                                className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
+                              >
+                                Inspect error
+                              </button>
+                            </div>
                           </div>
                           <p className="font-mono text-[11.5px] text-red-700/90 dark:text-red-300/90 whitespace-pre-wrap break-words line-clamp-3">
                             {block.latestError.error || block.latestError.stderr || block.latestError.summary}
@@ -958,7 +1053,7 @@ export function ConsoleView({
                       : 'OmniDesk';
 
                 return (
-                  <article key={item.id} className="py-4 first:pt-1">
+                  <article key={item.id} className="group/msg py-4 first:pt-1">
                     <div className="flex items-center justify-between gap-2 text-xs mb-1.5">
                       <span
                         className={`font-medium truncate ${
@@ -973,9 +1068,30 @@ export function ConsoleView({
                       >
                         {speakerLabel}
                       </span>
-                      <time className="font-mono text-[11px] text-zinc-400 dark:text-zinc-600 tabular-nums shrink-0">
-                        {item.timestamp.slice(11, 19)}
-                      </time>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {item.text?.trim() && (
+                          <button
+                            type="button"
+                            data-testid="copy-message-btn"
+                            onClick={() => void copyTextToClipboard(`msg-${item.id}`, item.text)}
+                            title="Copy message"
+                            aria-label="Copy message"
+                            className="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-zinc-900 dark:text-zinc-500 dark:hover:text-zinc-100 transition-colors"
+                          >
+                            {copiedId === `msg-${item.id}` ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                <span className="text-emerald-600 dark:text-emerald-400">Copied</span>
+                              </>
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                          </button>
+                        )}
+                        <time className="font-mono text-[11px] text-zinc-400 dark:text-zinc-600 tabular-nums">
+                          {item.timestamp.slice(11, 19)}
+                        </time>
+                      </div>
                     </div>
 
                     {isUser ? (

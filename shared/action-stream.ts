@@ -235,7 +235,7 @@ export function isRecoverableFailureMessage(item: ChatStreamItem): boolean {
   if (item.toolCall) return false;
   const text = (item.text ?? '').trim();
   if (!text) return false;
-  return /stopped automatically to prevent an infinite loop|temporary google api connection error|unexpected http client error|typeerror:\s*unusable|model timed out|reached the maximum of \d+ autonomous steps|paused after \d+ autonomous steps|rate.?limit|quota|high demand|\b50[0234]\b|\b429\b|request failed|failed to contact/i.test(
+  return /stopped automatically to prevent an infinite loop|stopped automatically to prevent duplicate file generation|missing a thought_signature|temporary google api connection error|unexpected http client error|typeerror:\s*unusable|model timed out|reached the maximum of \d+ autonomous steps|paused after \d+ autonomous steps|rate.?limit|quota|high demand|\b50[0234]\b|\b429\b|request failed|failed to contact/i.test(
     text,
   );
 }
@@ -359,4 +359,55 @@ export function upsertLiveAction(
 function truncate(val: string, maxLen: number): string {
   if (val.length <= maxLen) return val;
   return `${val.slice(0, maxLen - 1)}…`;
+}
+
+/**
+ * Formats a chat session's messages (including user prompts, tool step outcomes,
+ * failed command stderr, and assistant replies) into a clean, paste-ready transcript.
+ */
+export function formatChatTranscriptForCopy(
+  messages: ChatStreamItem[],
+  sessionTitle?: string,
+): string {
+  const lines: string[] = [];
+  if (sessionTitle?.trim()) {
+    lines.push(`# ${sessionTitle.trim()}`, '');
+  }
+
+  for (const item of messages) {
+    const time = item.timestamp ? item.timestamp.slice(11, 19) : '';
+    if (item.toolCall) {
+      const errDetail = extractStepErrorDetail(item);
+      const statusTag = errDetail ? 'FAILED' : item.toolCall.status.toUpperCase();
+      lines.push(`[${time}] Step (${item.toolCall.name} · ${statusTag}): ${item.text}`);
+      if (errDetail?.command) {
+        lines.push(`  Command: ${errDetail.command}`);
+      }
+      if (errDetail?.stderr || errDetail?.error) {
+        lines.push(`  Error: ${errDetail.stderr || errDetail.error}`);
+      }
+      continue;
+    }
+
+    const speaker =
+      item.role === 'user'
+        ? 'You'
+        : item.role === 'mcp_host'
+          ? item.hostName || 'MCP Host'
+          : item.role === 'voice_transcript'
+            ? item.hostName || 'Voice'
+            : 'OmniDesk';
+
+    const header = time ? `${speaker} (${time}):` : `${speaker}:`;
+    lines.push(header);
+    if (item.text?.trim()) {
+      lines.push(item.text.trim());
+    }
+    if (item.attachments && item.attachments.length > 0) {
+      lines.push(`[${item.attachments.length} image attachment(s)]`);
+    }
+    lines.push('');
+  }
+
+  return lines.join('\n').trim();
 }

@@ -369,10 +369,16 @@ test('WorkerBrain recovers from a mid-loop 503 after step 1 tool execution witho
           if (callCount === 2 && req.model === 'gemini-3.5-flash-lite') {
             throw new Error('503 Service Unavailable — high demand');
           }
-          // Verify opaque thought signature from previous model was stripped before sending to fallback model
+          // Verify opaque thought signature AND unsigned function_call steps were compacted into clean handoff text
           assert.ok(
-            !req.input.some((s) => s.type === 'thought' || 'thought_signature' in s),
-            'Thought artifacts must be stripped when switching models mid-loop',
+            !req.input.some(
+              (s) =>
+                s.type === 'thought' ||
+                s.type === 'function_call' ||
+                s.type === 'function_result' ||
+                'thought_signature' in s,
+            ),
+            'Thought artifacts and unsigned function_call steps must be compacted into text handoff when switching models mid-loop',
           );
           return {
             steps: [],
@@ -402,6 +408,77 @@ test('WorkerBrain recovers from a mid-loop 503 after step 1 tool execution witho
     assert.equal(res.modelUsed, 'gemini-helium');
     assert.equal(res.fallbackUsed, true);
     assert.equal(res.text, 'Recovered mid-loop with clipboard result.');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('WorkerBrain self-heals on 400 missing thought_signature mid-loop by compacting tool history', async () => {
+  const dir = makeTempDir();
+  try {
+    const store = new ProviderStore(dir);
+    store.setSlotKey('google', 'free', 'AIzaSyTESTFREEKEY0000008888');
+    store.recordVerification({
+      provider: 'google',
+      slot: 'free',
+      telemetry: {
+        ok: true,
+        status: 'verified',
+        latencyMs: 25,
+        modelCount: 1,
+        checkedAt: new Date().toISOString(),
+      },
+      models: [{ id: 'gemini-3.5-flash-lite', label: 'Lite', provider: 'google', tags: ['Vision'] }],
+    });
+
+    let callCount = 0;
+    const mockClient = {
+      interactions: {
+        create: async (req: { model: string; input: Array<Record<string, unknown>> }) => {
+          callCount += 1;
+          if (callCount === 1) {
+            return {
+              steps: [
+                {
+                  type: 'function_call',
+                  id: 'c1',
+                  name: 'run_command',
+                  arguments: { command: 'echo ok' },
+                },
+              ],
+            };
+          }
+          if (callCount === 2) {
+            throw new Error(
+              '400 Function call is missing a thought_signature in functionCall parts. Additional data, function call default_api:run_command , position 2.',
+            );
+          }
+          assert.ok(
+            !req.input.some((s) => s.type === 'function_call' || s.type === 'function_result'),
+            'Self-healing retry must compact unsigned function_call steps into text handoff',
+          );
+          return {
+            steps: [],
+            output_text: 'Self-healed after thought_signature 400.',
+          };
+        },
+      },
+    };
+
+    const brain = new WorkerBrain({
+      createGoogleClient: () => mockClient as any,
+    });
+
+    const res = await brain.generateText({
+      prompt: 'Create budget sheet',
+      systemInstruction: 'Be concise.',
+      settings: BASE_SETTINGS,
+      providerStore: store,
+      onExecuteTool: async () => ({ ok: true, summary: 'Done', data: { stdout: 'ok' } }),
+    });
+
+    assert.equal(callCount, 3);
+    assert.equal(res.text, 'Self-healed after thought_signature 400.');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
