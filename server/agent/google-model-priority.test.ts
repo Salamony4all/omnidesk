@@ -31,6 +31,7 @@ const BASE_SETTINGS: WorkerSettings = {
   safetyPolicy: 'full',
   hostMode: 'direct',
   noVision: true,
+  smartVisionDelta: true,
   autoObserveScreen: false,
   localScreenBufferEnabled: false,
   localScreenBufferMaxFrames: 4,

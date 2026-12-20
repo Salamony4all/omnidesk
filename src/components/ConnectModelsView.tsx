@@ -1,16 +1,17 @@
-import { useEffect, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Check, Copy, ExternalLink, RefreshCw, ShieldCheck, Smartphone, Trash2, Wifi } from 'lucide-react';
 import type { GeneratedMcpConfigs, InstallTargetMode } from '../../server/core/config-generator.ts';
-import type { RuntimeMode } from '../../shared/types.ts';
+import type { RemotePairingPublicState, RuntimeMode } from '../../shared/types.ts';
 
 interface ConnectModelsViewProps {
   environment: RuntimeMode;
   httpPort: number;
 }
 
-type ClientTab = 'codex' | 'claude' | 'antigravity' | 'hermes' | 'verify';
+type ClientTab = 'phone' | 'codex' | 'claude' | 'antigravity' | 'hermes' | 'verify';
 
 const CLIENT_TABS: Array<{ id: ClientTab; label: string }> = [
+  { id: 'phone', label: 'Phone Remote' },
   { id: 'codex', label: 'Codex / ChatGPT' },
   { id: 'claude', label: 'Claude Desktop' },
   { id: 'antigravity', label: 'Antigravity' },
@@ -19,7 +20,10 @@ const CLIENT_TABS: Array<{ id: ClientTab; label: string }> = [
 ];
 
 export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewProps) {
-  const [clientTab, setClientTab] = useState<ClientTab>('codex');
+  const [clientTab, setClientTab] = useState<ClientTab>('phone');
+  const [remoteState, setRemoteState] = useState<RemotePairingPublicState | null>(null);
+  const [remoteBusy, setRemoteBusy] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
   const [targetMode, setTargetMode] = useState<InstallTargetMode>(
     environment === 'packaged-exe' ? 'installed-exe' : 'installed-exe',
   );
@@ -38,6 +42,91 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
       cancelled = true;
     };
   }, [targetMode]);
+
+  const fetchRemoteState = useCallback(async () => {
+    try {
+      const res = await fetch('/api/remote-admin/state');
+      const data = await res.json();
+      if (data.ok && data.remote) {
+        setRemoteState(data.remote as RemotePairingPublicState);
+      }
+    } catch {
+      // Ignore transient load error
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchRemoteState();
+  }, [fetchRemoteState]);
+
+  useEffect(() => {
+    if (clientTab !== 'phone' || !remoteState?.enabled) return;
+    const timer = setInterval(() => {
+      void fetchRemoteState();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [clientTab, remoteState?.enabled, fetchRemoteState]);
+
+  const handleToggleRemote = async () => {
+    setRemoteBusy(true);
+    setRemoteError(null);
+    try {
+      const endpoint = remoteState?.enabled
+        ? '/api/remote-admin/disable'
+        : '/api/remote-admin/enable';
+      const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setRemoteError(data.error || 'Could not update Phone Remote state.');
+      } else if (data.remote) {
+        setRemoteState(data.remote as RemotePairingPublicState);
+      }
+    } catch {
+      setRemoteError('Unable to reach local OmniDesk server.');
+    } finally {
+      setRemoteBusy(false);
+    }
+  };
+
+  const handleRotateCode = async () => {
+    setRemoteBusy(true);
+    setRemoteError(null);
+    try {
+      const res = await fetch('/api/remote-admin/generate-code', { method: 'POST' });
+      const data = await res.json();
+      if (data.ok && data.remote) setRemoteState(data.remote as RemotePairingPublicState);
+    } catch {
+      setRemoteError('Could not refresh QR pairing code.');
+    } finally {
+      setRemoteBusy(false);
+    }
+  };
+
+  const handleSelectRemoteHost = async (host: string) => {
+    try {
+      const res = await fetch('/api/remote-admin/select-host', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host }),
+      });
+      const data = await res.json();
+      if (data.ok && data.remote) setRemoteState(data.remote as RemotePairingPublicState);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleRevokeDevice = async (deviceId: string) => {
+    try {
+      const res = await fetch(`/api/remote-admin/devices/${encodeURIComponent(deviceId)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (data.ok && data.remote) setRemoteState(data.remote as RemotePairingPublicState);
+    } catch {
+      // Ignore
+    }
+  };
 
   const copyText = async (id: string, value: string) => {
     try {
@@ -183,8 +272,244 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
           })}
         </div>
 
+        {/* Phone Remote QR Pairing Tab */}
+        {clientTab === 'phone' && (
+          <div className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-white/[0.02]">
+              <div className="flex items-start gap-3">
+                <div className="w-9 h-9 rounded-lg bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 flex items-center justify-center shrink-0 mt-0.5">
+                  <Smartphone className="w-4 h-4" />
+                </div>
+                <div className="space-y-0.5">
+                  <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                    Phone Remote Control (Wi-Fi / Tailscale)
+                  </div>
+                  <p className="text-xs text-zinc-500">
+                    Control your PC, view the live screen with tap-to-click, send AI tasks, and approve risky actions from your phone — $0 cloud relay, direct local connection.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={remoteBusy}
+                onClick={() => void handleToggleRemote()}
+                className={`px-4 py-2 rounded-lg text-xs font-medium transition-colors shrink-0 ${
+                  remoteState?.enabled
+                    ? 'bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/30'
+                    : 'bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white'
+                }`}
+              >
+                {remoteBusy
+                  ? 'Updating...'
+                  : remoteState?.enabled
+                    ? 'Disable Phone Remote'
+                    : 'Enable Phone Remote'}
+              </button>
+            </div>
+
+            {remoteError && (
+              <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
+                {remoteError}
+              </div>
+            )}
+
+            {remoteState?.enabled ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+                {/* QR Code & Backup Code Card */}
+                <div className="p-5 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] flex flex-col items-center text-center space-y-4">
+                  {remoteState.qrSvg ? (
+                    <div className="p-3 rounded-xl bg-white border border-zinc-200 shadow-xs">
+                      <img
+                        src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(remoteState.qrSvg)}`}
+                        alt="Scan QR code with your phone camera to pair OmniDesk Remote"
+                        className="w-48 h-48 block"
+                      />
+                    </div>
+                  ) : (
+                    <div className="w-48 h-48 rounded-xl border border-dashed border-zinc-200 dark:border-white/[0.1] flex flex-col items-center justify-center gap-2 text-xs text-zinc-500 p-4">
+                      <span>Pairing code used or expired.</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleRotateCode()}
+                        className="px-3 py-1.5 rounded-md bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 text-xs font-medium"
+                      >
+                        Generate Fresh QR
+                      </button>
+                    </div>
+                  )}
+
+                  {remoteState.pairingCode && (
+                    <div className="space-y-1">
+                      <div className="text-[11px] text-zinc-500">
+                        Or enter 6-digit backup code
+                      </div>
+                      <div className="font-mono text-2xl font-semibold tracking-[0.22em] text-zinc-950 dark:text-zinc-50">
+                        {remoteState.pairingCode.slice(0, 3)} {remoteState.pairingCode.slice(3)}
+                      </div>
+                      <div className="text-[11px] text-zinc-500">
+                        Single-use · expires in 5 minutes
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={remoteBusy}
+                      onClick={() => void handleRotateCode()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.05] transition-colors"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      New Code
+                    </button>
+                    {remoteState.pairingUrl && (
+                      <button
+                        type="button"
+                        onClick={() => copyText('remote-url', remoteState.pairingUrl!)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.05] transition-colors"
+                      >
+                        {copiedId === 'remote-url' ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                            Copied URL
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            Copy Link
+                          </>
+                        )}
+                      </button>
+                    )}
+                    {remoteState.pairingUrl && (
+                      <a
+                        href={`/remote?pair=${encodeURIComponent(
+                          new URL(remoteState.pairingUrl).searchParams.get('pair') || '',
+                        )}`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 text-xs font-medium hover:bg-zinc-800 dark:hover:bg-white transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Test Mobile View
+                      </a>
+                    )}
+                  </div>
+                </div>
+
+                {/* Network Selector, Security Boundary, & Paired Devices */}
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                        <Wifi className="w-3.5 h-3.5 text-zinc-500" />
+                        Local Network Address
+                      </div>
+                      <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+                        Port {remoteState.bridgePort}
+                      </span>
+                    </div>
+
+                    {remoteState.interfaces.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {remoteState.interfaces.map((iface) => {
+                          const selected = remoteState.selectedHost === iface.address;
+                          return (
+                            <button
+                              key={iface.address}
+                              type="button"
+                              onClick={() => void handleSelectRemoteHost(iface.address)}
+                              className={`w-full px-3 py-2 rounded-lg border text-left flex items-center justify-between gap-2 text-xs transition-colors ${
+                                selected
+                                  ? 'border-zinc-900 bg-zinc-50 dark:border-zinc-100 dark:bg-white/[0.06]'
+                                  : 'border-zinc-200/80 dark:border-white/[0.07] hover:bg-zinc-50 dark:hover:bg-white/[0.03]'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="font-mono text-zinc-900 dark:text-zinc-100 truncate">
+                                  {iface.address}
+                                </div>
+                                <div className="text-[11px] text-zinc-500 truncate">
+                                  {iface.name}
+                                </div>
+                              </div>
+                              <span className="text-[11px] text-zinc-500 shrink-0">
+                                {iface.kind === 'tailscale'
+                                  ? 'Tailscale VPN'
+                                  : iface.kind === 'wifi_lan'
+                                    ? 'Wi-Fi / LAN'
+                                    : 'Network'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-zinc-500">
+                        Connect your PC and phone to the same Wi-Fi or Tailscale network to pair remotely.
+                      </p>
+                    )}
+
+                    <div className="pt-1 flex items-start gap-2 text-[11px] text-zinc-500 leading-relaxed">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                      <span>
+                        Isolated bridge: your phone only accesses scoped remote controls with a verified Bearer session. MCP tools and API keys stay strictly on <code className="font-mono">127.0.0.1</code>.
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Paired Devices List */}
+                  <div className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] space-y-2.5">
+                    <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                      Connected Devices ({remoteState.devices.length})
+                    </div>
+                    {remoteState.devices.length === 0 ? (
+                      <p className="text-xs text-zinc-500">
+                        No phones paired yet. Scan the QR code with your phone camera to connect.
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-zinc-200/70 dark:divide-white/[0.06]">
+                        {remoteState.devices.map((dev) => (
+                          <div
+                            key={dev.id}
+                            className="py-2 flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                                {dev.label}
+                              </div>
+                              <div className="text-[11px] text-zinc-500 font-mono truncate">
+                                {dev.remoteIp} · {dev.userAgentSummary}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleRevokeDevice(dev.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10 shrink-0 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Revoke
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="p-5 rounded-xl border border-dashed border-zinc-200 dark:border-white/[0.1] text-xs text-zinc-500 space-y-2">
+                <p className="text-zinc-700 dark:text-zinc-300 font-medium">
+                  Phone Remote is turned off by default for zero network exposure.
+                </p>
+                <p>
+                  Click <span className="font-medium text-zinc-900 dark:text-zinc-100">Enable Phone Remote</span> to start the isolated local bridge on your Wi-Fi or Tailscale network and show a single-use QR pairing code.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Focused Client Configuration */}
-        {configs && (
+        {configs && clientTab !== 'phone' && (
           <div className="space-y-5">
             {clientTab === 'codex' && (
               <>

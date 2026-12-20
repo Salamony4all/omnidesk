@@ -14,6 +14,7 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
   hostMode: 'direct',
   safetyPolicy: 'confirm_risky',
   noVision: false,
+  smartVisionDelta: true,
   autoObserveScreen: true,
   localScreenBufferEnabled: false,
   localScreenBufferMaxFrames: 4,
@@ -57,6 +58,7 @@ export class SettingsStore {
     return {
       ...this.persisted,
       noVision: visionForcedDisabledByEnv || Boolean(this.persisted.noVision),
+      smartVisionDelta: this.persisted.smartVisionDelta !== false,
       autoObserveScreen: this.persisted.autoObserveScreen !== false,
       localScreenBufferEnabled:
         !visionForcedDisabledByEnv &&
@@ -103,6 +105,7 @@ export class SettingsStore {
       Number.isFinite(parsedMaxSteps) && parsedMaxSteps === 0
         ? 0
         : Math.min(Math.max(Math.round(parsedMaxSteps) || 50, 1), 200);
+    next.smartVisionDelta = next.smartVisionDelta !== false;
     next.localScreenBufferEnabled = !next.noVision && Boolean(next.localScreenBufferEnabled);
     const parsedBufFrames = Number(next.localScreenBufferMaxFrames);
     next.localScreenBufferMaxFrames = Number.isFinite(parsedBufFrames)

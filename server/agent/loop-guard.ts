@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 export interface LoopGuardRecordInput {
   toolName: string;
   args: Record<string, unknown>;
@@ -71,6 +73,118 @@ export function buildToolCallSignature(
   return `${toolName}:${JSON.stringify(normalized)}`;
 }
 
+/**
+ * Normalizes a file path to a canonical stem + extension key so duplicate files
+ * like `expenses.xlsx`, `expenses_1.xlsx`, `expenses_v2.xlsx`, `expenses (2).xlsx`,
+ * or `expenses_copy.xlsx` all map to the same canonical key (`expenses.xlsx`).
+ */
+export function normalizeGeneratedFileKey(rawPath: string): {
+  canonicalKey: string;
+  extension: string;
+  rawNormalized: string;
+} | null {
+  const cleaned = rawPath.trim().replace(/^["'`]+|["'`]+$/g, '');
+  if (!cleaned) return null;
+  const normalizedSlashes = cleaned.replace(/\\/g, '/').toLowerCase();
+  const base = path.posix.basename(normalizedSlashes);
+  if (!base || base === '.' || base === '..') return null;
+
+  const ext = path.posix.extname(base);
+  const rawStem = ext ? base.slice(0, -ext.length) : base;
+  // Strip repeated version/copy/numeric/timestamp suffixes from stems
+  const canonicalStem = rawStem
+    .replace(/[\s_-]*(?:copy|final|new|fixed|updated|draft|temp|tmp)\d*$/gi, '')
+    .replace(/[\s_-]*v\d+$/gi, '')
+    .replace(/\s*\(\d+\)$/g, '')
+    .replace(/[\s_-]*\d{6,}$/g, '')
+    .replace(/[\s_-]*\d+$/g, '')
+    .trim();
+
+  const finalStem = canonicalStem || rawStem;
+  const dir = path.posix.dirname(normalizedSlashes);
+  const dirPrefix = dir && dir !== '.' ? `${dir}/` : '';
+  return {
+    canonicalKey: `${dirPrefix}${finalStem}${ext}`,
+    extension: ext || '(noext)',
+    rawNormalized: normalizedSlashes,
+  };
+}
+
+/**
+ * Extracts a target generated/written file descriptor from `file_system(write|append)`
+ * or shell `run_command` file-writing patterns (SaveAs, Out-File, Set-Content, Export-Csv, redirection).
+ */
+export function extractGeneratedFileTarget(
+  toolName: string,
+  args: Record<string, unknown>,
+): { canonicalKey: string; extension: string; rawNormalized: string } | null {
+  if (toolName === 'file_system') {
+    const action = String(args.action || '').toLowerCase();
+    if (action !== 'write' && action !== 'append') return null;
+    const filePath = typeof args.path === 'string' ? args.path : '';
+    return normalizeGeneratedFileKey(filePath);
+  }
+
+  if (toolName === 'run_command') {
+    const cmd = typeof args.command === 'string' ? args.command : '';
+    if (!cmd.trim()) return null;
+
+    // Detect explicit file output patterns in PowerShell / Python / shell commands
+    const patterns = [
+      /\.SaveAs\(\s*["']([^"']+\.[a-z0-9]{1,6})["']/i,
+      /\.save\(\s*["']([^"']+\.[a-z0-9]{1,6})["']/i,
+      /(?:Out-File|Set-Content|Add-Content|Export-Csv)\b[^\n;]*?(?:-FilePath|-Path)?\s*["']?([^"'\s;]+\.[a-z0-9]{1,6})["']?/i,
+      /(?:^|[^>])>\s*["']?([^"'\s;]+\.(?:xlsx|xls|csv|docx|doc|pdf|ps1|py|txt|html|json|md))["']?/i,
+    ];
+    for (const pattern of patterns) {
+      const match = cmd.match(pattern);
+      if (match?.[1]) {
+        return normalizeGeneratedFileKey(match[1]);
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Enforces strict step-by-step execution when a model tries to batch multiple
+ * speculative tool calls in a single turn. After executing any state-changing
+ * GUI, browser, shell, or file-write action (or any failed call), remaining calls
+ * in the same turn are cleanly deferred so the model sees the updated desktop
+ * state before choosing its next single action.
+ */
+export function shouldDeferRemainingCallsInTurn(
+  toolName: string,
+  args: Record<string, unknown>,
+  ok: boolean,
+): boolean {
+  if (!ok) return true;
+  if (
+    toolName === 'desktop_action' ||
+    toolName === 'smart_click' ||
+    toolName === 'browser_cdp_control' ||
+    toolName === 'run_command' ||
+    toolName === 'run_steps' ||
+    toolName === 'pause_for_user'
+  ) {
+    return true;
+  }
+  if (toolName === 'file_system') {
+    const act = String(args.action || '').toLowerCase();
+    return act === 'write' || act === 'append' || act === 'delete' || act === 'mkdir';
+  }
+  // Native Gemini Computer Use GUI actions
+  if (
+    /^(click_at|hover_at|type_text_at|key_combination|scroll_at|scroll_document|drag_and_drop|navigate|open_web_browser|search|go_back|go_forward|wait)/i.test(
+      toolName,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isScrollAction(toolName: string, args: Record<string, unknown>): boolean {
   return (
     (toolName === 'desktop_action' && args.action === 'scroll') ||
@@ -89,8 +203,11 @@ function suggestAlternativeHint(toolName: string, args: Record<string, unknown>)
       return 'If the window is not open yet, use desktop_action(action="launch_app", text=...) or inspect open windows with observe_screen.';
     }
   }
+  if (toolName === 'file_system') {
+    return 'Do NOT create or regenerate duplicate files. Work directly inside the desktop application via Computer Use (desktop_action / smart_click) or open the single file you already created.';
+  }
   if (toolName === 'run_command') {
-    return 'Read stderr before retrying and do not guess missing CLIs (like python/openpyxl). For formatted Office/Excel files or multi-line scripts on Windows, write a clean .ps1 script via file_system (e.g. Excel COM with Visible=$true) or switch to desktop_action(focus_window / launch_app), smart_click, or report the blocker clearly.';
+    return 'Read stderr before retrying and do not regenerate duplicate scripts or files. Switch to Computer Use directly in the desktop app (desktop_action(launch_app / focus_window / click / type), smart_click) or report the blocker clearly.';
   }
   if (toolName === 'observe_screen' || toolName === 'get_desktop_state') {
     return 'Stop polling the screen repeatedly without taking a different concrete action or answering the user.';
@@ -107,13 +224,49 @@ interface RecordedStep {
 
 /**
  * Monitors autonomous tool calls for infinite loops, 2-step oscillations
- * (e.g., click -> observe -> click -> observe), and consecutive tool failures.
+ * (e.g., click -> observe -> click -> observe), duplicate file regeneration,
+ * and consecutive tool failures.
  */
 export class StepLoopGuard {
   private readonly history: RecordedStep[] = [];
+  private readonly generatedStemCounts = new Map<string, number>();
+  private readonly generatedExtCounts = new Map<string, number>();
   private consecutiveFailures = 0;
   private sameToolFailureStreak = 0;
   private lastFailedTool: string | null = null;
+
+  /**
+   * Pre-execution gate that blocks duplicate file generation BEFORE a 3rd copy
+   * of the same file stem (or 4th generated file of the same document/script type)
+   * is ever written to disk.
+   */
+  checkBeforeExecute(toolName: string, args: Record<string, unknown>): LoopGuardVerdict {
+    const fileTarget = extractGeneratedFileTarget(toolName, args);
+    if (!fileTarget) return { action: 'allow' };
+
+    const priorStemCount = this.generatedStemCounts.get(fileTarget.canonicalKey) ?? 0;
+    if (priorStemCount >= 2) {
+      return {
+        action: 'break',
+        reason: `Blocked duplicate file generation for "${fileTarget.canonicalKey}" (already generated ${priorStemCount} times in this task).`,
+        hint: 'Do NOT write or regenerate another copy of this file. Open and edit the existing file directly inside the desktop application using Computer Use.',
+      };
+    }
+
+    const isGeneratedDocOrScript = /^\.(xlsx|xls|csv|docx|doc|pptx|pdf|ps1|py)$/i.test(
+      fileTarget.extension,
+    );
+    const priorExtCount = this.generatedExtCounts.get(fileTarget.extension) ?? 0;
+    if (isGeneratedDocOrScript && priorExtCount >= 3) {
+      return {
+        action: 'break',
+        reason: `Blocked creating another ${fileTarget.extension} file (${priorExtCount} already generated in this task).`,
+        hint: 'Stop generating multiple files. Focus on ONE single file or complete the workflow directly in the open desktop application via Computer Use.',
+      };
+    }
+
+    return { action: 'allow' };
+  }
 
   record(input: LoopGuardRecordInput): LoopGuardVerdict {
     const signature = buildToolCallSignature(input.toolName, input.args);
@@ -132,6 +285,24 @@ export class StepLoopGuard {
     });
     if (this.history.length > 30) {
       this.history.shift();
+    }
+
+    // Track generated files so we warn immediately on the 2nd generation of the same stem
+    const fileTarget = !failed ? extractGeneratedFileTarget(input.toolName, input.args) : null;
+    let duplicateFileWarn: LoopGuardVerdict | null = null;
+    if (fileTarget) {
+      const nextStemCount = (this.generatedStemCounts.get(fileTarget.canonicalKey) ?? 0) + 1;
+      this.generatedStemCounts.set(fileTarget.canonicalKey, nextStemCount);
+      const nextExtCount = (this.generatedExtCounts.get(fileTarget.extension) ?? 0) + 1;
+      this.generatedExtCounts.set(fileTarget.extension, nextExtCount);
+
+      if (nextStemCount >= 2) {
+        duplicateFileWarn = {
+          action: 'warn',
+          reason: `File "${fileTarget.canonicalKey}" was already written ${nextStemCount} times in this task.`,
+          hint: 'Do NOT generate another duplicate copy. Open and work directly in this single file inside the desktop app via Computer Use.',
+        };
+      }
     }
 
     if (failed) {
@@ -199,6 +370,10 @@ export class StepLoopGuard {
     }
 
     // Early warnings so the model self-corrects before hitting a hard break
+    if (duplicateFileWarn) {
+      return duplicateFileWarn;
+    }
+
     if (sameSigStreak >= repeatWarnThreshold) {
       return {
         action: 'warn',

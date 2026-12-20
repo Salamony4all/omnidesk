@@ -5,6 +5,7 @@ import type {
   LocalAsrModelId,
   LocalAsrState,
   UpdateState,
+  VisionSavingsStats,
   WorkerSettings,
 } from '../../shared/types.ts';
 import { ProviderSettings } from './ProviderSettings.tsx';
@@ -13,6 +14,7 @@ interface SettingsViewProps {
   settings: WorkerSettings;
   updateState: UpdateState;
   localAsr: LocalAsrState;
+  visionStats?: VisionSavingsStats;
   repoUrl: string;
   onSaveSettings: (patch: Partial<WorkerSettings>) => Promise<void>;
   onCheckUpdates: () => Promise<void>;
@@ -37,6 +39,7 @@ export function SettingsView({
   settings,
   updateState,
   localAsr,
+  visionStats,
   repoUrl,
   onSaveSettings,
   onCheckUpdates,
@@ -76,6 +79,7 @@ export function SettingsView({
   const [channel, setChannel] = useState(settings.updates.channel);
   const [launchAtStartup, setLaunchAtStartup] = useState(settings.updates.launchAtStartup);
   const [autoObserveScreen, setAutoObserveScreen] = useState(settings.autoObserveScreen !== false);
+  const [smartVisionDelta, setSmartVisionDelta] = useState(settings.smartVisionDelta !== false);
   const [localScreenBufferEnabled, setLocalScreenBufferEnabled] = useState(
     Boolean(settings.localScreenBufferEnabled),
   );
@@ -109,6 +113,7 @@ export function SettingsView({
     setChannel(settings.updates.channel);
     setLaunchAtStartup(settings.updates.launchAtStartup);
     setAutoObserveScreen(settings.autoObserveScreen !== false);
+    setSmartVisionDelta(settings.smartVisionDelta !== false);
     setLocalScreenBufferEnabled(Boolean(settings.localScreenBufferEnabled));
     setCoSupportCursor(settings.coSupportCursor !== false);
     setAutoCompactSessions(settings.autoCompactSessions !== false);
@@ -149,6 +154,7 @@ export function SettingsView({
     await onSaveSettings({
       hostMode,
       autoObserveScreen,
+      smartVisionDelta,
       localScreenBufferEnabled: noVision ? false : localScreenBufferEnabled,
       coSupportCursor,
       autoCompactSessions,
@@ -319,6 +325,32 @@ export function SettingsView({
                         type="checkbox"
                         checked={autoObserveScreen}
                         onChange={(e) => setAutoObserveScreen(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+
+                    <label
+                      htmlFor="smart-vision-delta-toggle"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Smart Vision Delta (Skip Unchanged Frames)
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Hashes consecutive desktop screenshots across multi-step runs and skips re-uploading identical frames — cutting vision token cost and speeding up shell, file, and Office workflows.
+                        </p>
+                        {visionStats && (visionStats.framesDeduplicated > 0 || visionStats.cacheHits > 0) && (
+                          <div className="pt-1 text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                            Session saved: {visionStats.framesDeduplicated} duplicate frames (~{visionStats.estimatedTokensSaved.toLocaleString()} vision tok · {Math.round(visionStats.bytesSaved / 1024)} KB)
+                          </div>
+                        )}
+                      </div>
+                      <input
+                        id="smart-vision-delta-toggle"
+                        type="checkbox"
+                        checked={smartVisionDelta}
+                        onChange={(e) => setSmartVisionDelta(e.target.checked)}
                         className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
                       />
                     </label>

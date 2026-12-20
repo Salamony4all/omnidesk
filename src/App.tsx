@@ -18,6 +18,7 @@ import type {
   SafetyPolicy,
   UpdateState,
   VerificationOutcome,
+  VisionSavingsStats,
   WorkerSettings,
 } from '../shared/types.ts';
 import { upsertLiveAction } from '../shared/action-stream.ts';
@@ -29,12 +30,29 @@ import { InspectorDrawer } from './components/InspectorDrawer.tsx';
 import { SessionsDrawer } from './components/SessionsDrawer.tsx';
 import { ConnectModelsView } from './components/ConnectModelsView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
+import { PhoneRemoteView } from './components/PhoneRemoteView.tsx';
 import { ProviderStoreProvider } from './context/ProviderContext.tsx';
 import { useVoice } from './hooks/useVoice.ts';
 
 const THEME_STORAGE_KEY = 'omnidesk_theme';
 
+function isPhoneRemoteRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.location.pathname === '/remote' ||
+    window.location.pathname.startsWith('/remote/') ||
+    new URLSearchParams(window.location.search).get('remote') === '1'
+  );
+}
+
 export default function App() {
+  if (isPhoneRemoteRoute()) {
+    return <PhoneRemoteView />;
+  }
+  return <DesktopConsoleApp />;
+}
+
+function DesktopConsoleApp() {
   const [bootstrap, setBootstrap] = useState<ConsoleBootstrapState | null>(null);
   const [liveSetup, setLiveSetup] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -290,6 +308,11 @@ export default function App() {
     sse.addEventListener('providers', (ev) => {
       const providers = JSON.parse((ev as MessageEvent).data) as ProvidersPublicState;
       setBootstrap((prev) => (prev ? { ...prev, providers } : prev));
+    });
+
+    sse.addEventListener('vision_stats', (ev) => {
+      const visionStats = JSON.parse((ev as MessageEvent).data) as VisionSavingsStats;
+      setBootstrap((prev) => (prev ? { ...prev, visionStats } : prev));
     });
 
     sse.addEventListener('update', (ev) => {
@@ -908,6 +931,7 @@ export default function App() {
               settings={bootstrap.settings}
               updateState={bootstrap.updateState}
               localAsr={bootstrap.localAsr}
+              visionStats={bootstrap.visionStats}
               repoUrl={bootstrap.repoUrl}
               onSaveSettings={handleSaveSettings}
               onCheckUpdates={handleCheckUpdates}

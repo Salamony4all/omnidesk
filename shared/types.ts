@@ -311,6 +311,46 @@ export interface LiveScreenStats {
   resolution: LiveScreenResolution;
 }
 
+export interface VisionSavingsStats {
+  framesEvaluated: number;
+  framesUploaded: number;
+  framesDeduplicated: number;
+  bytesSaved: number;
+  estimatedTokensSaved: number;
+  cacheHits: number;
+}
+
+export interface RemoteLanInterface {
+  name: string;
+  address: string;
+  kind: 'tailscale' | 'wifi_lan' | 'other';
+  url: string;
+}
+
+export interface PairedRemoteDevice {
+  id: string;
+  label: string;
+  userAgentSummary: string;
+  pairedAt: string;
+  lastSeenAt: string;
+  remoteIp: string;
+}
+
+export interface RemotePairingPublicState {
+  enabled: boolean;
+  bridgePort: number;
+  bridgeListening: boolean;
+  bridgeError: string | null;
+  selectedHost: string;
+  interfaces: RemoteLanInterface[];
+  pairingCode: string | null;
+  pairingExpiresAt: string | null;
+  pairingUrl: string | null;
+  qrSvg: string | null;
+  devices: PairedRemoteDevice[];
+  updatedAt: string;
+}
+
 export type LocalAsrModelId =
   | 'whisper-tiny-en'
   | 'whisper-base-en'
@@ -376,6 +416,7 @@ export interface WorkerSettings {
   hostMode: HostOperatingMode;
   safetyPolicy: SafetyPolicy;
   noVision: boolean;
+  smartVisionDelta: boolean;
   autoObserveScreen: boolean;
   localScreenBufferEnabled: boolean;
   localScreenBufferMaxFrames: number;
@@ -457,4 +498,5 @@ export interface ConsoleBootstrapState {
   lastAiCursor?: AiCursorEvent | null;
   updateState: UpdateState;
   localAsr: LocalAsrState;
+  visionStats: VisionSavingsStats;
 }

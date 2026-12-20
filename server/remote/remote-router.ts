@@ -1,0 +1,379 @@
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
+import type { OmniDeskRuntime } from '../core/runtime.ts';
+import type { RemotePairingManager } from './remote-pairing.ts';
+import type { PairedRemoteDevice } from '../../shared/types.ts';
+
+interface AuthenticatedRemoteRequest extends Request {
+  remoteDevice?: PairedRemoteDevice;
+}
+
+const ALLOWED_REMOTE_TOUCH_ACTIONS = new Set([
+  'click',
+  'double_click',
+  'right_click',
+  'scroll',
+  'type',
+  'hotkey',
+]);
+
+function extractBearerToken(req: Request): string | null {
+  const authHeader = req.header('authorization') || '';
+  const match = authHeader.match(/^Bearer\s+([^\s]+)$/i);
+  return match ? match[1] : null;
+}
+
+function getClientIp(req: Request): string {
+  return String(req.socket.remoteAddress || req.ip || 'local').replace(/^::ffff:/, '');
+}
+
+/**
+ * Scoped Express router for Phone Remote Control (`/api/remote/*`).
+ *
+ * Security boundaries:
+ * - Never exposes `/mcp`, `/api/providers`, API keys, or admin settings.
+ * - All protected endpoints require a verified `Authorization: Bearer <token>`.
+ * - SSE uses single-use 15-second tickets exchanged over Bearer auth so long-lived
+ *   session tokens never appear in URLs.
+ * - Direct touch/keyboard actions are strictly schema-validated and routed through
+ *   `runtime.executeTool` so safety policies and Hard Stop are always enforced.
+ */
+export function createRemoteControlRouter(
+  runtime: OmniDeskRuntime,
+  pairing: RemotePairingManager,
+): express.Router {
+  const router = express.Router();
+
+  // Security headers for all remote endpoints (never wildcard CORS)
+  router.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+
+  const requireRemoteAuth = (
+    req: AuthenticatedRemoteRequest,
+    res: Response,
+    next: NextFunction,
+  ) => {
+    const token = extractBearerToken(req);
+    const device = pairing.verifyBearerToken(token);
+    if (!device) {
+      res.status(401).json({
+        ok: false,
+        error: pairing.isEnabled()
+          ? 'Session expired or revoked. Scan the QR code on your PC to reconnect.'
+          : 'Phone Remote is disabled on the host PC.',
+      });
+      return;
+    }
+    req.remoteDevice = device;
+    next();
+  };
+
+  // Public (rate-limited) pairing exchange: single-use QR token or 6-digit code -> Bearer token
+  router.post('/pair/exchange', (req, res) => {
+    const code = typeof req.body?.code === 'string' ? req.body.code : '';
+    const deviceLabel = typeof req.body?.deviceLabel === 'string' ? req.body.deviceLabel : undefined;
+    const outcome = pairing.exchangePairingCode({
+      code,
+      deviceLabel,
+      userAgent: req.header('user-agent') || undefined,
+      remoteIp: getClientIp(req),
+    });
+
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ ok: false, error: outcome.error });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      token: outcome.token,
+      device: outcome.device,
+    });
+  });
+
+  // Public status check so the pairing screen knows if remote is enabled (no secrets leaked)
+  router.get('/status', (_req, res) => {
+    res.json({
+      enabled: pairing.isEnabled(),
+      environment: runtime.windowsDriver.getRuntimeMode(),
+    });
+  });
+
+  // Exchange Bearer session token for a 15-second single-use SSE ticket
+  router.post('/sse-ticket', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    const issued = pairing.issueSseTicket(req.remoteDevice!.id);
+    if (!issued) {
+      res.status(401).json({ ok: false, error: 'Unable to issue live event ticket.' });
+      return;
+    }
+    res.json({ ok: true, ...issued });
+  });
+
+  // Live SSE feed for paired phones (authenticated by single-use ticket)
+  router.get('/events', (req, res) => {
+    const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
+    const device = pairing.consumeSseTicket(ticket);
+    if (!device) {
+      res.status(401).json({ ok: false, error: 'Invalid or expired event stream ticket.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-store');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const sendEvent = (event: string, data: unknown) => {
+      if (res.writableEnded) return;
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    const allowedEvents = new Set([
+      'arbiter',
+      'message',
+      'actions',
+      'vision_stats',
+      'sessions',
+    ]);
+
+    const onRuntimeEvent = ({ type, data }: { type: string; data: unknown }) => {
+      if (!allowedEvents.has(type)) return;
+      sendEvent(type, data);
+    };
+
+    const onDeviceRevoked = (revokedId: string) => {
+      if (revokedId === device.id) {
+        sendEvent('revoked', { reason: 'Disconnected by host PC.' });
+        res.end();
+      }
+    };
+
+    runtime.on('sse', onRuntimeEvent);
+    pairing.on('device_revoked', onDeviceRevoked);
+
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 20_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      runtime.off('sse', onRuntimeEvent);
+      pairing.off('device_revoked', onDeviceRevoked);
+    });
+  });
+
+  // Scoped bootstrap payload for mobile remote console (zero secrets/keys)
+  router.get('/bootstrap', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    const boot = runtime.getBootstrapState();
+    const activeSession =
+      boot.sessions.find((s) => s.id === boot.activeSessionId) ?? boot.sessions[0] ?? null;
+
+    res.json({
+      ok: true,
+      device: req.remoteDevice,
+      version: boot.version,
+      environment: boot.environment,
+      activeModel: boot.providers.activeModel,
+      activeProvider: boot.providers.activeProvider,
+      noVision: boot.settings.noVision,
+      safetyPolicy: boot.arbiter.safetyPolicy,
+      arbiter: boot.arbiter,
+      activeSessionTitle: activeSession?.title ?? 'Session',
+      messages: boot.messages.slice(-60),
+      recentActions: boot.recentActions.slice(-12),
+      visionStats: boot.visionStats,
+    });
+  });
+
+  // Lightweight live PC screen frame with ETag 304 zero-byte skip when screen is unchanged
+  router.get('/screen', requireRemoteAuth, async (req: AuthenticatedRemoteRequest, res) => {
+    try {
+      const settings = runtime.getSettings();
+      if (settings.noVision) {
+        res.status(403).json({ ok: false, error: 'Screen capture is disabled (No Vision mode).' });
+        return;
+      }
+
+      const rawWidth = Number(req.query.w);
+      const maxWidth = Number.isFinite(rawWidth) ? Math.min(Math.max(rawWidth, 480), 1280) : 960;
+      const rawQuality = Number(req.query.q);
+      const jpegQuality = Number.isFinite(rawQuality)
+        ? Math.min(Math.max(rawQuality, 40), 80)
+        : 58;
+
+      const frame = await runtime.windowsDriver.captureRemoteFrame({
+        maxWidth,
+        jpegQuality,
+        noVision: settings.noVision,
+      });
+
+      if (!frame) {
+        res.status(204).end();
+        return;
+      }
+
+      const etag = `"${frame.hash}"`;
+      const clientEtag = req.header('if-none-match');
+      if (clientEtag && clientEtag === etag) {
+        runtime.visionTracker.recordCacheHit(Math.floor((frame.base64.length * 3) / 4));
+        res.setHeader('ETag', etag);
+        res.status(304).end();
+        return;
+      }
+
+      res.setHeader('ETag', etag);
+      res.json({
+        ok: true,
+        hash: frame.hash,
+        width: frame.width,
+        height: frame.height,
+        activeWindow: frame.activeWindow,
+        timestamp: frame.timestamp,
+        dataUrl: `data:${frame.mimeType};base64,${frame.base64}`,
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to capture desktop frame.',
+      });
+    }
+  });
+
+  // Send an AI task from the phone
+  router.post('/chat', requireRemoteAuth, async (req: AuthenticatedRemoteRequest, res) => {
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!prompt) {
+      res.status(400).json({ ok: false, error: 'Message cannot be empty.' });
+      return;
+    }
+    if (prompt.length > 8000) {
+      res.status(400).json({ ok: false, error: 'Message exceeds maximum length (8,000 chars).' });
+      return;
+    }
+    try {
+      const msg = await runtime.handleConsoleChat(prompt, []);
+      res.json({ ok: true, message: msg });
+    } catch (err) {
+      res.status(409).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Task failed.',
+      });
+    }
+  });
+
+  // Direct touch / keyboard control (AnyDesk-lite fallback), strictly bounded & safety-checked
+  router.post('/touch', requireRemoteAuth, async (req: AuthenticatedRemoteRequest, res) => {
+    const action = typeof req.body?.action === 'string' ? req.body.action : '';
+    if (!ALLOWED_REMOTE_TOUCH_ACTIONS.has(action)) {
+      res.status(400).json({ ok: false, error: `Unsupported remote action "${action}".` });
+      return;
+    }
+
+    const args: Record<string, unknown> = { action };
+
+    if (action === 'click' || action === 'double_click' || action === 'right_click') {
+      const x = Number(req.body?.x);
+      const y = Number(req.body?.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1000 || y < 0 || y > 1000) {
+        res.status(400).json({ ok: false, error: 'Coordinates must be normalized between 0 and 1000.' });
+        return;
+      }
+      args.x = Math.round(x);
+      args.y = Math.round(y);
+      args.coord_space = 'norm_1000';
+    } else if (action === 'scroll') {
+      const delta = Number(req.body?.delta ?? -3);
+      if (!Number.isFinite(delta)) {
+        res.status(400).json({ ok: false, error: 'Invalid scroll delta.' });
+        return;
+      }
+      args.delta = Math.min(Math.max(Math.round(delta), -10), 10);
+    } else if (action === 'type') {
+      const text = typeof req.body?.text === 'string' ? req.body.text : '';
+      if (!text || text.length > 500) {
+        res.status(400).json({ ok: false, error: 'Text must be between 1 and 500 characters.' });
+        return;
+      }
+      args.text = text;
+    } else if (action === 'hotkey') {
+      const keys = typeof req.body?.keys === 'string' ? req.body.keys.trim() : '';
+      if (!keys || keys.length > 40) {
+        res.status(400).json({ ok: false, error: 'Invalid hotkey.' });
+        return;
+      }
+      args.keys = keys;
+    }
+
+    try {
+      const result = await runtime.executeTool('desktop_action', args, {
+        source: 'text_chat',
+        hostName: `Phone Remote (${req.remoteDevice!.label})`,
+      });
+      res.json({ ok: true, result });
+    } catch (err) {
+      res.status(409).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Remote action blocked or failed.',
+      });
+    }
+  });
+
+  // Resolve Confirm Risky or Pause-for-User handoff cards directly from the phone
+  router.post('/approve', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    const kind = typeof req.body?.kind === 'string' ? req.body.kind : '';
+    const id = typeof req.body?.id === 'string' ? req.body.id : '';
+    if (!id) {
+      res.status(400).json({ ok: false, error: 'Missing request id.' });
+      return;
+    }
+
+    if (kind === 'confirmation') {
+      const approved = Boolean(req.body?.approved);
+      const ok = runtime.arbiter.resolveConfirmation(id, approved);
+      res.json({ ok });
+      return;
+    }
+
+    if (kind === 'pause') {
+      const outcome = runtime.arbiter.resolvePauseForUser(id, {
+        choice: typeof req.body?.choice === 'string' ? req.body.choice.slice(0, 200) : undefined,
+        reply: typeof req.body?.reply === 'string' ? req.body.reply.slice(0, 1000) : undefined,
+      });
+      res.json({ ok: outcome });
+      return;
+    }
+
+    res.status(400).json({ ok: false, error: 'Invalid approval kind.' });
+  });
+
+  // Emergency Stop & Resume controls from phone
+  router.post('/abort', requireRemoteAuth, async (req: AuthenticatedRemoteRequest, res) => {
+    const hardStop = Boolean(req.body?.hardStop);
+    if (hardStop) {
+      runtime.triggerHardStop(`Phone Remote (${req.remoteDevice!.label})`);
+    } else {
+      await runtime.executeTool('abort_active_task', {}, { source: 'text_chat' });
+    }
+    res.json({ ok: true, arbiter: runtime.arbiter.getState() });
+  });
+
+  router.post('/resume', requireRemoteAuth, (_req, res) => {
+    runtime.resumeFromHardStop();
+    res.json({ ok: true, arbiter: runtime.arbiter.getState() });
+  });
+
+  // Let the phone disconnect itself cleanly
+  router.post('/disconnect', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    pairing.revokeDevice(req.remoteDevice!.id);
+    res.json({ ok: true });
+  });
+
+  return router;
+}

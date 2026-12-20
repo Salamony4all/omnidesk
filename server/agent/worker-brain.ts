@@ -29,7 +29,12 @@ import {
   resolveGoogleThinkingLevel,
   type GoogleThinkingLevel,
 } from './google-model-priority.ts';
-import { StepLoopGuard, resolveEffectiveMaxSteps } from './loop-guard.ts';
+import {
+  StepLoopGuard,
+  resolveEffectiveMaxSteps,
+  shouldDeferRemainingCallsInTurn,
+} from './loop-guard.ts';
+import { computeFrameHash, type VisionDeltaTracker } from '../drivers/vision-optimizer.ts';
 
 export interface ConversationTurn {
   role: 'user' | 'assistant';
@@ -66,6 +71,8 @@ export interface WorkerPromptInput {
     reason: string;
     keySlot: string;
   }) => void;
+  visionTracker?: VisionDeltaTracker;
+  onVisionStatsUpdated?: () => void;
   signal?: AbortSignal;
   maxSteps?: number;
 }
@@ -444,7 +451,7 @@ export class WorkerBrain {
         new GoogleGenAI({
           apiKey,
           httpOptions: {
-            headers: { 'User-Agent': 'OmniDesk-MCP/1.4.10' },
+            headers: { 'User-Agent': 'OmniDesk-MCP/1.4.11' },
             timeout: CLOUD_STEP_TIMEOUT_MS,
           },
         }));
@@ -715,6 +722,11 @@ export class WorkerBrain {
     ];
 
     let stepsExecuted = 0;
+    let lastUploadedFrameHash: string | null =
+      initialImages.length > 0
+        ? computeFrameHash(initialImages[initialImages.length - 1].base64)
+        : null;
+    const smartVisionDelta = input.settings.smartVisionDelta !== false;
 
     const effectiveSystemInstruction = composeSystemInstruction(
       input.systemInstruction,
@@ -884,11 +896,42 @@ export class WorkerBrain {
       // Preserve prior model steps (including thought signatures & tool calls)
       transcriptSteps.push(...(returnedSteps as Array<Record<string, unknown>>));
 
+      let deferRemainingInTurn = false;
       for (const call of functionCalls) {
         if (input.signal?.aborted) throw new Error('Task aborted.');
-        stepsExecuted += 1;
         const callArgs =
           call.arguments && typeof call.arguments === 'object' ? call.arguments : {};
+        const isNativeCuCall = useNativeCU && NATIVE_COMPUTER_USE_ACTIONS.has(call.name);
+
+        if (deferRemainingInTurn) {
+          const deferredPayload = JSON.stringify({
+            ok: true,
+            deferred: true,
+            summary:
+              'Step-by-step mode: executed the previous action first. Inspect the updated screen/result and issue the next single step.',
+          });
+          if (isNativeCuCall) {
+            transcriptSteps.push({
+              type: 'function_result',
+              call_id: call.id,
+              name: call.name,
+              result: [
+                { type: 'text', text: deferredPayload },
+                { type: 'image', mime_type: 'image/png', data: PRUNED_COMPUTER_USE_PNG_BASE64 },
+              ],
+            });
+          } else {
+            transcriptSteps.push({
+              type: 'function_result',
+              call_id: call.id,
+              name: call.name,
+              result: deferredPayload,
+            });
+          }
+          continue;
+        }
+
+        stepsExecuted += 1;
 
         let execRes: AgentToolExecutionResult;
         let mappedCU: ReturnType<typeof mapComputerUseCallToOmniDeskAction> = null;
@@ -897,7 +940,7 @@ export class WorkerBrain {
           const sd = (callArgs as { safety_decision?: { decision?: string; explanation?: string } })
             .safety_decision;
           const decision = String(sd?.decision ?? '').toLowerCase();
-          if (useNativeCU && NATIVE_COMPUTER_USE_ACTIONS.has(call.name)) {
+          if (isNativeCuCall) {
             if (decision === 'block' || decision === 'blocked') {
               throw new Error(`Blocked by Gemini safety system: ${sd?.explanation ?? 'action not allowed'}`);
             }
@@ -917,6 +960,19 @@ export class WorkerBrain {
               latestSnapshot?.virtualBounds,
             );
           }
+
+          const preCheckTool = mappedCU ? mappedCU.toolName : call.name;
+          const preCheckArgs = mappedCU ? mappedCU.args : callArgs;
+          const preVerdict = loopGuard.checkBeforeExecute(preCheckTool, preCheckArgs);
+          if (preVerdict.action === 'break') {
+            return {
+              text: `Stopped automatically to prevent duplicate file generation: ${preVerdict.reason} ${preVerdict.hint ?? ''}`.trim(),
+              stepsExecuted,
+              modelUsed: currentModel,
+              fallbackReason: lastFallbackReason,
+            };
+          }
+
           if (mappedCU) {
             execRes = await input.onExecuteTool(mappedCU.toolName, mappedCU.args);
             if (execRes.ok && mappedCU.followUpActions?.length) {
@@ -937,6 +993,8 @@ export class WorkerBrain {
         }
         if (execRes.snapshot) latestSnapshot = execRes.snapshot;
 
+        const executedToolName = mappedCU ? mappedCU.toolName : call.name;
+        const executedToolArgs = mappedCU ? mappedCU.args : callArgs;
         const toolErrorText =
           typeof execRes.data?.error === 'string' && execRes.data.error.trim()
             ? execRes.data.error.trim()
@@ -944,8 +1002,8 @@ export class WorkerBrain {
               ? execRes.data.stderr.trim()
               : undefined;
         const verdict = loopGuard.record({
-          toolName: mappedCU ? mappedCU.toolName : call.name,
-          args: mappedCU ? mappedCU.args : callArgs,
+          toolName: executedToolName,
+          args: executedToolArgs,
           ok: execRes.ok,
           error: toolErrorText,
           exitCode: typeof execRes.data?.exitCode === 'number' ? execRes.data.exitCode : undefined,
@@ -959,9 +1017,12 @@ export class WorkerBrain {
           };
         }
 
-        const isNativeCuCall = useNativeCU && NATIVE_COMPUTER_USE_ACTIONS.has(call.name);
+        if (shouldDeferRemainingCallsInTurn(executedToolName, executedToolArgs, execRes.ok)) {
+          deferRemainingInTurn = true;
+        }
         let postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
         let screenshotFallback = false;
+        let screenUnchanged = false;
 
         if (isNativeCuCall) {
           // Google's native Computer Use protocol strictly requires an `image/png`
@@ -990,6 +1051,26 @@ export class WorkerBrain {
           }
         }
 
+        if (postImg && !screenshotFallback && input.visionTracker) {
+          const decision = input.visionTracker.evaluateStepFrame({
+            base64: postImg.base64,
+            previousHash: lastUploadedFrameHash,
+            enabled: smartVisionDelta,
+          });
+          if (decision.frameHash) {
+            lastUploadedFrameHash = decision.frameHash;
+          }
+          if (!decision.shouldUpload) {
+            screenUnchanged = true;
+            if (isNativeCuCall) {
+              postImg = { mimeType: 'image/png', base64: PRUNED_COMPUTER_USE_PNG_BASE64 };
+            } else {
+              postImg = null;
+            }
+          }
+          input.onVisionStatsUpdated?.();
+        }
+
         const resultJson = JSON.stringify({
           ...buildCompactToolPayload(
             execRes,
@@ -997,6 +1078,7 @@ export class WorkerBrain {
           ),
           ...(safetyAck && execRes.ok ? { safety_acknowledgement: true } : {}),
           ...(screenshotFallback ? { screenshotUnavailable: true } : {}),
+          ...(screenUnchanged ? { screenUnchanged: true } : {}),
         });
 
         if (postImg) {
@@ -1266,7 +1348,8 @@ export class WorkerBrain {
         }
 
         const userBlocks: Array<Record<string, unknown>> = [];
-        for (const img of collectInitialImages(input)) {
+        const initialAnthropicImages = collectInitialImages(input);
+        for (const img of initialAnthropicImages) {
           userBlocks.push({
             type: 'image',
             source: {
@@ -1289,6 +1372,12 @@ export class WorkerBrain {
           input.systemInstruction,
           input.sessionMemory,
         );
+
+        let lastAnthropicFrameHash: string | null =
+          initialAnthropicImages.length > 0
+            ? computeFrameHash(initialAnthropicImages[initialAnthropicImages.length - 1].base64)
+            : null;
+        const smartVisionDeltaAnthropic = input.settings.smartVisionDelta !== false;
 
         for (let step = 0; step < maxSteps; step += 1) {
           if (input.signal?.aborted) throw new Error('Task aborted.');
@@ -1356,10 +1445,43 @@ export class WorkerBrain {
           messages.push({ role: 'assistant', content: contentBlocks });
 
           const toolResultBlocks: Array<Record<string, unknown>> = [];
+          let deferAnthropicTurn = false;
           for (const use of toolUses) {
             if (input.signal?.aborted) throw new Error('Task aborted.');
-            stepsExecuted += 1;
             const useArgs = use.input ?? {};
+            if (deferAnthropicTurn) {
+              toolResultBlocks.push({
+                type: 'tool_result',
+                tool_use_id: use.id,
+                content: [
+                  {
+                    type: 'text',
+                    text: JSON.stringify({
+                      ok: true,
+                      deferred: true,
+                      summary:
+                        'Step-by-step mode: executed the previous action first. Inspect the updated screen/result and issue the next single step.',
+                    }),
+                  },
+                ],
+                is_error: false,
+              });
+              continue;
+            }
+
+            const preVerdict = loopGuard.checkBeforeExecute(use.name!, useArgs);
+            if (preVerdict.action === 'break') {
+              return {
+                text: `Stopped automatically to prevent duplicate file generation: ${preVerdict.reason} ${preVerdict.hint ?? ''}`.trim(),
+                providerUsed: 'anthropic',
+                modelUsed: model,
+                tierUsed: candidate.slot,
+                fallbackUsed: i > 0,
+                stepsExecuted,
+              };
+            }
+
+            stepsExecuted += 1;
             let execRes: AgentToolExecutionResult;
             try {
               execRes = await input.onExecuteTool(use.name!, useArgs);
@@ -1389,21 +1511,39 @@ export class WorkerBrain {
                 stepsExecuted,
               };
             }
+            if (shouldDeferRemainingCallsInTurn(use.name!, useArgs, execRes.ok)) {
+              deferAnthropicTurn = true;
+            }
 
+            let postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
+            let screenUnchanged = false;
+            if (postImg && input.visionTracker) {
+              const decision = input.visionTracker.evaluateStepFrame({
+                base64: postImg.base64,
+                previousHash: lastAnthropicFrameHash,
+                enabled: smartVisionDeltaAnthropic,
+              });
+              if (decision.frameHash) lastAnthropicFrameHash = decision.frameHash;
+              if (!decision.shouldUpload) {
+                screenUnchanged = true;
+                postImg = null;
+              }
+              input.onVisionStatsUpdated?.();
+            }
             const resultContent: Array<Record<string, unknown>> = [
               {
                 type: 'text',
-                text: JSON.stringify(
-                  buildCompactToolPayload(
+                text: JSON.stringify({
+                  ...buildCompactToolPayload(
                     execRes,
                     verdict.action === 'warn'
                       ? `${verdict.reason} ${verdict.hint ?? ''}`.trim()
                       : undefined,
                   ),
-                ),
+                  ...(screenUnchanged ? { screenUnchanged: true } : {}),
+                }),
               },
             ];
-            const postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
             if (postImg) {
               resultContent.push({
                 type: 'image',
@@ -1518,6 +1658,11 @@ export class WorkerBrain {
         let messages = buildInitialMessages(useImage);
         let stepsExecuted = 0;
         const loopGuard = new StepLoopGuard();
+        let lastOpenAiFrameHash: string | null =
+          initialImages.length > 0
+            ? computeFrameHash(initialImages[initialImages.length - 1].base64)
+            : null;
+        const smartVisionDeltaOpenAi = input.settings.smartVisionDelta !== false;
 
         for (let step = 0; step < maxSteps; step += 1) {
           if (input.signal?.aborted) throw new Error('Task aborted.');
@@ -1594,9 +1739,9 @@ export class WorkerBrain {
           });
 
           let latestStepImg: { mimeType: string; base64: string } | null = null;
+          let deferOpenAiTurn = false;
           for (const tc of toolCalls) {
             if (input.signal?.aborted) throw new Error('Task aborted.');
-            stepsExecuted += 1;
             const fnName = tc.function?.name || '';
             let parsedArgs: Record<string, unknown> = {};
             try {
@@ -1605,6 +1750,33 @@ export class WorkerBrain {
               parsedArgs = {};
             }
 
+            if (deferOpenAiTurn) {
+              messages.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                content: JSON.stringify({
+                  ok: true,
+                  deferred: true,
+                  summary:
+                    'Step-by-step mode: executed the previous action first. Inspect the updated screen/result and issue the next single step.',
+                }),
+              });
+              continue;
+            }
+
+            const preVerdict = loopGuard.checkBeforeExecute(fnName, parsedArgs);
+            if (preVerdict.action === 'break') {
+              return {
+                text: `Stopped automatically to prevent duplicate file generation: ${preVerdict.reason} ${preVerdict.hint ?? ''}`.trim(),
+                providerUsed: provider,
+                modelUsed: model,
+                tierUsed: candidate.slot,
+                fallbackUsed: i > 0,
+                stepsExecuted,
+              };
+            }
+
+            stepsExecuted += 1;
             let execRes: AgentToolExecutionResult;
             try {
               execRes = await input.onExecuteTool(fnName, parsedArgs);
@@ -1634,6 +1806,9 @@ export class WorkerBrain {
                 stepsExecuted,
               };
             }
+            if (shouldDeferRemainingCallsInTurn(fnName, parsedArgs, execRes.ok)) {
+              deferOpenAiTurn = true;
+            }
 
             const postImg = parseScreenshotDataUrl(execRes.snapshot?.screenshotDataUrl);
             if (postImg) {
@@ -1656,19 +1831,32 @@ export class WorkerBrain {
 
           // Feed fresh post-action screenshot back to OpenAI-compatible vision models
           if (useImage && latestStepImg) {
-            messages.push({
-              role: 'user',
-              content: [
-                {
-                  type: 'text',
-                  text: 'Updated live screenshot after the previous tool actions. Inspect and continue until the goal is complete.',
-                },
-                {
-                  type: 'image_url',
-                  image_url: { url: `data:${latestStepImg.mimeType};base64,${latestStepImg.base64}` },
-                },
-              ],
-            });
+            let shouldAttach = true;
+            if (input.visionTracker) {
+              const decision = input.visionTracker.evaluateStepFrame({
+                base64: latestStepImg.base64,
+                previousHash: lastOpenAiFrameHash,
+                enabled: smartVisionDeltaOpenAi,
+              });
+              if (decision.frameHash) lastOpenAiFrameHash = decision.frameHash;
+              shouldAttach = decision.shouldUpload;
+              input.onVisionStatsUpdated?.();
+            }
+            if (shouldAttach) {
+              messages.push({
+                role: 'user',
+                content: [
+                  {
+                    type: 'text',
+                    text: 'Updated live screenshot after the previous tool actions. Inspect and continue until the goal is complete.',
+                  },
+                  {
+                    type: 'image_url',
+                    image_url: { url: `data:${latestStepImg.mimeType};base64,${latestStepImg.base64}` },
+                  },
+                ],
+              });
+            }
           }
         }
 

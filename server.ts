@@ -11,6 +11,9 @@ import { createOmniDeskMcpServer } from './server/mcp/register-tools.ts';
 import { generateMcpConfigs, type InstallTargetMode } from './server/core/config-generator.ts';
 import { attachLiveVoiceSession } from './server/voice/live-voice-bridge.ts';
 import { createProvidersRouter } from './server/api/providers.ts';
+import { RemotePairingManager } from './server/remote/remote-pairing.ts';
+import { createRemoteControlRouter } from './server/remote/remote-router.ts';
+import { RemoteBridgeServer } from './server/remote/remote-bridge.ts';
 import { isAllowedMcpRequest, isSameOriginRequest } from './server/core/safety.ts';
 import { buildFloatingPillHtml } from './server/core/capsule-html.ts';
 import { sanitizeChatAttachments } from './shared/composer-utils.ts';
@@ -64,6 +67,17 @@ export async function startOmniDeskServer(options?: {
   app.use(express.json({ limit: '16mb' }));
 
   const runtime = new OmniDeskRuntime(port);
+  const distDir = options?.distDir ?? path.resolve(process.cwd(), 'dist');
+  const isProd = process.env.NODE_ENV === 'production' || isDesktop;
+  const remoteBridgePort = Number(process.env.OMNIDESK_REMOTE_PORT) || port + 1;
+  const remotePairing = new RemotePairingManager({
+    bridgePort: isDesktop || isProd ? remoteBridgePort : port,
+  });
+  const remoteBridge = new RemoteBridgeServer({
+    runtime,
+    pairing: remotePairing,
+    distDir,
+  });
 
   // Enforce strict same-origin validation on all browser-initiated API mutations
   // to block cross-site localhost requests and opaque `Origin: null` callers.
@@ -460,6 +474,74 @@ export async function startOmniDeskServer(options?: {
     res.json({ ok: true, mode: 'console' });
   });
 
+  // Phone Remote Control (scoped mobile API mounted on dev/preview server;
+  // in desktop/production mode, LAN traffic uses the isolated RemoteBridgeServer on port+1)
+  app.use('/api/remote', createRemoteControlRouter(runtime, remotePairing));
+
+  // Desktop-only Phone Remote Pairing Admin endpoints (loopback / same-origin protected)
+  const getRequestOrigin = (req: Request): string | undefined => {
+    const proto = req.header('x-forwarded-proto') || req.protocol || 'http';
+    const hostHdr = req.header('host');
+    return hostHdr ? `${proto}://${hostHdr}` : undefined;
+  };
+
+  app.get('/api/remote-admin/state', async (req: Request, res: Response) => {
+    const state = await remotePairing.getPublicState(getRequestOrigin(req));
+    res.json({ ok: true, remote: state });
+  });
+
+  app.post('/api/remote-admin/enable', async (req: Request, res: Response) => {
+    try {
+      const preferredHost = typeof req.body?.host === 'string' ? req.body.host : undefined;
+      if (isDesktop || isProd) {
+        await remoteBridge.start();
+      } else {
+        remotePairing.setBridgeStatus(true, null);
+      }
+      await remotePairing.enable(preferredHost);
+      const state = await remotePairing.getPublicState(getRequestOrigin(req));
+      res.json({ ok: true, remote: state });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to start Phone Remote bridge.',
+      });
+    }
+  });
+
+  app.post('/api/remote-admin/disable', async (req: Request, res: Response) => {
+    remotePairing.disable(true);
+    await remoteBridge.stop();
+    const state = await remotePairing.getPublicState(getRequestOrigin(req));
+    res.json({ ok: true, remote: state });
+  });
+
+  app.post('/api/remote-admin/generate-code', async (req: Request, res: Response) => {
+    if (!remotePairing.isEnabled()) {
+      res.status(409).json({ ok: false, error: 'Enable Phone Remote first.' });
+      return;
+    }
+    remotePairing.rotatePairingChallenge();
+    const state = await remotePairing.getPublicState(getRequestOrigin(req));
+    res.json({ ok: true, remote: state });
+  });
+
+  app.post('/api/remote-admin/select-host', async (req: Request, res: Response) => {
+    const selected = typeof req.body?.host === 'string' ? req.body.host : '';
+    if (selected) {
+      remotePairing.setSelectedHost(selected);
+    }
+    const state = await remotePairing.getPublicState(getRequestOrigin(req));
+    res.json({ ok: true, remote: state });
+  });
+
+  app.delete('/api/remote-admin/devices/:deviceId', async (req: Request, res: Response) => {
+    const deviceId = String(req.params.deviceId || '');
+    remotePairing.revokeDevice(deviceId);
+    const state = await remotePairing.getPublicState(getRequestOrigin(req));
+    res.json({ ok: true, remote: state });
+  });
+
   // Universal Streamable HTTP MCP Endpoint (/mcp)
   app.post('/mcp', async (req: Request, res: Response) => {
     const mcpCheck = isAllowedMcpRequest(req.headers, {
@@ -521,9 +603,6 @@ export async function startOmniDeskServer(options?: {
   });
 
   // Serve Vite in dev or built static React bundle in production / Electron
-  const distDir = options?.distDir ?? path.resolve(process.cwd(), 'dist');
-  const isProd = process.env.NODE_ENV === 'production' || isDesktop;
-
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -587,7 +666,9 @@ export async function startOmniDeskServer(options?: {
   );
 
   const close = async () => {
-    // 0) Stop background local rolling screen buffer and wipe RAM frames
+    // 0) Stop background local rolling screen buffer, Phone Remote bridge, and wipe RAM frames
+    remotePairing.disable(true);
+    await remoteBridge.stop().catch(() => {});
     runtime.dispose();
 
     // 1) Immediately terminate all active SSE streams and keep-alive timers

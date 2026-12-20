@@ -5,7 +5,10 @@ import {
   MAX_AUTONOMOUS_STEPS_CEILING,
   StepLoopGuard,
   buildToolCallSignature,
+  extractGeneratedFileTarget,
+  normalizeGeneratedFileKey,
   resolveEffectiveMaxSteps,
+  shouldDeferRemainingCallsInTurn,
 } from './loop-guard.ts';
 
 test('resolveEffectiveMaxSteps supports unlimited (0) and high step budgets', () => {
@@ -124,4 +127,83 @@ test('StepLoopGuard permits productive multi-step scrolls without false-positive
     });
     assert.equal(v.action, 'allow');
   }
+});
+
+test('StepLoopGuard normalizes versioned filenames and blocks duplicate file regeneration before writing', () => {
+  assert.equal(
+    normalizeGeneratedFileKey('C:\\Users\\me\\Desktop\\monthly_expenses_v2.xlsx')?.canonicalKey,
+    'c:/users/me/desktop/monthly_expenses.xlsx',
+  );
+  assert.equal(
+    normalizeGeneratedFileKey('C:\\Users\\me\\Desktop\\monthly_expenses (3).xlsx')?.canonicalKey,
+    'c:/users/me/desktop/monthly_expenses.xlsx',
+  );
+  assert.equal(
+    extractGeneratedFileTarget('run_command', {
+      command: '$wb.SaveAs("C:\\Users\\me\\Desktop\\monthly_expenses_copy.xlsx")',
+    })?.canonicalKey,
+    'c:/users/me/desktop/monthly_expenses.xlsx',
+  );
+
+  const guard = new StepLoopGuard();
+  assert.equal(
+    guard.checkBeforeExecute('file_system', { action: 'write', path: 'C:\\Temp\\expenses.xlsx' })
+      .action,
+    'allow',
+  );
+  assert.equal(
+    guard.record({
+      toolName: 'file_system',
+      args: { action: 'write', path: 'C:\\Temp\\expenses.xlsx' },
+      ok: true,
+    }).action,
+    'allow',
+  );
+
+  // 2nd generation of a variant stem triggers early warning
+  const v2 = guard.record({
+    toolName: 'file_system',
+    args: { action: 'write', path: 'C:\\Temp\\expenses_v2.xlsx' },
+    ok: true,
+  });
+  assert.equal(v2.action, 'warn');
+
+  // 3rd attempt is blocked BEFORE touching disk
+  const pre3 = guard.checkBeforeExecute('file_system', {
+    action: 'write',
+    path: 'C:\\Temp\\expenses_3.xlsx',
+  });
+  assert.equal(pre3.action, 'break');
+  assert.match(pre3.reason ?? '', /duplicate file generation/i);
+});
+
+test('StepLoopGuard blocks runaway generation of multiple distinct script/spreadsheet files', () => {
+  const guard = new StepLoopGuard();
+  for (const name of ['alpha.xlsx', 'beta.xlsx', 'gamma.xlsx']) {
+    assert.equal(
+      guard.checkBeforeExecute('file_system', { action: 'write', path: `C:\\Temp\\${name}` })
+        .action,
+      'allow',
+    );
+    guard.record({
+      toolName: 'file_system',
+      args: { action: 'write', path: `C:\\Temp\\${name}` },
+      ok: true,
+    });
+  }
+  const fourth = guard.checkBeforeExecute('file_system', {
+    action: 'write',
+    path: 'C:\\Temp\\delta.xlsx',
+  });
+  assert.equal(fourth.action, 'break');
+});
+
+test('shouldDeferRemainingCallsInTurn enforces one concrete step per turn for GUI, shell, and writes', () => {
+  assert.equal(shouldDeferRemainingCallsInTurn('desktop_action', { action: 'click' }, true), true);
+  assert.equal(shouldDeferRemainingCallsInTurn('smart_click', { label: 'Blank workbook' }, true), true);
+  assert.equal(shouldDeferRemainingCallsInTurn('file_system', { action: 'write' }, true), true);
+  assert.equal(shouldDeferRemainingCallsInTurn('run_command', { command: 'dir' }, true), true);
+  assert.equal(shouldDeferRemainingCallsInTurn('click_at', { x: 100, y: 200 }, true), true);
+  assert.equal(shouldDeferRemainingCallsInTurn('file_system', { action: 'read' }, true), false);
+  assert.equal(shouldDeferRemainingCallsInTurn('file_system', { action: 'read' }, false), true);
 });

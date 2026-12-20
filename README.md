@@ -1,13 +1,13 @@
-# OmniDesk MCP (v1.4.10)
+# OmniDesk MCP (v1.4.11)
 
-OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), and manage screen sharing from a minimal floating capsule.
+OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), pair your phone via QR code over Wi-Fi/Tailscale, and manage screen sharing from a minimal floating capsule.
 
 ## Download for Windows 10 / 11
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.10.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.10/OmniDesk-MCP-Setup-1.4.10.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.10.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.10/OmniDesk-MCP-Portable-1.4.10.exe) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.11.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.11/OmniDesk-MCP-Setup-1.4.11.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.11.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.11/OmniDesk-MCP-Portable-1.4.11.exe) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -16,12 +16,12 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 For an installed copy, open **Settings → Updates & Shell → Check Updates**. Choose **Download**, wait for the download to finish, then select **Restart & Install** after active tasks finish. If you use the portable edition, close it and replace the executable with the new portable download.
 
-## What's New in v1.4.10
+## What's New in v1.4.11
 
-- **Live step progress, inline error details & one-click Retry.** Multi-step runs now display a live step progress trail automatically while working; failed steps surface clean `stderr`/command diagnostics inline (with CLIXML stripping on Windows) plus one-click **Retry** and **Continue differently** actions.
-- **Fixed Gemini `Unexpected HTTP client error: TypeError: unusable` crashes.** Disabled the SDK's buggy internal `request.clone()` retry loop on `interactions.create`, added automatic fresh-client retry & prioritized model fallback on transient HTTP client errors, and eliminated 25–30s retry stalls on throttled models.
-- **Reliable Windows PowerShell & full-platform automation (`run_command`).** Upgraded Windows PowerShell execution from `-Command` to UTF-16LE `-EncodedCommand` (with automatic temporary `.ps1` `-File` fallback for large scripts), added deterministic-first multitasking & Office/coding/design rules, and fixed Windows CI test portability & worker teardown speed.
-- **Included from v1.4.9:** Warm persistent Windows PowerShell STA worker (3–5× faster MCP calls), Windows DPAPI (`safeStorage`) key encryption, `/mcp` cross-origin & DNS-rebinding hardening, and the Hermes Agent Streamable HTTP preset.
+- **QR Phone Remote Control (Local Wi-Fi / Tailscale · $0 Cloud Relay).** Enable **Connect → Phone Remote** to display a single-use QR code and 6-digit backup code. Pair your phone directly to an isolated local LAN bridge (`port 3841`) to view your live PC screen with tap-to-click, scroll, keyboard typing, send AI tasks, approve risky prompts, and trigger Emergency Stop — while `/mcp` and API keys remain strictly on `127.0.0.1`.
+- **Focused Step-by-Step Computer Use, Auto-Minimize & Duplicate-File Guard.** Plans and executes one focused desktop step at a time via Computer Use, automatically minimizes the OmniDesk console into its floating capsule (returning OS focus to your target app) the moment a workflow starts, and blocks duplicate file regeneration (`_1`, `_v2`, repeated `.xlsx`/`.ps1` files) before extra copies hit disk.
+- **Smart Vision Delta (Frame Deduplication & Fast ETag Screen Capture).** Consecutive desktop screenshots across multi-step agent loops are fingerprinted and deduplicated automatically so unchanged frames are skipped (saving vision tokens and upload bandwidth), paired with a 350ms capture cache and `304 Not Modified` zero-byte live screen polling for Phone Remote.
+- **Included from v1.4.10:** Live step progress trail with inline error/stderr details & one-click **Retry / Continue**, fixed Gemini `TypeError: unusable` HTTP client crashes with clean fallback, and UTF-16LE PowerShell `-EncodedCommand` execution.
 
 ## Key Features
 
@@ -70,4 +70,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.10`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.10.exe`.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.11`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.11.exe`.

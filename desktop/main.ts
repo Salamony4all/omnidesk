@@ -309,7 +309,7 @@ function buildTrayMenu(checkForUpdates: () => void): Menu {
         : 'Status: Ready · 127.0.0.1:3840';
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '1.4.10'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '1.4.11'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -398,7 +398,7 @@ function createTray(checkForUpdates: () => void): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.4.10'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.4.11'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(checkForUpdates));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
@@ -850,8 +850,13 @@ app.whenReady().then(async () => {
     }
   });
   const transitionToCapsule = () => {
-    if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
-      mainWindow.hide();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (!mainWindow.isMinimized()) {
+        mainWindow.minimize();
+      }
+      if (mainWindow.isVisible()) {
+        mainWindow.hide();
+      }
     }
     overlayController?.setPillVisible(true);
     syncOverlayAndTray();

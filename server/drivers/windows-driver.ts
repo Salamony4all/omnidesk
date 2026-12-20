@@ -19,6 +19,7 @@ import {
   type DesktopCoordSpace,
 } from '../agent/computer-use.ts';
 import { PersistentWindowsWorker } from './windows-worker.ts';
+import { computeFrameHash } from './vision-optimizer.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -177,6 +178,20 @@ export class WindowsDesktopDriver {
   private lastAiInputEndMs = 0;
   private persistentWorker: PersistentWindowsWorker | null = null;
   private workerCooldownUntil = 0;
+  private lastRemoteFrameCache: {
+    capturedAtMs: number;
+    maxWidth: number;
+    jpegQuality: number;
+    frame: {
+      base64: string;
+      mimeType: string;
+      hash: string;
+      width: number;
+      height: number;
+      activeWindow: string;
+      timestamp: string;
+    };
+  } | null = null;
 
   constructor() {
     this.runtimeMode = detectRuntimeMode();
@@ -392,6 +407,113 @@ export class WindowsDesktopDriver {
       height: snap.screenshotSize?.height ?? snap.resolution.height,
       activeWindow: snap.activeWindow,
     };
+  }
+
+  /**
+   * Captures a lightweight, ETag-hashable screen frame for Phone Remote Control.
+   * Reuses a cached frame within 350ms to prevent redundant OS captures when
+   * multiple requests overlap, and returns a stable frame hash so unchanged
+   * frames return 304 Not Modified with zero payload bytes.
+   */
+  async captureRemoteFrame(options?: {
+    maxWidth?: number;
+    jpegQuality?: number;
+    noVision?: boolean;
+  }): Promise<{
+    base64: string;
+    mimeType: string;
+    hash: string;
+    width: number;
+    height: number;
+    activeWindow: string;
+    timestamp: string;
+    cacheHit: boolean;
+  } | null> {
+    if (isVisionDisabled(Boolean(options?.noVision))) {
+      return null;
+    }
+    const maxWidth = Math.min(Math.max(Math.round(options?.maxWidth ?? 960), 480), 1440);
+    const jpegQuality = Math.min(Math.max(Math.round(options?.jpegQuality ?? 58), 35), 85);
+    const now = Date.now();
+
+    if (
+      this.lastRemoteFrameCache &&
+      now - this.lastRemoteFrameCache.capturedAtMs < 350 &&
+      this.lastRemoteFrameCache.maxWidth === maxWidth &&
+      this.lastRemoteFrameCache.jpegQuality === jpegQuality
+    ) {
+      return { ...this.lastRemoteFrameCache.frame, cacheHit: true };
+    }
+
+    if (this.nativeCaptureProvider) {
+      const native = await this.nativeCaptureProvider({
+        includeScreenshot: true,
+        includeWindows: false,
+        maxWidth,
+        jpegQuality,
+        imageFormat: 'jpeg',
+      });
+      if (!native.screenshotDataUrl) return null;
+      const match = native.screenshotDataUrl.match(/^data:(image\/[^;]+);base64,(.+)$/i);
+      const mimeType = match?.[1]?.toLowerCase() || 'image/jpeg';
+      const base64 = match?.[2] || native.screenshotDataUrl;
+      const frame = {
+        base64,
+        mimeType,
+        hash: computeFrameHash(base64),
+        width: native.screenshotSize?.width ?? maxWidth,
+        height: native.screenshotSize?.height ?? Math.round((maxWidth * 9) / 16),
+        activeWindow: native.activeWindow || this.lastSnapshot?.activeWindow || 'Desktop',
+        timestamp: new Date().toISOString(),
+      };
+      this.lastRemoteFrameCache = { capturedAtMs: now, maxWidth, jpegQuality, frame };
+      return { ...frame, cacheHit: false };
+    }
+
+    if (this.runtimeMode === 'unix-host') {
+      // In preview/Unix host mode, fall back to last cached snapshot if one exists
+      if (this.lastSnapshot?.screenshotDataUrl) {
+        const match = this.lastSnapshot.screenshotDataUrl.match(/^data:(image\/[^;]+);base64,(.+)$/i);
+        if (match) {
+          const frame = {
+            base64: match[2],
+            mimeType: match[1].toLowerCase(),
+            hash: computeFrameHash(match[2]),
+            width: this.lastSnapshot.screenshotSize?.width ?? this.lastSnapshot.resolution.width,
+            height: this.lastSnapshot.screenshotSize?.height ?? this.lastSnapshot.resolution.height,
+            activeWindow: this.lastSnapshot.activeWindow || 'Desktop',
+            timestamp: this.lastSnapshot.timestamp,
+          };
+          return { ...frame, cacheHit: true };
+        }
+      }
+      return null;
+    }
+
+    const snap = await this.getDesktopState({
+      include_ui_tree: false,
+      include_screenshot: true,
+      include_windows: false,
+      max_width: maxWidth,
+      jpeg_quality: jpegQuality,
+      image_format: 'jpeg',
+      no_vision: options?.noVision,
+    });
+    if (!snap.screenshotDataUrl) return null;
+    const match = snap.screenshotDataUrl.match(/^data:(image\/[^;]+);base64,(.+)$/i);
+    const mimeType = match?.[1]?.toLowerCase() || 'image/jpeg';
+    const base64 = match?.[2] || snap.screenshotDataUrl;
+    const frame = {
+      base64,
+      mimeType,
+      hash: computeFrameHash(base64),
+      width: snap.screenshotSize?.width ?? snap.resolution.width,
+      height: snap.screenshotSize?.height ?? snap.resolution.height,
+      activeWindow: snap.activeWindow || 'Desktop',
+      timestamp: snap.timestamp,
+    };
+    this.lastRemoteFrameCache = { capturedAtMs: now, maxWidth, jpegQuality, frame };
+    return { ...frame, cacheHit: false };
   }
 
   async getClipboardText(): Promise<string> {

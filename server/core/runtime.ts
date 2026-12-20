@@ -13,6 +13,7 @@ import type {
   SafetyPolicy,
   UpdateState,
   VerificationOutcome,
+  VisionSavingsStats,
   WorkerSettings,
 } from '../../shared/types.ts';
 import {
@@ -63,6 +64,7 @@ import {
 } from './updater-utils.ts';
 import { executeStepBatch, normalizeRunStepsInput } from './step-batcher.ts';
 import { LocalAsrManager } from '../voice/local-asr.ts';
+import { VisionDeltaTracker } from '../drivers/vision-optimizer.ts';
 
 export interface DesktopUpdateHandlers {
   checkNow: () => Promise<void>;
@@ -71,7 +73,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.4.10';
+export const OMNIDESK_VERSION = '1.4.11';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -111,6 +113,7 @@ export class OmniDeskRuntime extends EventEmitter {
   readonly workerBrain: WorkerBrain;
   readonly localAsr: LocalAsrManager;
   readonly screenRingBuffer: ScreenRingBuffer;
+  readonly visionTracker: VisionDeltaTracker;
 
   private readonly httpPort: number;
   private liveActions: LiveActionStep[] = [];
@@ -122,6 +125,7 @@ export class OmniDeskRuntime extends EventEmitter {
   private screenBufferTickInFlight = false;
   private screenBufferUnchangedTicks = 0;
   private screenBufferDisposed = false;
+  private minimizedForActiveTask = false;
   private systemActivityProvider:
     | (() => { idleSeconds: number; screenLocked: boolean; systemSuspended: boolean })
     | null = null;
@@ -151,6 +155,7 @@ export class OmniDeskRuntime extends EventEmitter {
     this.screenRingBuffer = new ScreenRingBuffer({
       maxFrames: initial.localScreenBufferMaxFrames,
     });
+    this.visionTracker = new VisionDeltaTracker();
     this.localAsr.on('state', (asrState) => {
       this.broadcast('local_asr', asrState);
     });
@@ -161,7 +166,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.10 — Live step progress trail, inline error/stderr details & one-click Retry/Continue recovery, fixed Gemini "TypeError: unusable" HTTP client crashes with clean retry & fallback, UTF-16LE PowerShell -EncodedCommand with CLIXML stderr stripping, and full-platform Windows multitasking reliability.',
+        'OmniDesk MCP v1.4.11 — QR Phone Remote Control over local Wi-Fi / Tailscale (isolated LAN bridge, live PC screen with tap-to-click, remote AI tasks, mobile safety approvals & emergency Stop) plus Smart Vision Delta frame deduplication to cut vision token cost across multi-step desktop runs.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -797,7 +802,12 @@ export class OmniDeskRuntime extends EventEmitter {
       lastAiCursor: this.getLastAiCursor(),
       updateState: this.getUpdateState(),
       localAsr: this.localAsr.getState(),
+      visionStats: this.visionTracker.getStats(),
     };
+  }
+
+  getVisionStats(): VisionSavingsStats {
+    return this.visionTracker.getStats();
   }
 
   pushMessage(item: Omit<ChatStreamItem, 'id' | 'timestamp'>): ChatStreamItem {
@@ -981,6 +991,7 @@ export class OmniDeskRuntime extends EventEmitter {
 
     try {
       lock.signal.throwIfAborted();
+      await this.ensureAutoMinimizedForWorkflow(ctx, toolName, lock.signal);
       // 1-second Human-Idle Yield for foreground mouse/keyboard input only
       if (requiresForeground) {
         await this.arbiter.waitForHumanIdle({
@@ -1970,6 +1981,7 @@ export class OmniDeskRuntime extends EventEmitter {
       requiresForeground: false,
       silentOverlay: true,
     });
+    this.minimizedForActiveTask = false;
 
     try {
       const settings = this.getSettings();
@@ -2036,6 +2048,10 @@ export class OmniDeskRuntime extends EventEmitter {
         prompt,
         signal: lock.signal,
         maxSteps: settings.maxSteps,
+        visionTracker: this.visionTracker,
+        onVisionStatsUpdated: () => {
+          this.broadcast('vision_stats', this.visionTracker.getStats());
+        },
         onModelFallback: ({ fromModel, toModel, reason, keySlot }) => {
           const reasonLabel = reason.replace(/_/g, ' ');
           const summary = `Switched ${fromModel} → ${toModel} (${reasonLabel}, ${keySlot} tier)`;
@@ -2139,7 +2155,51 @@ export class OmniDeskRuntime extends EventEmitter {
         text: msg,
       });
     } finally {
+      this.minimizedForActiveTask = false;
       lock.release();
+    }
+  }
+
+  /**
+   * Immediately minimizes the OmniDesk console window into the non-intrusive
+   * floating capsule as soon as an autonomous chat/voice workflow begins using
+   * Computer Use / desktop / browser tools, waiting briefly on Windows so the
+   * desktop is completely unobstructed before the mouse moves or a screenshot fires.
+   */
+  private async ensureAutoMinimizedForWorkflow(
+    ctx: ToolExecutionContext,
+    toolName: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (ctx.source !== 'text_chat' && ctx.source !== 'live_voice') return;
+    const isWorkflowTool =
+      toolName === 'desktop_action' ||
+      toolName === 'smart_click' ||
+      toolName === 'compile_ui' ||
+      toolName === 'find_element' ||
+      toolName === 'run_steps' ||
+      toolName === 'browser_cdp_control' ||
+      (toolName === 'get_desktop_state' && Boolean(ctx.parentTaskId));
+    if (!isWorkflowTool) return;
+
+    this.emit('window_auto_minimize_capsule');
+    if (this.minimizedForActiveTask) return;
+    this.minimizedForActiveTask = true;
+
+    if (this.windowsDriver.getRuntimeMode() !== 'unix-host' && !signal?.aborted) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 180);
+        if (signal) {
+          signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        }
+      });
     }
   }
 }
