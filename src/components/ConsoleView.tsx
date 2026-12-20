@@ -16,7 +16,9 @@ import {
   Monitor,
   MonitorOff,
   PanelRight,
+  Play,
   Plus,
+  RotateCcw,
   ShieldAlert,
   Square,
   Volume2,
@@ -35,8 +37,11 @@ import type {
   SafetyPolicy,
 } from '../../shared/types.ts';
 import {
+  extractStepErrorDetail,
+  findRetryPromptForBlock,
   formatDurationCompact,
   groupTimelineMessages,
+  isRecoverableFailureMessage,
 } from '../../shared/action-stream.ts';
 import {
   applyComposerNewline,
@@ -589,11 +594,17 @@ export function ConsoleView({
             )}
             <div className="flex-1 overflow-y-auto px-5 sm:px-8 py-6 pb-16">
               <div className="max-w-2xl mx-auto divide-y divide-zinc-100 dark:divide-white/[0.06]">
-              {timelineBlocks.map((block) => {
+              {timelineBlocks.map((block, blockIdx) => {
+                const isLastBlock = blockIdx === timelineBlocks.length - 1;
                 if (block.kind === 'step_group') {
                   const isGroupExpanded = Boolean(expandedGroups[block.id]);
                   const isLiveGroup = block.id === trailingLiveStepGroupId;
                   const stepCount = block.items.length + (isLiveGroup && activeAction ? 1 : 0);
+                  const livePreviewItems = isLiveGroup && !isGroupExpanded ? block.items.slice(-3) : [];
+                  const retryPrompt =
+                    block.hasError && isLastBlock && !isActivelyWorking
+                      ? findRetryPromptForBlock(timelineBlocks, blockIdx)
+                      : null;
 
                   return (
                     <div
@@ -628,7 +639,9 @@ export function ConsoleView({
                           <span className="font-medium text-zinc-700 dark:text-zinc-200 truncate">
                             {isLiveGroup
                               ? activeAction?.label || 'Working...'
-                              : `Completed ${stepCount} ${stepCount === 1 ? 'step' : 'steps'}`}
+                              : block.hasError
+                                ? `Completed ${stepCount} ${stepCount === 1 ? 'step' : 'steps'} (${block.failedStepCount} failed)`
+                                : `Completed ${stepCount} ${stepCount === 1 ? 'step' : 'steps'}`}
                           </span>
 
                           <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
@@ -641,7 +654,7 @@ export function ConsoleView({
                               : formatDurationCompact(block.totalDurationMs)}
                           </span>
 
-                          {!isLiveGroup && !isGroupExpanded && block.latestSummary && (
+                          {!isLiveGroup && !isGroupExpanded && !block.hasError && block.latestSummary && (
                             <span className="hidden sm:inline text-[11px] text-zinc-400 dark:text-zinc-500 truncate max-w-[230px]">
                               — {block.latestSummary}
                             </span>
@@ -663,6 +676,111 @@ export function ConsoleView({
                         )}
                       </div>
 
+                      {/* Automatic live step progress trail while a multi-step task is running */}
+                      {isLiveGroup && !isGroupExpanded && (livePreviewItems.length > 0 || activeAction) && (
+                        <div
+                          data-testid="live-step-progress"
+                          className="mt-1.5 ml-2 pl-3.5 border-l border-amber-300/70 dark:border-amber-500/30 space-y-1"
+                        >
+                          {block.items.length > livePreviewItems.length && (
+                            <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
+                              +{block.items.length - livePreviewItems.length} earlier{' '}
+                              {block.items.length - livePreviewItems.length === 1 ? 'step' : 'steps'}
+                            </div>
+                          )}
+                          {livePreviewItems.map((step, i) => {
+                            const stepNum = block.items.length - livePreviewItems.length + i + 1;
+                            const st = step.toolCall?.status;
+                            return (
+                              <div key={step.id} className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                                <span className="font-mono text-[10.5px] text-zinc-400 dark:text-zinc-600 tabular-nums shrink-0">
+                                  {String(stepNum).padStart(2, '0')}
+                                </span>
+                                {st === 'error' || st === 'blocked' ? (
+                                  <XCircle className="w-3 h-3 text-red-500 shrink-0" />
+                                ) : st === 'deviation' ? (
+                                  <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
+                                ) : (
+                                  <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                )}
+                                <span className="truncate">{step.text}</span>
+                              </div>
+                            );
+                          })}
+                          {activeAction && (
+                            <div className="flex items-center gap-2 text-xs text-zinc-800 dark:text-zinc-100">
+                              <span className="font-mono text-[10.5px] text-amber-600 dark:text-amber-400 tabular-nums shrink-0">
+                                {String(block.items.length + 1).padStart(2, '0')}
+                              </span>
+                              <Loader2 className="w-3 h-3 text-amber-500 animate-spin shrink-0" />
+                              <span className="truncate font-medium">{activeAction.label}</span>
+                              <span className="font-mono text-[10.5px] text-zinc-400 dark:text-zinc-500 shrink-0">
+                                {activeAction.toolName}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Inline error summary when a collapsed step group encountered failures */}
+                      {!isLiveGroup && !isGroupExpanded && block.hasError && block.latestError && (
+                        <div
+                          data-testid="step-group-error-summary"
+                          className="mt-1.5 ml-2 pl-3.5 border-l-2 border-red-400/75 dark:border-red-500/50 space-y-1.5"
+                        >
+                          <div className="flex items-baseline justify-between gap-2 text-xs">
+                            <span className="font-mono text-[11px] text-red-600 dark:text-red-400">
+                              {block.latestError.toolName}
+                              {typeof block.latestError.exitCode === 'number'
+                                ? ` · exit ${block.latestError.exitCode}`
+                                : ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExpandedGroups((prev) => ({ ...prev, [block.id]: true }));
+                                setExpandedTools((prev) => ({
+                                  ...prev,
+                                  [block.latestError!.stepId]: true,
+                                }));
+                              }}
+                              className="text-[11px] text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors shrink-0"
+                            >
+                              Inspect error
+                            </button>
+                          </div>
+                          <p className="font-mono text-[11.5px] text-red-700/90 dark:text-red-300/90 whitespace-pre-wrap break-words line-clamp-3">
+                            {block.latestError.error || block.latestError.stderr || block.latestError.summary}
+                          </p>
+                          {retryPrompt && (
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              <button
+                                type="button"
+                                data-testid="retry-task-btn"
+                                onClick={() => void onSendMessage(retryPrompt)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 transition-colors"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Retry task</span>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="continue-task-btn"
+                                onClick={() =>
+                                  void onSendMessage(
+                                    'Continue from where you left off, diagnosing the previous error and switching strategy.',
+                                  )
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.12] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                              >
+                                <Play className="w-3 h-3" />
+                                <span>Continue differently</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       {isGroupExpanded && (
                         <div
                           data-testid="step-group-details"
@@ -672,6 +790,7 @@ export function ConsoleView({
                             const expanded = Boolean(expandedTools[step.id]);
                             const status = step.toolCall?.status;
                             const verification = step.toolCall?.verification;
+                            const stepErr = extractStepErrorDetail(step);
 
                             return (
                               <div key={step.id} className="text-xs py-0.5">
@@ -689,7 +808,13 @@ export function ConsoleView({
                                         ) : (
                                           <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
                                         )}
-                                        <span className="text-zinc-700 dark:text-zinc-200 break-words">
+                                        <span
+                                          className={`break-words ${
+                                            status === 'error' || status === 'blocked'
+                                              ? 'text-red-700 dark:text-red-300'
+                                              : 'text-zinc-700 dark:text-zinc-200'
+                                          }`}
+                                        >
                                           {step.text}
                                         </span>
                                       </div>
@@ -734,16 +859,61 @@ export function ConsoleView({
 
                                 {step.toolCall && expanded && (
                                   <div className="mt-1.5 ml-6 space-y-2">
-                                    <div>
-                                      <div className="text-[10.5px] text-zinc-400 mb-0.5">Arguments</div>
-                                      <pre className="text-[11px] font-mono bg-zinc-50 dark:bg-white/[0.03] border border-zinc-200/70 dark:border-white/[0.06] rounded-lg p-2.5 overflow-x-auto text-zinc-700 dark:text-zinc-300">
-                                        {JSON.stringify(step.toolCall.args, null, 2)}
-                                      </pre>
-                                    </div>
-                                    {step.toolCall.result !== undefined && (
+                                    {stepErr?.command && (
+                                      <div>
+                                        <div className="text-[10.5px] text-zinc-400 mb-0.5">Command</div>
+                                        <pre
+                                          dir="ltr"
+                                          className="text-[11px] font-mono bg-zinc-50 dark:bg-white/[0.03] border border-zinc-200/70 dark:border-white/[0.06] rounded-lg p-2.5 overflow-x-auto whitespace-pre-wrap text-zinc-700 dark:text-zinc-300"
+                                        >
+                                          {stepErr.command}
+                                        </pre>
+                                      </div>
+                                    )}
+                                    {stepErr?.stderr && (
+                                      <div>
+                                        <div className="text-[10.5px] text-red-500 dark:text-red-400 mb-0.5">
+                                          Error Output (stderr)
+                                        </div>
+                                        <pre
+                                          dir="ltr"
+                                          className="text-[11px] font-mono bg-red-50/70 dark:bg-red-950/25 border border-red-200/80 dark:border-red-500/30 rounded-lg p-2.5 overflow-x-auto whitespace-pre-wrap text-red-800 dark:text-red-200"
+                                        >
+                                          {stepErr.stderr}
+                                        </pre>
+                                      </div>
+                                    )}
+                                    {stepErr?.stdout && (
+                                      <div>
+                                        <div className="text-[10.5px] text-zinc-400 mb-0.5">
+                                          Output (stdout)
+                                        </div>
+                                        <pre
+                                          dir="ltr"
+                                          className="text-[11px] font-mono bg-zinc-50 dark:bg-white/[0.03] border border-zinc-200/70 dark:border-white/[0.06] rounded-lg p-2.5 overflow-x-auto whitespace-pre-wrap text-zinc-700 dark:text-zinc-300"
+                                        >
+                                          {stepErr.stdout}
+                                        </pre>
+                                      </div>
+                                    )}
+                                    {!stepErr?.command && (
+                                      <div>
+                                        <div className="text-[10.5px] text-zinc-400 mb-0.5">Arguments</div>
+                                        <pre
+                                          dir="ltr"
+                                          className="text-[11px] font-mono bg-zinc-50 dark:bg-white/[0.03] border border-zinc-200/70 dark:border-white/[0.06] rounded-lg p-2.5 overflow-x-auto text-zinc-700 dark:text-zinc-300"
+                                        >
+                                          {JSON.stringify(step.toolCall.args, null, 2)}
+                                        </pre>
+                                      </div>
+                                    )}
+                                    {step.toolCall.result !== undefined && !stepErr?.stderr && (
                                       <div>
                                         <div className="text-[10.5px] text-zinc-400 mb-0.5">Result</div>
-                                        <pre className="text-[11px] font-mono bg-zinc-50 dark:bg-white/[0.03] border border-zinc-200/70 dark:border-white/[0.06] rounded-lg p-2.5 overflow-x-auto text-zinc-700 dark:text-zinc-300">
+                                        <pre
+                                          dir="ltr"
+                                          className="text-[11px] font-mono bg-zinc-50 dark:bg-white/[0.03] border border-zinc-200/70 dark:border-white/[0.06] rounded-lg p-2.5 overflow-x-auto text-zinc-700 dark:text-zinc-300"
+                                        >
                                           {JSON.stringify(step.toolCall.result, null, 2)}
                                         </pre>
                                       </div>
@@ -773,6 +943,11 @@ export function ConsoleView({
                 const isUser = item.role === 'user';
                 const isMcpHost = item.role === 'mcp_host';
                 const isVoice = item.role === 'voice_transcript';
+                const canRetryMessage =
+                  isLastBlock && !isActivelyWorking && isRecoverableFailureMessage(item);
+                const retryPrompt = canRetryMessage
+                  ? findRetryPromptForBlock(timelineBlocks, blockIdx)
+                  : null;
 
                 const speakerLabel = isUser
                   ? 'You'
@@ -835,7 +1010,40 @@ export function ConsoleView({
                         )}
                       </div>
                     ) : (
-                      <FormattedMessageText text={item.text} />
+                      <div className="space-y-2.5">
+                        <FormattedMessageText text={item.text} />
+                        {canRetryMessage && (
+                          <div
+                            data-testid="message-recovery-actions"
+                            className="flex flex-wrap items-center gap-2 pt-0.5"
+                          >
+                            {retryPrompt && (
+                              <button
+                                type="button"
+                                data-testid="retry-task-btn"
+                                onClick={() => void onSendMessage(retryPrompt)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-700 dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 transition-colors"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Retry</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              data-testid="continue-task-btn"
+                              onClick={() =>
+                                void onSendMessage(
+                                  'Continue from where you left off, using a different approach if the previous step failed.',
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.12] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+                            >
+                              <Play className="w-3 h-3" />
+                              <span>Continue differently</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     )}
                   </article>
                 );

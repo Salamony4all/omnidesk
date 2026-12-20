@@ -161,7 +161,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.10 — Eliminated Gemini HTTP client "TypeError: unusable" crashes by disabling buggy SDK internal request-clone retries with instant clean retry & model fallback, upgraded Windows run_command to UTF-16LE PowerShell -EncodedCommand (eliminating CLI quoting/multi-line exit-code-1 failures), surfaced command stderr directly in step summaries, and added Windows Office/Excel automation guidance.',
+        'OmniDesk MCP v1.4.10 — Live step progress trail, inline error/stderr details & one-click Retry/Continue recovery, fixed Gemini "TypeError: unusable" HTTP client crashes with clean retry & fallback, UTF-16LE PowerShell -EncodedCommand with CLIXML stderr stripping, and full-platform Windows multitasking reliability.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

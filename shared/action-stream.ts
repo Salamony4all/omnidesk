@@ -1,5 +1,16 @@
 import type { ChatStreamItem, LiveActionStep } from './types.ts';
 
+export interface StepErrorDetail {
+  stepId: string;
+  toolName: string;
+  summary: string;
+  command?: string;
+  exitCode?: number;
+  stderr?: string;
+  stdout?: string;
+  error?: string;
+}
+
 export type TimelineBlock =
   | {
       kind: 'message';
@@ -13,6 +24,8 @@ export type TimelineBlock =
       totalDurationMs: number;
       hasError: boolean;
       hasDeviation: boolean;
+      failedStepCount: number;
+      latestError: StepErrorDetail | null;
       startedAt: string;
       endedAt: string;
       latestSummary: string;
@@ -170,6 +183,89 @@ export function shouldRestoreUserCursor(action: string, coSupportEnabled: boolea
 }
 
 /**
+ * Extracts structured error diagnostics (command, exitCode, stderr/stdout, error text)
+ * from a failed or deviated tool step for clean inline rendering in the Console UI.
+ */
+export function extractStepErrorDetail(item: ChatStreamItem): StepErrorDetail | null {
+  const tc = item.toolCall;
+  if (!tc) return null;
+  const res = tc.result && typeof tc.result === 'object' ? (tc.result as Record<string, unknown>) : null;
+  const exitCode = typeof res?.exitCode === 'number' ? res.exitCode : undefined;
+  const isFailure =
+    tc.status === 'error' ||
+    tc.status === 'blocked' ||
+    tc.status === 'deviation' ||
+    res?.ok === false ||
+    (typeof exitCode === 'number' && exitCode !== 0);
+  if (!isFailure) return null;
+
+  const command =
+    typeof tc.args?.command === 'string' && tc.args.command.trim()
+      ? tc.args.command.trim()
+      : undefined;
+  const stderr =
+    typeof res?.stderr === 'string' && res.stderr.trim() ? res.stderr.trim() : undefined;
+  const stdout =
+    typeof res?.stdout === 'string' && res.stdout.trim() ? res.stdout.trim() : undefined;
+  const error =
+    typeof res?.error === 'string' && res.error.trim()
+      ? res.error.trim()
+      : stderr
+        ? stderr.split(/\r?\n/).find((l) => l.trim().length > 0)?.trim()
+        : undefined;
+
+  return {
+    stepId: item.id,
+    toolName: tc.name,
+    summary: item.text || formatLiveActionLabel(tc.name, tc.args),
+    ...(command ? { command } : {}),
+    ...(typeof exitCode === 'number' ? { exitCode } : {}),
+    ...(stderr ? { stderr } : {}),
+    ...(stdout ? { stdout } : {}),
+    ...(error ? { error } : {}),
+  };
+}
+
+/**
+ * Returns true when an assistant/system message represents a recoverable task failure,
+ * loop-guard halt, API glitch, or step-budget pause where one-click Retry / Continue helps.
+ */
+export function isRecoverableFailureMessage(item: ChatStreamItem): boolean {
+  if (item.role !== 'assistant' && item.role !== 'system') return false;
+  if (item.toolCall) return false;
+  const text = (item.text ?? '').trim();
+  if (!text) return false;
+  return /stopped automatically to prevent an infinite loop|temporary google api connection error|unexpected http client error|typeerror:\s*unusable|model timed out|reached the maximum of \d+ autonomous steps|paused after \d+ autonomous steps|rate.?limit|quota|high demand|\b50[0234]\b|\b429\b|request failed|failed to contact/i.test(
+    text,
+  );
+}
+
+const GENERIC_CONTINUE_RE = /^(continue|retry|try again|go on|keep going|proceed)\.?$/i;
+
+/**
+ * Finds the best user prompt to re-run when clicking Retry on a failed step group
+ * or error reply. If the immediately preceding user turn was just "continue" or "retry",
+ * looks back for the original substantive task prompt in the session.
+ */
+export function findRetryPromptForBlock(
+  blocks: TimelineBlock[],
+  blockIndex: number,
+): string | null {
+  let fallbackPrompt: string | null = null;
+  for (let i = blockIndex - 1; i >= 0; i -= 1) {
+    const b = blocks[i];
+    if (b.kind !== 'message' || b.item.role !== 'user') continue;
+    const text = b.item.text.trim();
+    if (!text) continue;
+    if (!fallbackPrompt) fallbackPrompt = text;
+    if (!GENERIC_CONTINUE_RE.test(text)) {
+      return text;
+    }
+  }
+  return fallbackPrompt;
+}
+
+/**
  * Groups consecutive intermediate tool/step entries into compact collapsible
  * step_group blocks while keeping user messages and final assistant replies crisp.
  */
@@ -184,6 +280,8 @@ export function groupTimelineMessages(messages: ChatStreamItem[]): TimelineBlock
     let totalDurationMs = 0;
     let hasError = false;
     let hasDeviation = false;
+    let failedStepCount = 0;
+    let latestError: StepErrorDetail | null = null;
 
     for (const step of pendingSteps) {
       if (typeof step.toolCall?.durationMs === 'number') {
@@ -191,9 +289,14 @@ export function groupTimelineMessages(messages: ChatStreamItem[]): TimelineBlock
       }
       if (step.toolCall?.status === 'error' || step.toolCall?.status === 'blocked') {
         hasError = true;
+        failedStepCount += 1;
       }
       if (step.toolCall?.status === 'deviation') {
         hasDeviation = true;
+      }
+      const errDetail = extractStepErrorDetail(step);
+      if (errDetail) {
+        latestError = errDetail;
       }
     }
 
@@ -204,6 +307,8 @@ export function groupTimelineMessages(messages: ChatStreamItem[]): TimelineBlock
       totalDurationMs,
       hasError,
       hasDeviation,
+      failedStepCount,
+      latestError,
       startedAt: first.timestamp,
       endedAt: last.timestamp,
       latestSummary: last.text || (last.toolCall ? formatLiveActionLabel(last.toolCall.name, last.toolCall.args) : 'Step completed'),

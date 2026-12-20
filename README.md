@@ -18,9 +18,9 @@ For an installed copy, open **Settings → Updates & Shell → Check Updates**. 
 
 ## What's New in v1.4.10
 
+- **Live step progress, inline error details & one-click Retry.** Multi-step runs now display a live step progress trail automatically while working; failed steps surface clean `stderr`/command diagnostics inline (with CLIXML stripping on Windows) plus one-click **Retry** and **Continue differently** actions.
 - **Fixed Gemini `Unexpected HTTP client error: TypeError: unusable` crashes.** Disabled the SDK's buggy internal `request.clone()` retry loop on `interactions.create`, added automatic fresh-client retry & prioritized model fallback on transient HTTP client errors, and eliminated 25–30s retry stalls on throttled models.
-- **Reliable Windows PowerShell & Excel automation (`run_command`).** Upgraded Windows PowerShell execution from `-Command` to UTF-16LE `-EncodedCommand` (with automatic temporary `.ps1` `-File` fallback for large scripts) so multi-line scripts, quotes, `$` variables, and Excel COM tables execute verbatim without exit-code-1 CLI escaping failures.
-- **Clearer command diagnostics & faster loop recovery.** Failed `run_command` steps now surface the `stderr` error directly in step summaries, warn earlier on repeated shell failures, and guide Windows Office/Excel tasks to use native PowerShell Excel COM instead of guessing missing Python packages.
+- **Reliable Windows PowerShell & full-platform automation (`run_command`).** Upgraded Windows PowerShell execution from `-Command` to UTF-16LE `-EncodedCommand` (with automatic temporary `.ps1` `-File` fallback for large scripts), added deterministic-first multitasking & Office/coding/design rules, and fixed Windows CI test portability & worker teardown speed.
 - **Included from v1.4.9:** Warm persistent Windows PowerShell STA worker (3–5× faster MCP calls), Windows DPAPI (`safeStorage`) key encryption, `/mcp` cross-origin & DNS-rebinding hardening, and the Hermes Agent Streamable HTTP preset.
 
 ## Key Features

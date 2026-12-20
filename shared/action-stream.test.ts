@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  extractStepErrorDetail,
+  findRetryPromptForBlock,
   formatDurationCompact,
   formatLiveActionLabel,
   groupTimelineMessages,
+  isRecoverableFailureMessage,
   shouldRestoreUserCursor,
   upsertLiveAction,
 } from './action-stream.ts';
@@ -118,4 +121,94 @@ test('upsertLiveAction updates running actions in place and caps history length'
   assert.equal(list[0].durationMs, 250);
   assert.equal(formatDurationCompact(250), '250ms');
   assert.equal(formatDurationCompact(2450), '2.5s');
+});
+
+test('extractStepErrorDetail, isRecoverableFailureMessage, and findRetryPromptForBlock power inline error details and one-click retry', () => {
+  const messages: ChatStreamItem[] = [
+    {
+      id: 'u1',
+      timestamp: '2026-12-20T12:23:35.000Z',
+      role: 'user',
+      text: 'open excel and create a table with nice format for monthly expenses of 1000 omr',
+    },
+    {
+      id: 'a1',
+      timestamp: '2026-12-20T12:24:01.000Z',
+      role: 'assistant',
+      text: 'Temporary Google API connection error on "gemini-3.5-flash". Please try again or switch models.',
+    },
+    {
+      id: 'u2',
+      timestamp: '2026-12-20T12:24:23.000Z',
+      role: 'user',
+      text: 'continue',
+    },
+    {
+      id: 's1',
+      timestamp: '2026-12-20T12:25:10.000Z',
+      role: 'assistant',
+      text: 'Command exited with code 1 (282ms) — python is not recognized.',
+      toolCall: {
+        name: 'run_command',
+        args: { command: 'python make_excel.py' },
+        status: 'error',
+        durationMs: 282,
+        result: {
+          ok: false,
+          exitCode: 1,
+          stderr: "python : The term 'python' is not recognized.",
+          error: "python : The term 'python' is not recognized.",
+        },
+      },
+    },
+    {
+      id: 'a2',
+      timestamp: '2026-12-20T12:25:14.000Z',
+      role: 'assistant',
+      text: 'Stopped automatically to prevent an infinite loop: Stopped after 5 consecutive failing tool steps.',
+    },
+  ];
+
+  const blocks = groupTimelineMessages(messages);
+  assert.equal(blocks.length, 5);
+
+  // Step group captures failedStepCount + structured latestError
+  const stepBlock = blocks[3];
+  assert.equal(stepBlock.kind, 'step_group');
+  if (stepBlock.kind === 'step_group') {
+    assert.equal(stepBlock.hasError, true);
+    assert.equal(stepBlock.failedStepCount, 1);
+    assert.equal(stepBlock.latestError?.toolName, 'run_command');
+    assert.equal(stepBlock.latestError?.exitCode, 1);
+    assert.equal(stepBlock.latestError?.command, 'python make_excel.py');
+    assert.match(stepBlock.latestError?.stderr ?? '', /not recognized/);
+  }
+
+  // extractStepErrorDetail returns null for non-failing steps
+  assert.equal(extractStepErrorDetail(messages[0]), null);
+  assert.ok(extractStepErrorDetail(messages[3]));
+
+  // Recoverable failure classification matches errors & ignores normal replies
+  assert.equal(isRecoverableFailureMessage(messages[1]), true);
+  assert.equal(isRecoverableFailureMessage(messages[4]), true);
+  assert.equal(isRecoverableFailureMessage(messages[0]), false);
+  assert.equal(
+    isRecoverableFailureMessage({
+      id: 'ok1',
+      timestamp: '2026-12-20T12:26:00.000Z',
+      role: 'assistant',
+      text: 'Created your formatted Excel sheet.',
+    }),
+    false,
+  );
+
+  // findRetryPromptForBlock skips trivial "continue" to recover the real original task prompt
+  assert.equal(
+    findRetryPromptForBlock(blocks, 4),
+    'open excel and create a table with nice format for monthly expenses of 1000 omr',
+  );
+  assert.equal(
+    findRetryPromptForBlock(blocks, 1),
+    'open excel and create a table with nice format for monthly expenses of 1000 omr',
+  );
 });

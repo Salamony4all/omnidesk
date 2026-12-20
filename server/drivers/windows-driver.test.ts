@@ -15,10 +15,14 @@ test('focus_window reports a missing window without launching or retaining focus
   skip: process.platform !== 'win32',
 }, async () => {
   const driver = new WindowsDesktopDriver();
-  const result = await driver.performAction({ action: 'focus_window', window_title: randomUUID() });
-  assert.equal(result.ok, false);
-  assert.equal(result.notFound, true);
-  assert.equal(driver.getExplicitlyFocusedWindow(), null);
+  try {
+    const result = await driver.performAction({ action: 'focus_window', window_title: randomUUID() });
+    assert.equal(result.ok, false);
+    assert.equal(result.notFound, true);
+    assert.equal(driver.getExplicitlyFocusedWindow(), null);
+  } finally {
+    driver.dispose();
+  }
 });
 
 // Opt in on an interactive Windows desktop with two already open, uniquely named windows.
@@ -27,23 +31,27 @@ test('switching and restoring keep both existing windows accessible', {
   skip: process.platform !== 'win32' || !focusTargets.every(Boolean),
 }, async () => {
   const driver = new WindowsDesktopDriver();
-  const [first, second] = focusTargets;
-  async function focus(window_title: string | undefined) {
-    const result = await driver.performAction({ action: 'focus_window', window_title });
-    assert.equal(result.ok, true);
-    assert.ok(result.windowTitle);
-    assert.equal(await driver.getLiveActiveWindowTitle(), result.windowTitle);
-    return result.windowTitle;
+  try {
+    const [first, second] = focusTargets;
+    async function focus(window_title: string | undefined) {
+      const result = await driver.performAction({ action: 'focus_window', window_title });
+      assert.equal(result.ok, true);
+      assert.ok(result.windowTitle);
+      assert.equal(await driver.getLiveActiveWindowTitle(), result.windowTitle);
+      return result.windowTitle;
+    }
+    const original = await focus(first);
+    const other = await focus(second);
+    assert.notEqual(original, other);
+    assert.equal(await focus(first), original);
+    assert.equal(await focus(first), original);
+    assert.equal((await driver.performAction({ action: 'minimize_window', window_title: first })).ok, true);
+    assert.equal(await focus(first), original);
+    assert.equal(await focus(second), other);
+    assert.equal(await focus(first), original);
+  } finally {
+    driver.dispose();
   }
-  const original = await focus(first);
-  const other = await focus(second);
-  assert.notEqual(original, other);
-  assert.equal(await focus(first), original);
-  assert.equal(await focus(first), original);
-  assert.equal((await driver.performAction({ action: 'minimize_window', window_title: first })).ok, true);
-  assert.equal(await focus(first), original);
-  assert.equal(await focus(second), other);
-  assert.equal(await focus(first), original);
 });
 
 test('Windows helpers preserve Unicode in JSON on OEM consoles', {

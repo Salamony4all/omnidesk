@@ -68,8 +68,41 @@ function truncateText(raw: string, maxChars = MAX_OUTPUT_CHARS): { text: string;
   };
 }
 
+/**
+ * Strips Windows PowerShell `-EncodedCommand` CLIXML stderr wrappers (`#< CLIXML<Objs...>`)
+ * into clean, readable plain-text error messages for both LLMs and the Console UI.
+ */
+export function cleanPowershellStderr(raw: string): string {
+  const text = String(raw ?? '');
+  if (!text.includes('#< CLIXML') && !text.includes('<Objs ')) {
+    return text;
+  }
+  const extracted: string[] = [];
+  const tagRe = /<S(?:\s+S="[^"]*")?>([\s\S]*?)<\/S>/g;
+  let match: RegExpExecArray | null;
+  while ((match = tagRe.exec(text)) !== null) {
+    const decoded = match[1]
+      .replace(/_x000D__x000A_/g, '\n')
+      .replace(/_x000A_/g, '\n')
+      .replace(/_x000D_/g, '')
+      .replace(/_x0009_/g, '\t')
+      .replace(/&apos;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+    if (decoded.trim()) {
+      extracted.push(decoded.trimEnd());
+    }
+  }
+  if (extracted.length > 0) {
+    return extracted.join('\n').trim();
+  }
+  return text.replace(/#< CLIXML\s*/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function extractCommandErrorSnippet(stderr: string, stdout: string, fallback: string): string {
-  const source = stderr.trim() || stdout.trim() || fallback.trim();
+  const source = cleanPowershellStderr(stderr).trim() || stdout.trim() || fallback.trim();
   if (!source) return '';
   const lines = source
     .split(/\r?\n/)
@@ -185,7 +218,7 @@ export async function runShellCommand(args: RunCommandArgs): Promise<RunCommandR
       windowsHide: true,
     });
     const out = truncateText(String(stdout ?? ''));
-    const err = truncateText(String(stderr ?? ''));
+    const err = truncateText(cleanPowershellStderr(String(stderr ?? '')));
     return {
       ok: true,
       exitCode: 0,
@@ -206,7 +239,7 @@ export async function runShellCommand(args: RunCommandArgs): Promise<RunCommandR
       stderr?: string;
     };
     const out = truncateText(String(errObj.stdout ?? ''));
-    const err = truncateText(String(errObj.stderr ?? errObj.message ?? ''));
+    const err = truncateText(cleanPowershellStderr(String(errObj.stderr ?? errObj.message ?? '')));
     const exitCode = typeof errObj.code === 'number' ? errObj.code : 1;
     const timedOut = Boolean(errObj.killed && errObj.signal === 'SIGTERM');
     const errorSnippet = extractCommandErrorSnippet(

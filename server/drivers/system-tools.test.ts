@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   buildWindowsPowerShellInvocation,
+  cleanPowershellStderr,
   encodePowerShellCommand,
   executeFileSystemTool,
   resolveLocalPath,
@@ -22,13 +23,29 @@ test('runShellCommand executes commands, captures stdout/stderr, and reports exi
   assert.match(okRes.stdout, /omnidesk-full-control/);
   assert.equal(okRes.timedOut, false);
 
+  const failCommand =
+    process.platform === 'win32'
+      ? '[Console]::Error.WriteLine("excel-script-error"); exit 7'
+      : 'echo "excel-script-error" >&2; exit 7';
+
   const failRes = await runShellCommand({
-    command: 'echo "excel-script-error" >&2; exit 7',
+    command: failCommand,
     timeout_sec: 10,
   });
   assert.equal(failRes.ok, false);
   assert.equal(failRes.exitCode, 7);
   assert.match(failRes.error ?? '', /excel-script-error/);
+});
+
+test('cleanPowershellStderr strips PowerShell CLIXML wrappers into readable error lines', () => {
+  const clixml =
+    '#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">' +
+    '<S S="Error">The term &apos;python&apos; is not recognized._x000D__x000A_</S>' +
+    '<S S="Error">At line:1 char:1_x000D__x000A_</S></Objs>';
+  const cleaned = cleanPowershellStderr(clixml);
+  assert.match(cleaned, /The term 'python' is not recognized\./);
+  assert.equal(cleaned.includes('<Objs'), false);
+  assert.equal(cleanPowershellStderr('plain stderr line'), 'plain stderr line');
 });
 
 test('buildWindowsPowerShellInvocation uses UTF-16LE -EncodedCommand for multi-line Excel scripts and falls back to file mode for huge scripts', () => {
