@@ -11,6 +11,7 @@ import {
   Tray,
   globalShortcut,
   nativeImage,
+  powerMonitor,
   screen,
   shell,
 } from 'electron';
@@ -101,6 +102,7 @@ let embeddedServer: {
       setNativeCaptureProvider?: (
         provider: (options: {
           includeScreenshot: boolean;
+          includeWindows?: boolean;
           windowTitle?: string;
           maxWidth?: number;
           jpegQuality?: number;
@@ -129,6 +131,12 @@ let embeddedServer: {
         provider: (target: string) => Promise<{ ok: boolean; summary: string }>,
       ) => void;
     };
+    setSystemActivityProvider?: (
+      provider:
+        | (() => { idleSeconds: number; screenLocked: boolean; systemSuspended: boolean })
+        | null,
+    ) => void;
+    clearScreenRingBuffer?: () => void;
     requestOpenTab?: (tab: 'console' | 'connect' | 'settings') => void;
     registerDesktopUpdateHandlers?: (handlers: {
       checkNow: () => Promise<void>;
@@ -295,7 +303,7 @@ function buildTrayMenu(checkForUpdates: () => void): Menu {
         : 'Status: Ready · 127.0.0.1:3840';
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '1.4.6'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '1.4.7'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -384,7 +392,7 @@ function createTray(checkForUpdates: () => void): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.4.6'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.4.7'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(checkForUpdates));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
@@ -450,8 +458,17 @@ app.whenReady().then(async () => {
 
   // Register Electron's native C++ desktopCapturer so screen vision (including multi-monitor
   // stitching) & open-window listing work natively with zero PowerShell / zero Defender AMSI blocks.
+  // IMPORTANT: Keep screen capture strictly separate from window enumeration (`thumbnailSize: 0x0`)
+  // so Windows DWM NEVER allocates full-resolution bitmaps for every open desktop window.
   embeddedServer?.runtime.windowsDriver?.setNativeCaptureProvider?.(
-    async ({ includeScreenshot, windowTitle, maxWidth, jpegQuality, imageFormat = 'jpeg' }) => {
+    async ({
+      includeScreenshot,
+      includeWindows = true,
+      windowTitle,
+      maxWidth,
+      jpegQuality,
+      imageFormat = 'jpeg',
+    }) => {
       const allDisplays = screen.getAllDisplays();
       const layout = computeVirtualDesktopLayout(allDisplays);
       const virtualBounds = layout.virtualBounds;
@@ -476,15 +493,26 @@ app.whenReady().then(async () => {
       const thumbWidth = Math.max(1, Math.round(maxDisplayPhysW * scale));
       const thumbHeight = Math.max(1, Math.round(maxDisplayPhysH * scale));
 
-      const sources = await desktopCapturer.getSources({
-        types: includeScreenshot ? ['screen', 'window'] : ['window'],
-        thumbnailSize: includeScreenshot
-          ? { width: thumbWidth, height: thumbHeight }
-          : { width: 1, height: 1 },
-        fetchWindowIcons: false,
-      });
+      const [screenSources, rawWindowSources] = await Promise.all([
+        includeScreenshot
+          ? desktopCapturer.getSources({
+              types: ['screen'],
+              thumbnailSize: { width: thumbWidth, height: thumbHeight },
+              fetchWindowIcons: false,
+            })
+          : Promise.resolve([] as Electron.DesktopCapturerSource[]),
+        includeWindows
+          ? desktopCapturer.getSources({
+              types: ['window'],
+              // 0x0 disables thumbnail bitmap allocation completely in Electron/Chromium
+              // so enumerating open window titles allocates zero DWM GPU/RAM surfaces.
+              thumbnailSize: { width: 0, height: 0 },
+              fetchWindowIcons: false,
+            })
+          : Promise.resolve([] as Electron.DesktopCapturerSource[]),
+      ]);
 
-      const windowSources = sources.filter(
+      const windowSources = rawWindowSources.filter(
         (s) =>
           s.id.startsWith('window:') &&
           Boolean(s.name?.trim()) &&
@@ -520,7 +548,6 @@ app.whenReady().then(async () => {
 
         // Always capture the full virtual desktop screen (never a cropped window thumbnail)
         // so normalized 0..1000 and pixel coordinates ALWAYS align 1:1 with virtualBounds.
-        const screenSources = sources.filter((s) => s.id.startsWith('screen:'));
         if (layout.displays.length > 1 && screenSources.length > 1) {
           const tiles: BgraBitmapTile[] = [];
           for (let idx = 0; idx < layout.displays.length; idx++) {
@@ -586,6 +613,30 @@ app.whenReady().then(async () => {
       };
     },
   );
+
+  // Wire OS power & idle monitoring so the background rolling screen buffer pauses
+  // completely when the laptop sleeps, locks, or sits unattended (0 idle CPU/RAM churn).
+  let systemScreenLocked = false;
+  let systemSuspended = false;
+  powerMonitor.on('lock-screen', () => {
+    systemScreenLocked = true;
+    embeddedServer?.runtime.clearScreenRingBuffer?.();
+  });
+  powerMonitor.on('unlock-screen', () => {
+    systemScreenLocked = false;
+  });
+  powerMonitor.on('suspend', () => {
+    systemSuspended = true;
+    embeddedServer?.runtime.clearScreenRingBuffer?.();
+  });
+  powerMonitor.on('resume', () => {
+    systemSuspended = false;
+  });
+  embeddedServer?.runtime.setSystemActivityProvider?.(() => ({
+    idleSeconds: powerMonitor.getSystemIdleTime(),
+    screenLocked: systemScreenLocked,
+    systemSuspended,
+  }));
 
   // Register Electron's native in-process clipboard (zero PowerShell / zero Defender AMSI)
   embeddedServer?.runtime.windowsDriver?.setNativeClipboardProvider?.({

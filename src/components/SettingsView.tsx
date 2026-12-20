@@ -333,7 +333,7 @@ export function SettingsView({
                             Local Rolling Screen Buffer (RAM-Only · 0 Idle Tokens)
                           </div>
                           <p className="text-xs text-zinc-500">
-                            Watches your screen locally in RAM (~1 check every 2s, keeping only the last 4 changed frames for 45s — never written to disk, zero API tokens while idle). Gives instant capture and lets you ask “what just happened?” with 1–3 frames sent only when you ask.
+                            Watches your screen locally in RAM (adaptive 3–10s, pauses automatically when idle or locked, keeping only the last 4 changed frames for 45s — never written to disk, zero API tokens while idle). Gives instant capture and lets you ask “what just happened?” with 1–3 frames sent only when you ask.
                           </p>
                         </div>
                         <input

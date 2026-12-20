@@ -292,46 +292,18 @@ export function createDesktopOverlayController(
   options: DesktopOverlayOptions = {},
 ): DesktopOverlayController {
   const display = screen.getPrimaryDisplay();
-  const { x, y, width, height } = display.bounds;
   const workArea = display.workArea;
 
-  // 1) Click-through frameless screen-edge glow overlay
-  const edgeWindow = new BrowserWindow({
-    x,
-    y,
-    width,
-    height,
-    transparent: true,
-    backgroundColor: '#00000000',
-    frame: false,
-    thickFrame: false,
-    autoHideMenuBar: true,
-    alwaysOnTop: true,
-    skipTaskbar: true,
-    focusable: false,
-    resizable: false,
-    minimizable: false,
-    maximizable: false,
-    fullscreenable: false,
-    hasShadow: false,
-    show: false,
-    title: 'OmniDesk Edge Glow',
-    webPreferences: {
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-  edgeWindow.setMenu(null);
-  edgeWindow.setAlwaysOnTop(true, 'screen-saver');
-  edgeWindow.setIgnoreMouseEvents(true, { forward: true });
-  if (typeof edgeWindow.setContentProtection === 'function') {
-    edgeWindow.setContentProtection(true);
-  }
-  // Windows can clamp new windows to the work area (leaving the taskbar strip uncovered);
-  // span all connected displays so multi-monitor virtual bounds match desktop capture.
-  const fitEdgeToScreen = () => {
-    if (edgeWindow.isDestroyed()) return;
+  // 1) Lazy click-through frameless screen-edge glow overlay.
+  // Created on demand only while OmniDesk is actively running or showing the AI cursor,
+  // and destroyed after 20s of idle so we do NOT hold a resident 1920x1080 transparent
+  // Chromium GPU surface in RAM when the app is left open idle.
+  let edgeWindow: BrowserWindow | null = null;
+  let edgeReady = false;
+  let edgeDestroyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const fitEdgeToScreen = (win: BrowserWindow) => {
+    if (win.isDestroyed()) return;
     const displays = typeof screen.getAllDisplays === 'function' ? screen.getAllDisplays() : [];
     if (displays.length > 0) {
       let minX = Infinity;
@@ -344,15 +316,91 @@ export function createDesktopOverlayController(
         maxX = Math.max(maxX, d.bounds.x + d.bounds.width);
         maxY = Math.max(maxY, d.bounds.y + d.bounds.height);
       }
-      edgeWindow.setBounds({ x: minX, y: minY, width: maxX - minX, height: maxY - minY }, false);
+      win.setBounds({ x: minX, y: minY, width: maxX - minX, height: maxY - minY }, false);
       return;
     }
     const b = screen.getPrimaryDisplay().bounds;
-    edgeWindow.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height }, false);
+    win.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height }, false);
   };
-  fitEdgeToScreen();
-  edgeWindow.on('show', fitEdgeToScreen);
-  edgeWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildEdgeGlowHtml())}`);
+
+  const ensureEdgeWindow = (): BrowserWindow => {
+    if (edgeDestroyTimer) {
+      clearTimeout(edgeDestroyTimer);
+      edgeDestroyTimer = null;
+    }
+    if (edgeWindow && !edgeWindow.isDestroyed()) {
+      return edgeWindow;
+    }
+    const b = screen.getPrimaryDisplay().bounds;
+    edgeReady = false;
+    const win = new BrowserWindow({
+      x: b.x,
+      y: b.y,
+      width: b.width,
+      height: b.height,
+      transparent: true,
+      backgroundColor: '#00000000',
+      frame: false,
+      thickFrame: false,
+      autoHideMenuBar: true,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      focusable: false,
+      resizable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      hasShadow: false,
+      show: false,
+      title: 'OmniDesk Edge Glow',
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    win.setMenu(null);
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.setIgnoreMouseEvents(true, { forward: true });
+    if (typeof win.setContentProtection === 'function') {
+      win.setContentProtection(true);
+    }
+    fitEdgeToScreen(win);
+    win.on('show', () => fitEdgeToScreen(win));
+    win.on('closed', () => {
+      if (edgeWindow === win) {
+        edgeWindow = null;
+        edgeReady = false;
+      }
+    });
+    win.webContents.once('did-finish-load', () => {
+      edgeReady = true;
+      if (edgeWindow === win && !win.isDestroyed()) {
+        const cls = getEdgeClass(lastState);
+        if (cls) {
+          if (!win.isVisible()) win.showInactive();
+          win.webContents
+            .executeJavaScript(`window.__setEdgeState && window.__setEdgeState(${JSON.stringify(cls)});`)
+            .catch(() => {});
+        }
+      }
+    });
+    win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildEdgeGlowHtml())}`);
+    edgeWindow = win;
+    return win;
+  };
+
+  const scheduleEdgeIdleDestroy = () => {
+    if (edgeDestroyTimer) clearTimeout(edgeDestroyTimer);
+    edgeDestroyTimer = setTimeout(() => {
+      edgeDestroyTimer = null;
+      if (edgeWindow && !edgeWindow.isDestroyed() && !getEdgeClass(lastState) && Date.now() >= cursorActiveUntil) {
+        edgeWindow.destroy();
+        edgeWindow = null;
+        edgeReady = false;
+      }
+    }, 20_000);
+  };
 
   // 2) Frameless transparent always-on-top Floating Capsule (Light default + Dark toggle)
   const pillWidth = Math.min(820, workArea.width - 32);
@@ -573,29 +621,35 @@ export function createDesktopOverlayController(
     lastState = state;
     const edgeClass = getEdgeClass(state);
 
-    if (!edgeWindow.isDestroyed()) {
-      if (edgeClass) {
-        if (edgeHideTimer) {
-          clearTimeout(edgeHideTimer);
-          edgeHideTimer = null;
+    if (edgeClass) {
+      if (edgeHideTimer) {
+        clearTimeout(edgeHideTimer);
+        edgeHideTimer = null;
+      }
+      const win = ensureEdgeWindow();
+      if (!win.isDestroyed()) {
+        if (!win.isVisible()) win.showInactive();
+        if (edgeReady) {
+          win.webContents
+            .executeJavaScript(`window.__setEdgeState && window.__setEdgeState(${JSON.stringify(edgeClass)});`)
+            .catch(() => {});
         }
-        if (!edgeWindow.isVisible()) edgeWindow.showInactive();
-        edgeWindow.webContents
-          .executeJavaScript(`window.__setEdgeState && window.__setEdgeState(${JSON.stringify(edgeClass)});`)
-          .catch(() => {});
-      } else {
+      }
+    } else if (edgeWindow && !edgeWindow.isDestroyed()) {
+      if (edgeReady) {
         edgeWindow.webContents
           .executeJavaScript(`window.__setEdgeState && window.__setEdgeState("");`)
           .catch(() => {});
-        if (Date.now() >= cursorActiveUntil) {
-          if (edgeHideTimer) clearTimeout(edgeHideTimer);
-          edgeHideTimer = setTimeout(() => {
-            edgeHideTimer = null;
-            if (!edgeWindow.isDestroyed() && !getEdgeClass(lastState) && Date.now() >= cursorActiveUntil) {
-              edgeWindow.hide();
-            }
-          }, 380);
-        }
+      }
+      if (Date.now() >= cursorActiveUntil) {
+        if (edgeHideTimer) clearTimeout(edgeHideTimer);
+        edgeHideTimer = setTimeout(() => {
+          edgeHideTimer = null;
+          if (edgeWindow && !edgeWindow.isDestroyed() && !getEdgeClass(lastState) && Date.now() >= cursorActiveUntil) {
+            edgeWindow.hide();
+            scheduleEdgeIdleDestroy();
+          }
+        }, 380);
       }
     }
 
@@ -607,40 +661,49 @@ export function createDesktopOverlayController(
   };
 
   const showAiCursor = (event: OverlayAiCursorEvent) => {
-    if (edgeWindow.isDestroyed()) return;
+    const win = ensureEdgeWindow();
+    if (win.isDestroyed()) return;
     const dipPt =
       typeof screen.screenToDipPoint === 'function'
         ? screen.screenToDipPoint({ x: event.x, y: event.y })
         : { x: event.x, y: event.y };
-    const edgeBounds = edgeWindow.getBounds();
+    const edgeBounds = win.getBounds();
     const localX = Math.round(dipPt.x - edgeBounds.x);
     const localY = Math.round(dipPt.y - edgeBounds.y);
 
     cursorActiveUntil = Date.now() + 2950;
-    if (!edgeWindow.isVisible()) edgeWindow.showInactive();
-    edgeWindow.webContents
-      .executeJavaScript(
-        `window.__showAiCursor && window.__showAiCursor(${JSON.stringify({
-          x: localX,
-          y: localY,
-          physX: Math.round(event.x),
-          physY: Math.round(event.y),
-          action: event.action,
-          label: event.label,
-        })});`,
-      )
-      .catch(() => {});
+    if (!win.isVisible()) win.showInactive();
+    const dispatchCursor = () => {
+      if (win.isDestroyed()) return;
+      win.webContents
+        .executeJavaScript(
+          `window.__showAiCursor && window.__showAiCursor(${JSON.stringify({
+            x: localX,
+            y: localY,
+            physX: Math.round(event.x),
+            physY: Math.round(event.y),
+            action: event.action,
+            label: event.label,
+          })});`,
+        )
+        .catch(() => {});
+    };
+    if (edgeReady) {
+      dispatchCursor();
+    } else {
+      win.webContents.once('did-finish-load', dispatchCursor);
+    }
 
     if (edgeHideTimer) clearTimeout(edgeHideTimer);
     edgeHideTimer = setTimeout(() => {
       edgeHideTimer = null;
-      if (!edgeWindow.isDestroyed() && !getEdgeClass(lastState) && Date.now() >= cursorActiveUntil) {
+      if (edgeWindow && !edgeWindow.isDestroyed() && !getEdgeClass(lastState) && Date.now() >= cursorActiveUntil) {
         edgeWindow.hide();
+        scheduleEdgeIdleDestroy();
       }
     }, 3000);
   };
 
-  edgeWindow.webContents.once('did-finish-load', () => applyToWindows(lastState));
   pillWindow.webContents.once('did-finish-load', () => applyToWindows(lastState));
 
   return {
@@ -662,12 +725,14 @@ export function createDesktopOverlayController(
     destroy: () => {
       stopCompactAnimation();
       if (edgeHideTimer) clearTimeout(edgeHideTimer);
+      if (edgeDestroyTimer) clearTimeout(edgeDestroyTimer);
       ipcMain.removeListener('omnidesk:pill-compact', handlePillCompact);
       ipcMain.removeListener('omnidesk:pill-resize', handlePillResize);
       ipcMain.removeListener('omnidesk:open-provider-settings', handleOpenSettings);
       ipcMain.removeListener('omnidesk:open-console', handleOpenConsole);
       ipcMain.removeListener('omnidesk:hide-pill', handleHidePill);
-      if (!edgeWindow.isDestroyed()) edgeWindow.destroy();
+      if (edgeWindow && !edgeWindow.isDestroyed()) edgeWindow.destroy();
+      edgeWindow = null;
       if (!pillWindow.isDestroyed()) pillWindow.destroy();
     },
   };

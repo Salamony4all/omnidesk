@@ -32,6 +32,7 @@ export interface NativeDesktopCaptureResult {
 
 export type NativeDesktopCaptureProvider = (options: {
   includeScreenshot: boolean;
+  includeWindows?: boolean;
   windowTitle?: string;
   maxWidth?: number;
   jpegQuality?: number;
@@ -51,6 +52,9 @@ export interface DesktopStateArgs {
   window_title?: string;
   include_ui_tree?: boolean;
   include_screenshot?: boolean;
+  include_windows?: boolean;
+  max_width?: number;
+  jpeg_quality?: number;
   image_format?: 'jpeg' | 'png';
   no_vision?: boolean;
 }
@@ -513,7 +517,10 @@ export class WindowsDesktopDriver {
     if (this.nativeCaptureProvider) {
       const native = await this.nativeCaptureProvider({
         includeScreenshot,
+        includeWindows: args.include_windows,
         windowTitle: args.window_title,
+        maxWidth: args.max_width,
+        jpegQuality: args.jpeg_quality,
         imageFormat: args.image_format,
       });
 

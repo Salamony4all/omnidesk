@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { DesktopSnapshot } from '../../shared/types.ts';
-import { ScreenRingBuffer, wantsTemporalScreenHistory } from './screen-ring-buffer.ts';
+import {
+  ScreenRingBuffer,
+  computeScreenBufferSchedule,
+  wantsTemporalScreenHistory,
+} from './screen-ring-buffer.ts';
 import { SettingsStore } from './settings-store.ts';
 
 function makeFrameBytes(fillByte: number, extraLen = 0): string {
@@ -117,6 +121,67 @@ test('SettingsStore persists opt-in localScreenBufferEnabled and disables it whe
     store.update({ noVision: false, localScreenBufferEnabled: true, localScreenBufferMaxFrames: 99 });
     assert.equal(store.get().localScreenBufferMaxFrames, 8);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
+});
+
+test('computeScreenBufferSchedule backs off on static screens and pauses completely when idle or locked', () => {
+  // Active changing screen -> 3s cadence
+  assert.deepEqual(
+    computeScreenBufferSchedule({
+      systemIdleSeconds: 5,
+      screenLocked: false,
+      systemSuspended: false,
+      consecutiveUnchangedTicks: 0,
+      activeController: 'idle',
+    }),
+    { shouldCapture: true, nextDelayMs: 3_000, shouldClearRam: false, reason: 'active' },
+  );
+
+  // Static screen -> 6s then 10s backoff
+  assert.equal(
+    computeScreenBufferSchedule({
+      systemIdleSeconds: 10,
+      consecutiveUnchangedTicks: 3,
+      activeController: 'idle',
+    }).nextDelayMs,
+    6_000,
+  );
+  assert.equal(
+    computeScreenBufferSchedule({
+      systemIdleSeconds: 10,
+      consecutiveUnchangedTicks: 6,
+      activeController: 'idle',
+    }).nextDelayMs,
+    10_000,
+  );
+
+  // User away (>= 90s idle) -> 0 captures
+  const idleDecision = computeScreenBufferSchedule({
+    systemIdleSeconds: 120,
+    consecutiveUnchangedTicks: 0,
+    activeController: 'idle',
+  });
+  assert.equal(idleDecision.shouldCapture, false);
+  assert.equal(idleDecision.reason, 'user_idle');
+
+  // Screen locked or laptop asleep -> 0 captures AND wipe RAM
+  const lockedDecision = computeScreenBufferSchedule({
+    systemIdleSeconds: 0,
+    screenLocked: true,
+    consecutiveUnchangedTicks: 0,
+    activeController: 'idle',
+  });
+  assert.equal(lockedDecision.shouldCapture, false);
+  assert.equal(lockedDecision.shouldClearRam, true);
+  assert.equal(lockedDecision.reason, 'locked_or_suspended');
+
+  // Foreground automation active -> never compete with capture
+  const busyDecision = computeScreenBufferSchedule({
+    systemIdleSeconds: 0,
+    consecutiveUnchangedTicks: 0,
+    activeController: 'mcp_host',
+  });
+  assert.equal(busyDecision.shouldCapture, false);
+  assert.equal(busyDecision.reason, 'controller_busy');
 });

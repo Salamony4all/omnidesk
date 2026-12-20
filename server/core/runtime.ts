@@ -22,7 +22,7 @@ import {
 } from '../../shared/action-stream.ts';
 import { PriorityArbiter } from './arbiter.ts';
 import { AuditLogger } from './audit-log.ts';
-import { ScreenRingBuffer } from './screen-ring-buffer.ts';
+import { ScreenRingBuffer, computeScreenBufferSchedule } from './screen-ring-buffer.ts';
 import { SettingsStore } from './settings-store.ts';
 import { ProviderStore } from './provider-store.ts';
 import { SessionStore } from './session-store.ts';
@@ -71,7 +71,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.4.6';
+export const OMNIDESK_VERSION = '1.4.7';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -118,8 +118,13 @@ export class OmniDeskRuntime extends EventEmitter {
   private lastVerification: VerificationOutcome | null = null;
   private updateState: UpdateState;
   private desktopUpdateHandlers: DesktopUpdateHandlers | null = null;
-  private screenBufferTimer: ReturnType<typeof setInterval> | null = null;
+  private screenBufferTimer: ReturnType<typeof setTimeout> | null = null;
   private screenBufferTickInFlight = false;
+  private screenBufferUnchangedTicks = 0;
+  private screenBufferDisposed = false;
+  private systemActivityProvider:
+    | (() => { idleSeconds: number; screenLocked: boolean; systemSuspended: boolean })
+    | null = null;
 
   constructor(httpPort: number) {
     super();
@@ -156,7 +161,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.6 — Prioritized Google Free-tier model selection & automatic multi-model fallback with cooldowns and fast thinking tuning, opt-in RAM-only Local Rolling Screen Buffer (0 idle tokens) with permission check, Windows-safe Local ASR file cleanup, Gemini Computer Use HTTP 400 (image/png) fix, compact active throbber capsule, and wired Live Voice.',
+        'OmniDesk MCP v1.4.7 — Fixed Windows RAM/GPU spike when left open by separating screen capture from zero-bitmap window listing, adding adaptive idle/lock backoff for the Local Rolling Screen Buffer, and lazy-creating/auto-freeing the full-screen Edge Glow overlay.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -195,10 +200,24 @@ export class OmniDeskRuntime extends EventEmitter {
   }
 
   /**
+   * Registers an OS-level system activity provider (Electron `powerMonitor`) so the
+   * local rolling screen buffer pauses immediately when the laptop sleeps, locks, or sits idle.
+   */
+  setSystemActivityProvider(
+    provider:
+      | (() => { idleSeconds: number; screenLocked: boolean; systemSuspended: boolean })
+      | null,
+  ): void {
+    this.systemActivityProvider = provider;
+  }
+
+  /**
    * Starts or stops the local RAM-only rolling screen buffer sampler (0 idle API tokens).
+   * Uses adaptive backoff (3s -> 6s -> 10s) and pauses completely when the laptop is idle/locked.
    * Immediately clears all frames from RAM when disabled, hard-stopped, or under NO_VISION.
    */
   syncLocalScreenBufferLoop(): void {
+    if (this.screenBufferDisposed) return;
     const settings = this.getSettings();
     const noVision = isVisionDisabled(settings.noVision);
     this.screenRingBuffer.updateConfig({ maxFrames: settings.localScreenBufferMaxFrames });
@@ -212,20 +231,30 @@ export class OmniDeskRuntime extends EventEmitter {
 
     if (!canSample) {
       if (this.screenBufferTimer) {
-        clearInterval(this.screenBufferTimer);
+        clearTimeout(this.screenBufferTimer);
         this.screenBufferTimer = null;
       }
+      this.screenBufferUnchangedTicks = 0;
       if (!settings.localScreenBufferEnabled || noVision || settings.hardStopped) {
         this.screenRingBuffer.clear();
       }
       return;
     }
 
-    if (this.screenBufferTimer) return;
+    if (this.screenBufferTimer || this.screenBufferTickInFlight) return;
+    this.scheduleNextScreenBufferTick(3_000);
+  }
 
-    const timer = setInterval(() => {
+  private scheduleNextScreenBufferTick(delayMs: number): void {
+    if (this.screenBufferDisposed) return;
+    if (this.screenBufferTimer) {
+      clearTimeout(this.screenBufferTimer);
+      this.screenBufferTimer = null;
+    }
+    const timer = setTimeout(() => {
+      this.screenBufferTimer = null;
       void this.sampleScreenIntoRingBuffer();
-    }, 2000);
+    }, Math.max(1000, delayMs));
     if (typeof timer.unref === 'function') {
       timer.unref();
     }
@@ -233,7 +262,7 @@ export class OmniDeskRuntime extends EventEmitter {
   }
 
   private async sampleScreenIntoRingBuffer(): Promise<void> {
-    if (this.screenBufferTickInFlight) return;
+    if (this.screenBufferDisposed || this.screenBufferTickInFlight) return;
     const settings = this.getSettings();
     if (
       !settings.localScreenBufferEnabled ||
@@ -243,27 +272,67 @@ export class OmniDeskRuntime extends EventEmitter {
       this.syncLocalScreenBufferLoop();
       return;
     }
-    // Never compete with active foreground automation or MCP host control
-    if (this.arbiter.getState().activeController !== 'idle') {
+
+    const activity = this.systemActivityProvider?.();
+    const decision = computeScreenBufferSchedule({
+      systemIdleSeconds: activity?.idleSeconds,
+      screenLocked: activity?.screenLocked,
+      systemSuspended: activity?.systemSuspended,
+      consecutiveUnchangedTicks: this.screenBufferUnchangedTicks,
+      activeController: this.arbiter.getState().activeController,
+    });
+
+    if (decision.shouldClearRam) {
+      this.screenRingBuffer.clear();
+      this.screenBufferUnchangedTicks = 0;
+    }
+
+    if (!decision.shouldCapture) {
+      this.scheduleNextScreenBufferTick(decision.nextDelayMs);
       return;
     }
+
     this.screenBufferTickInFlight = true;
     try {
       const snap = await Promise.race([
         this.windowsDriver.getDesktopState({
           include_ui_tree: false,
           include_screenshot: true,
+          include_windows: true,
+          max_width: 768,
+          jpeg_quality: 55,
           no_vision: false,
         }),
         new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
       ]);
       if (snap?.screenshotDataUrl) {
-        this.screenRingBuffer.ingest(snap);
+        const ingested = this.screenRingBuffer.ingest(snap);
+        this.screenBufferUnchangedTicks = ingested.stored
+          ? 0
+          : this.screenBufferUnchangedTicks + 1;
+      } else {
+        this.screenBufferUnchangedTicks += 1;
       }
     } catch {
-      // Non-fatal; retry on next local tick
+      this.screenBufferUnchangedTicks += 1;
     } finally {
       this.screenBufferTickInFlight = false;
+      const latestSettings = this.getSettings();
+      if (
+        !this.screenBufferDisposed &&
+        latestSettings.localScreenBufferEnabled &&
+        !isVisionDisabled(latestSettings.noVision) &&
+        !latestSettings.hardStopped
+      ) {
+        const nextDecision = computeScreenBufferSchedule({
+          systemIdleSeconds: this.systemActivityProvider?.().idleSeconds,
+          screenLocked: this.systemActivityProvider?.().screenLocked,
+          systemSuspended: this.systemActivityProvider?.().systemSuspended,
+          consecutiveUnchangedTicks: this.screenBufferUnchangedTicks,
+          activeController: this.arbiter.getState().activeController,
+        });
+        this.scheduleNextScreenBufferTick(nextDecision.nextDelayMs);
+      }
     }
   }
 
@@ -324,8 +393,9 @@ export class OmniDeskRuntime extends EventEmitter {
   }
 
   dispose(): void {
+    this.screenBufferDisposed = true;
     if (this.screenBufferTimer) {
-      clearInterval(this.screenBufferTimer);
+      clearTimeout(this.screenBufferTimer);
       this.screenBufferTimer = null;
     }
     this.screenRingBuffer.clear();
@@ -1780,7 +1850,7 @@ export class OmniDeskRuntime extends EventEmitter {
     // Fast path: if the RAM-only rolling buffer has a fresh frame (<2.5s old),
     // return it immediately with zero capture delay.
     if (useRollingBuffer && !noVision) {
-      const fresh = this.screenRingBuffer.getFreshLatest(2500);
+      const fresh = this.screenRingBuffer.getFreshLatest(3500);
       if (fresh) {
         const bufferedSnap = {
           timestamp: fresh.capturedAt,

@@ -71,6 +71,79 @@ export function wantsTemporalScreenHistory(prompt: string): boolean {
   return TEMPORAL_HISTORY_PATTERNS.some((re) => re.test(clean));
 }
 
+export interface ScreenBufferScheduleInput {
+  systemIdleSeconds?: number;
+  screenLocked?: boolean;
+  systemSuspended?: boolean;
+  consecutiveUnchangedTicks: number;
+  activeController: string;
+}
+
+export interface ScreenBufferScheduleDecision {
+  shouldCapture: boolean;
+  nextDelayMs: number;
+  shouldClearRam: boolean;
+  reason: 'locked_or_suspended' | 'user_idle' | 'controller_busy' | 'active' | 'backoff_mild' | 'backoff_deep';
+}
+
+/**
+ * Pure adaptive cadence controller for the local rolling screen buffer:
+ * - Pauses completely (0 captures) and wipes RAM when screen is locked or laptop sleeps.
+ * - Pauses completely (0 captures) when the user has been idle for >= 90s.
+ * - Backs off from 3s -> 6s -> 10s when the screen stays static to keep CPU & RAM near zero.
+ */
+export function computeScreenBufferSchedule(
+  input: ScreenBufferScheduleInput,
+): ScreenBufferScheduleDecision {
+  if (input.screenLocked || input.systemSuspended) {
+    return {
+      shouldCapture: false,
+      nextDelayMs: 15_000,
+      shouldClearRam: true,
+      reason: 'locked_or_suspended',
+    };
+  }
+  if (typeof input.systemIdleSeconds === 'number' && input.systemIdleSeconds >= 90) {
+    return {
+      shouldCapture: false,
+      nextDelayMs: 10_000,
+      shouldClearRam: false,
+      reason: 'user_idle',
+    };
+  }
+  if (input.activeController !== 'idle') {
+    return {
+      shouldCapture: false,
+      nextDelayMs: 3_000,
+      shouldClearRam: false,
+      reason: 'controller_busy',
+    };
+  }
+  const unchanged = Math.max(0, Math.floor(input.consecutiveUnchangedTicks));
+  if (unchanged >= 6) {
+    return {
+      shouldCapture: true,
+      nextDelayMs: 10_000,
+      shouldClearRam: false,
+      reason: 'backoff_deep',
+    };
+  }
+  if (unchanged >= 3) {
+    return {
+      shouldCapture: true,
+      nextDelayMs: 6_000,
+      shouldClearRam: false,
+      reason: 'backoff_mild',
+    };
+  }
+  return {
+    shouldCapture: true,
+    nextDelayMs: 3_000,
+    shouldClearRam: false,
+    reason: 'active',
+  };
+}
+
 function formatAgeSeconds(ageMs: number): string {
   const sec = Math.max(0, Math.round(ageMs / 1000));
   if (sec <= 1) return 'just now';
