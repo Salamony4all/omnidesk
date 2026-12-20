@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, ExternalLink, RefreshCw, ShieldCheck, Smartphone, Trash2, Wifi } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  Globe,
+  RefreshCw,
+  ShieldCheck,
+  Smartphone,
+  Trash2,
+  Wifi,
+} from 'lucide-react';
 import type { GeneratedMcpConfigs, InstallTargetMode } from '../../server/core/config-generator.ts';
 import type { RemotePairingPublicState, RuntimeMode } from '../../shared/types.ts';
 
@@ -24,6 +35,8 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
   const [remoteState, setRemoteState] = useState<RemotePairingPublicState | null>(null);
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [remoteError, setRemoteError] = useState<string | null>(null);
+  const [tailscaleBusy, setTailscaleBusy] = useState(false);
+  const [tailscaleNote, setTailscaleNote] = useState<string | null>(null);
   const [targetMode, setTargetMode] = useState<InstallTargetMode>(
     environment === 'packaged-exe' ? 'installed-exe' : 'installed-exe',
   );
@@ -43,9 +56,11 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
     };
   }, [targetMode]);
 
-  const fetchRemoteState = useCallback(async () => {
+  const fetchRemoteState = useCallback(async (forceRefresh = false) => {
     try {
-      const res = await fetch('/api/remote-admin/state');
+      const res = await fetch(
+        forceRefresh ? '/api/remote-admin/state?refresh=1' : '/api/remote-admin/state',
+      );
       const data = await res.json();
       if (data.ok && data.remote) {
         setRemoteState(data.remote as RemotePairingPublicState);
@@ -138,6 +153,36 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
       if (data.ok && data.remote) setRemoteState(data.remote as RemotePairingPublicState);
     } catch {
       // Ignore
+    }
+  };
+
+  const handleTailscaleConnect = async () => {
+    setTailscaleBusy(true);
+    setTailscaleNote(null);
+    try {
+      const res = await fetch('/api/remote-admin/tailscale/connect', { method: 'POST' });
+      const data = await res.json();
+      if (data.remote) setRemoteState(data.remote as RemotePairingPublicState);
+      if (data.message) setTailscaleNote(String(data.message));
+    } catch {
+      setTailscaleNote('Could not reach OmniDesk server to connect Tailscale.');
+    } finally {
+      setTailscaleBusy(false);
+    }
+  };
+
+  const handleTailscaleInstall = async () => {
+    setTailscaleBusy(true);
+    setTailscaleNote('Installing Tailscale via Windows Package Manager (winget)...');
+    try {
+      const res = await fetch('/api/remote-admin/tailscale/install', { method: 'POST' });
+      const data = await res.json();
+      if (data.remote) setRemoteState(data.remote as RemotePairingPublicState);
+      if (data.message) setTailscaleNote(String(data.message));
+    } catch {
+      setTailscaleNote('Unable to launch winget install. Use the Download Tailscale button instead.');
+    } finally {
+      setTailscaleBusy(false);
     }
   };
 
@@ -325,6 +370,163 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                 {remoteError}
               </div>
             )}
+
+            {/* Live Tailscale Remote Access Integration Card */}
+            <div className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                      remoteState?.tailscale?.connected
+                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400'
+                        : 'bg-zinc-100 text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300'
+                    }`}
+                  >
+                    <Globe className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                        Control From Anywhere (Tailscale)
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                          remoteState?.tailscale?.connected
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : remoteState?.tailscale?.installed
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-zinc-500'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            remoteState?.tailscale?.connected
+                              ? 'bg-emerald-500'
+                              : remoteState?.tailscale?.installed
+                                ? 'bg-amber-500'
+                                : 'bg-zinc-400'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        {remoteState?.tailscale?.connected
+                          ? 'Connected'
+                          : remoteState?.tailscale?.installed
+                            ? remoteState.tailscale.backendState === 'NeedsLogin'
+                              ? 'Sign-in required'
+                              : 'Installed (Stopped)'
+                            : 'Not installed'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-500 leading-relaxed">
+                      {remoteState?.tailscale?.connected ? (
+                        <>
+                          Encrypted WireGuard tunnel active on{' '}
+                          <span className="font-mono text-zinc-800 dark:text-zinc-200">
+                            {remoteState.tailscale.tailscaleIp}
+                          </span>
+                          {remoteState.tailscale.magicDnsName && (
+                            <>
+                              {' '}
+                              (<span className="font-mono">{remoteState.tailscale.magicDnsName}</span>)
+                            </>
+                          )}
+                          . Control this PC from home or over 4G/5G.
+                        </>
+                      ) : remoteState?.tailscale?.installed ? (
+                        'Tailscale is installed on this PC. Connect and sign in to access your PC from outside your local Wi-Fi.'
+                      ) : (
+                        'Same-Wi-Fi control works right now. To control your PC from home or 4G/5G with zero port forwarding, install the free Tailscale app on this PC and your phone.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                  {remoteState?.tailscale?.connected && remoteState.tailscale.tailscaleIp ? (
+                    <button
+                      type="button"
+                      disabled={
+                        !remoteState.enabled ||
+                        remoteState.selectedHost === remoteState.tailscale.tailscaleIp
+                      }
+                      onClick={() =>
+                        void handleSelectRemoteHost(remoteState.tailscale!.tailscaleIp!)
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors"
+                    >
+                      {remoteState.selectedHost === remoteState.tailscale.tailscaleIp
+                        ? 'Active on QR'
+                        : 'Use Tailscale QR'}
+                    </button>
+                  ) : remoteState?.tailscale?.installed ? (
+                    <button
+                      type="button"
+                      disabled={tailscaleBusy}
+                      onClick={() => void handleTailscaleConnect()}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 disabled:opacity-40 transition-colors"
+                    >
+                      {tailscaleBusy ? 'Connecting...' : 'Connect Tailscale'}
+                    </button>
+                  ) : (
+                    <>
+                      {environment !== 'unix-host' && (
+                        <button
+                          type="button"
+                          disabled={tailscaleBusy}
+                          onClick={() => void handleTailscaleInstall()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 disabled:opacity-40 transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {tailscaleBusy ? 'Installing...' : 'Install on Windows'}
+                        </button>
+                      )}
+                      <a
+                        href={
+                          remoteState?.tailscale?.downloadUrl ||
+                          'https://tailscale.com/download/windows'
+                        }
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.05] transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Download
+                      </a>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    disabled={tailscaleBusy}
+                    onClick={() => void fetchRemoteState(true)}
+                    aria-label="Refresh Tailscale status"
+                    title="Refresh Tailscale status"
+                    className="p-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-white/[0.05] transition-colors"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {remoteState?.tailscale?.authUrl && !remoteState.tailscale.connected && (
+                <div className="pt-1">
+                  <a
+                    href={remoteState.tailscale.authUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 underline underline-offset-2"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Finish Tailscale sign-in in browser
+                  </a>
+                </div>
+              )}
+
+              {tailscaleNote && (
+                <p className="text-xs text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-white/[0.03] rounded-lg px-3 py-2">
+                  {tailscaleNote}
+                </p>
+              )}
+            </div>
 
             {remoteState?.enabled ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">

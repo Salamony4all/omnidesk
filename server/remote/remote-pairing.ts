@@ -473,8 +473,23 @@ export class RemotePairingManager extends EventEmitter {
    * Builds the public desktop admin state including the rendered SVG QR code
    * (never exposes session hashes or private tokens).
    */
-  async getPublicState(requestOrigin?: string): Promise<RemotePairingPublicState> {
+  async getPublicState(
+    requestOrigin?: string,
+    tailscale?: import('../../shared/types.ts').TailscaleStatusInfo,
+  ): Promise<RemotePairingPublicState> {
     const interfaces = detectLanInterfaces(this.bridgePort);
+    if (
+      tailscale?.connected &&
+      tailscale.tailscaleIp &&
+      !interfaces.some((item) => item.address === tailscale.tailscaleIp)
+    ) {
+      interfaces.push({
+        name: tailscale.magicDnsName ? `Tailscale (${tailscale.magicDnsName})` : 'Tailscale VPN',
+        address: tailscale.tailscaleIp,
+        kind: 'tailscale',
+        url: `http://${tailscale.tailscaleIp}:${this.bridgePort}`,
+      });
+    }
     const active = this.getActiveChallenge();
 
     let hostUrl = '';
@@ -526,6 +541,7 @@ export class RemotePairingManager extends EventEmitter {
       pairingUrl,
       qrSvg,
       devices: this.listDevices(),
+      ...(tailscale ? { tailscale } : {}),
       updatedAt: new Date(this.nowFn()).toISOString(),
     };
   }

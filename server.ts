@@ -14,6 +14,11 @@ import { createProvidersRouter } from './server/api/providers.ts';
 import { RemotePairingManager } from './server/remote/remote-pairing.ts';
 import { createRemoteControlRouter } from './server/remote/remote-router.ts';
 import { RemoteBridgeServer } from './server/remote/remote-bridge.ts';
+import {
+  connectTailscaleOnHost,
+  installTailscaleViaWinget,
+  probeTailscaleStatus,
+} from './server/remote/tailscale-status.ts';
 import { isAllowedMcpRequest, isSameOriginRequest } from './server/core/safety.ts';
 import { buildFloatingPillHtml } from './server/core/capsule-html.ts';
 import { sanitizeChatAttachments } from './shared/composer-utils.ts';
@@ -492,8 +497,17 @@ export async function startOmniDeskServer(options?: {
     return hostHdr ? `${proto}://${hostHdr}` : undefined;
   };
 
+  const getRemoteAdminState = async (req: Request, forceTailscaleRefresh = false) => {
+    const tailscale = await probeTailscaleStatus(
+      remotePairing.getBridgePort(),
+      forceTailscaleRefresh,
+    );
+    return remotePairing.getPublicState(getRequestOrigin(req), tailscale);
+  };
+
   app.get('/api/remote-admin/state', async (req: Request, res: Response) => {
-    const state = await remotePairing.getPublicState(getRequestOrigin(req));
+    const forceRefresh = req.query.refresh === '1';
+    const state = await getRemoteAdminState(req, forceRefresh);
     res.json({ ok: true, remote: state });
   });
 
@@ -506,7 +520,7 @@ export async function startOmniDeskServer(options?: {
         remotePairing.setBridgeStatus(true, null);
       }
       await remotePairing.enable(preferredHost);
-      const state = await remotePairing.getPublicState(getRequestOrigin(req));
+      const state = await getRemoteAdminState(req, true);
       res.json({ ok: true, remote: state });
     } catch (err) {
       res.status(500).json({
@@ -519,7 +533,7 @@ export async function startOmniDeskServer(options?: {
   app.post('/api/remote-admin/disable', async (req: Request, res: Response) => {
     remotePairing.disable(true);
     await remoteBridge.stop();
-    const state = await remotePairing.getPublicState(getRequestOrigin(req));
+    const state = await getRemoteAdminState(req, false);
     res.json({ ok: true, remote: state });
   });
 
@@ -529,7 +543,7 @@ export async function startOmniDeskServer(options?: {
       return;
     }
     remotePairing.rotatePairingChallenge();
-    const state = await remotePairing.getPublicState(getRequestOrigin(req));
+    const state = await getRemoteAdminState(req, false);
     res.json({ ok: true, remote: state });
   });
 
@@ -538,15 +552,35 @@ export async function startOmniDeskServer(options?: {
     if (selected) {
       remotePairing.setSelectedHost(selected);
     }
-    const state = await remotePairing.getPublicState(getRequestOrigin(req));
+    const state = await getRemoteAdminState(req, false);
     res.json({ ok: true, remote: state });
   });
 
   app.delete('/api/remote-admin/devices/:deviceId', async (req: Request, res: Response) => {
     const deviceId = String(req.params.deviceId || '');
     remotePairing.revokeDevice(deviceId);
-    const state = await remotePairing.getPublicState(getRequestOrigin(req));
+    const state = await getRemoteAdminState(req, false);
     res.json({ ok: true, remote: state });
+  });
+
+  app.post('/api/remote-admin/tailscale/connect', async (req: Request, res: Response) => {
+    const outcome = await connectTailscaleOnHost(remotePairing.getBridgePort());
+    if (outcome.status.connected && outcome.status.tailscaleIp) {
+      remotePairing.setSelectedHost(outcome.status.tailscaleIp);
+    }
+    const state = await remotePairing.getPublicState(getRequestOrigin(req), outcome.status);
+    res.json({ ok: outcome.ok, message: outcome.message, remote: state });
+  });
+
+  app.post('/api/remote-admin/tailscale/install', async (req: Request, res: Response) => {
+    const outcome = await installTailscaleViaWinget(remotePairing.getBridgePort());
+    const state = await remotePairing.getPublicState(getRequestOrigin(req), outcome.status);
+    res.json({
+      ok: outcome.ok,
+      message: outcome.message,
+      downloadUrl: outcome.downloadUrl,
+      remote: state,
+    });
   });
 
   // Universal Streamable HTTP MCP Endpoint (/mcp)

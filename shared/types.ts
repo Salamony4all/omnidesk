@@ -336,6 +336,19 @@ export interface PairedRemoteDevice {
   remoteIp: string;
 }
 
+export interface TailscaleStatusInfo {
+  installed: boolean;
+  running: boolean;
+  connected: boolean;
+  backendState: string;
+  tailscaleIp: string | null;
+  magicDnsName: string | null;
+  tailnetName: string | null;
+  authUrl: string | null;
+  downloadUrl: string;
+  checkedAt: string;
+}
+
 export interface RemotePairingPublicState {
   enabled: boolean;
   bridgePort: number;
@@ -348,6 +361,7 @@ export interface RemotePairingPublicState {
   pairingUrl: string | null;
   qrSvg: string | null;
   devices: PairedRemoteDevice[];
+  tailscale?: TailscaleStatusInfo;
   updatedAt: string;
 }
 
