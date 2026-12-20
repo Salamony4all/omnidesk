@@ -55,6 +55,7 @@ export class RemoteBridgeServer {
   private async startInternal(): Promise<void> {
     const app = express();
     app.disable('x-powered-by');
+    app.set('trust proxy', 'loopback');
     app.use(express.json({ limit: '512kb' }));
 
     // Mount ONLY the strictly authenticated remote API router

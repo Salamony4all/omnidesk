@@ -74,7 +74,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.4.13';
+export const OMNIDESK_VERSION = '1.4.14';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -167,7 +167,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.13 — Hardened Gemini mid-loop fallback (fixes 400 missing thought_signature), immediate duplicate-variant file blocking & PowerShell error recovery, one-click Copy Chat / Copy Message / Copy Error buttons, and direct official Tailscale Windows installer.',
+        'OmniDesk MCP v1.4.14 — Built-in zero-VPN Cloudflare HTTPS Tunnel (control your PC from anywhere with zero phone app), hardened Gemini mid-loop fallback (fixes 400 missing thought_signature), immediate duplicate-variant file blocking, and one-click Copy Chat / Copy Message / Copy Error buttons.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

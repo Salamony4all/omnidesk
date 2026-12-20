@@ -14,6 +14,7 @@ import { createProvidersRouter } from './server/api/providers.ts';
 import { RemotePairingManager } from './server/remote/remote-pairing.ts';
 import { createRemoteControlRouter } from './server/remote/remote-router.ts';
 import { RemoteBridgeServer } from './server/remote/remote-bridge.ts';
+import { CloudflareTunnelManager } from './server/remote/cloudflare-tunnel.ts';
 import {
   connectTailscaleOnHost,
   installTailscaleViaWinget,
@@ -83,13 +84,18 @@ export async function startOmniDeskServer(options?: {
     pairing: remotePairing,
     distDir,
   });
+  const cloudflareTunnel = new CloudflareTunnelManager({
+    dataDir: process.env.OMNIDESK_DATA_DIR,
+  });
 
-  remotePairing.on('changed', () => {
+  const emitRemotePairingChanged = () => {
     runtime.emit('sse', {
       type: 'remote_pairing',
       data: { updatedAt: new Date().toISOString() },
     });
-  });
+  };
+  remotePairing.on('changed', emitRemotePairingChanged);
+  cloudflareTunnel.on('changed', emitRemotePairingChanged);
 
   // Enforce strict same-origin validation on all browser-initiated API mutations
   // to block cross-site localhost requests and opaque `Origin: null` callers.
@@ -502,7 +508,11 @@ export async function startOmniDeskServer(options?: {
       remotePairing.getBridgePort(),
       forceTailscaleRefresh,
     );
-    return remotePairing.getPublicState(getRequestOrigin(req), tailscale);
+    return remotePairing.getPublicState(
+      getRequestOrigin(req),
+      tailscale,
+      cloudflareTunnel.getStatus(),
+    );
   };
 
   app.get('/api/remote-admin/state', async (req: Request, res: Response) => {
@@ -531,6 +541,15 @@ export async function startOmniDeskServer(options?: {
   });
 
   app.post('/api/remote-admin/disable', async (req: Request, res: Response) => {
+    const prevTunnelUrl = cloudflareTunnel.getStatus().publicUrl;
+    await cloudflareTunnel.stop().catch(() => {});
+    if (prevTunnelUrl) {
+      try {
+        remotePairing.clearSelectedHostIfMatches(new URL(prevTunnelUrl).hostname);
+      } catch {
+        // Ignore
+      }
+    }
     remotePairing.disable(true);
     await remoteBridge.stop();
     const state = await getRemoteAdminState(req, false);
@@ -568,13 +587,21 @@ export async function startOmniDeskServer(options?: {
     if (outcome.status.connected && outcome.status.tailscaleIp) {
       remotePairing.setSelectedHost(outcome.status.tailscaleIp);
     }
-    const state = await remotePairing.getPublicState(getRequestOrigin(req), outcome.status);
+    const state = await remotePairing.getPublicState(
+      getRequestOrigin(req),
+      outcome.status,
+      cloudflareTunnel.getStatus(),
+    );
     res.json({ ok: outcome.ok, message: outcome.message, remote: state });
   });
 
   app.post('/api/remote-admin/tailscale/install', async (req: Request, res: Response) => {
     const outcome = await installTailscaleViaWinget(remotePairing.getBridgePort());
-    const state = await remotePairing.getPublicState(getRequestOrigin(req), outcome.status);
+    const state = await remotePairing.getPublicState(
+      getRequestOrigin(req),
+      outcome.status,
+      cloudflareTunnel.getStatus(),
+    );
     res.json({
       ok: outcome.ok,
       launchedInstaller: Boolean(outcome.launchedInstaller),
@@ -582,6 +609,57 @@ export async function startOmniDeskServer(options?: {
       downloadUrl: outcome.downloadUrl,
       remote: state,
     });
+  });
+
+  app.post('/api/remote-admin/tunnel/start', async (req: Request, res: Response) => {
+    try {
+      if (isDesktop || isProd) {
+        await remoteBridge.start();
+      } else {
+        remotePairing.setBridgeStatus(true, null);
+      }
+      if (!remotePairing.isEnabled()) {
+        await remotePairing.enable();
+      }
+      const tunnelStatus = await cloudflareTunnel.start(remotePairing.getBridgePort());
+      if (tunnelStatus.status === 'connected' && tunnelStatus.publicUrl) {
+        try {
+          remotePairing.setSelectedHost(new URL(tunnelStatus.publicUrl).hostname);
+        } catch {
+          // Ignore malformed hostname
+        }
+      }
+      const state = await getRemoteAdminState(req, false);
+      res.json({
+        ok: tunnelStatus.status === 'connected',
+        message:
+          tunnelStatus.status === 'connected'
+            ? `Cloudflare HTTPS Tunnel active (${tunnelStatus.publicUrl}). Scan the QR code from any phone on 4G/5G or Wi-Fi.`
+            : tunnelStatus.error || 'Could not start Cloudflare Tunnel.',
+        remote: state,
+      });
+    } catch (err) {
+      const state = await getRemoteAdminState(req, false);
+      res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Unable to start Cloudflare Tunnel.',
+        remote: state,
+      });
+    }
+  });
+
+  app.post('/api/remote-admin/tunnel/stop', async (req: Request, res: Response) => {
+    const prevTunnelUrl = cloudflareTunnel.getStatus().publicUrl;
+    await cloudflareTunnel.stop();
+    if (prevTunnelUrl) {
+      try {
+        remotePairing.clearSelectedHostIfMatches(new URL(prevTunnelUrl).hostname);
+      } catch {
+        // Ignore
+      }
+    }
+    const state = await getRemoteAdminState(req, false);
+    res.json({ ok: true, message: 'Cloudflare HTTPS Tunnel stopped.', remote: state });
   });
 
   // Universal Streamable HTTP MCP Endpoint (/mcp)
@@ -708,7 +786,8 @@ export async function startOmniDeskServer(options?: {
   );
 
   const close = async () => {
-    // 0) Stop background local rolling screen buffer, Phone Remote bridge, and wipe RAM frames
+    // 0) Stop background local rolling screen buffer, Cloudflare tunnel, Phone Remote bridge, and wipe RAM frames
+    await cloudflareTunnel.stop().catch(() => {});
     remotePairing.disable(true);
     await remoteBridge.stop().catch(() => {});
     runtime.dispose();

@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   ExternalLink,
   Globe,
+  Loader2,
   RefreshCw,
   ShieldCheck,
   Smartphone,
@@ -38,6 +41,9 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
   const [tailscaleBusy, setTailscaleBusy] = useState(false);
   const [tailscaleNote, setTailscaleNote] = useState<string | null>(null);
   const [watchingTailscaleInstall, setWatchingTailscaleInstall] = useState(false);
+  const [tunnelBusy, setTunnelBusy] = useState(false);
+  const [tunnelNote, setTunnelNote] = useState<string | null>(null);
+  const [showTailscaleOption, setShowTailscaleOption] = useState(false);
   const [targetMode, setTargetMode] = useState<InstallTargetMode>(
     environment === 'packaged-exe' ? 'installed-exe' : 'installed-exe',
   );
@@ -210,6 +216,39 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
     }
   };
 
+  const handleStartTunnel = async () => {
+    setTunnelBusy(true);
+    setTunnelNote('Starting Cloudflare HTTPS Tunnel (first run downloads cloudflared from GitHub)...');
+    try {
+      const res = await fetch('/api/remote-admin/tunnel/start', { method: 'POST' });
+      const data = await res.json();
+      if (data.remote) setRemoteState(data.remote as RemotePairingPublicState);
+      setTunnelNote(
+        data.ok
+          ? null
+          : String(data.message || 'Could not start Cloudflare Tunnel. Check internet connection.'),
+      );
+    } catch {
+      setTunnelNote('Unable to reach local OmniDesk server to start Cloudflare Tunnel.');
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
+  const handleStopTunnel = async () => {
+    setTunnelBusy(true);
+    setTunnelNote(null);
+    try {
+      const res = await fetch('/api/remote-admin/tunnel/stop', { method: 'POST' });
+      const data = await res.json();
+      if (data.remote) setRemoteState(data.remote as RemotePairingPublicState);
+    } catch {
+      setTunnelNote('Unable to stop Cloudflare Tunnel.');
+    } finally {
+      setTunnelBusy(false);
+    }
+  };
+
   const copyText = async (id: string, value: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -364,10 +403,10 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                 </div>
                 <div className="space-y-0.5">
                   <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                    Phone Remote Control (Wi-Fi / Tailscale)
+                    Phone Remote Control (Wi-Fi / Anywhere)
                   </div>
                   <p className="text-xs text-zinc-500">
-                    Control your PC, view the live screen with tap-to-click, send AI tasks, and approve risky actions from your phone — $0 cloud relay, direct local connection.
+                    Control your PC, view the live screen with tap-to-click, send AI tasks, and approve risky actions from your phone — same Wi-Fi or anywhere over HTTPS.
                   </p>
                 </div>
               </div>
@@ -395,162 +434,286 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
               </div>
             )}
 
-            {/* Live Tailscale Remote Access Integration Card */}
-            <div className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-start gap-3 min-w-0">
-                  <div
-                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
-                      remoteState?.tailscale?.connected
-                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400'
-                        : 'bg-zinc-100 text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300'
-                    }`}
-                  >
-                    <Globe className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                        Control From Anywhere (Tailscale)
-                      </span>
-                      <span
-                        className={`inline-flex items-center gap-1 text-[11px] font-medium ${
-                          remoteState?.tailscale?.connected
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : remoteState?.tailscale?.installed
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-zinc-500'
+            {/* Control From Anywhere — Cloudflare HTTPS Tunnel (primary) + Tailscale VPN (optional) */}
+            {(() => {
+              const tunnel = remoteState?.tunnel;
+              const tunnelConnected = tunnel?.status === 'connected' && Boolean(tunnel.publicUrl);
+              const tunnelWorking =
+                tunnelBusy || tunnel?.status === 'downloading' || tunnel?.status === 'starting';
+              let tunnelHostname = '';
+              if (tunnel?.publicUrl) {
+                try {
+                  tunnelHostname = new URL(tunnel.publicUrl).hostname;
+                } catch {
+                  tunnelHostname = '';
+                }
+              }
+              const tunnelSelectedOnQr =
+                Boolean(tunnelHostname) && remoteState?.selectedHost === tunnelHostname;
+              const tailscaleConnected = Boolean(remoteState?.tailscale?.connected);
+
+              return (
+                <div
+                  data-testid="anywhere-access-card"
+                  className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div
+                        className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                          tunnelConnected
+                            ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400'
+                            : 'bg-zinc-100 text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300'
                         }`}
                       >
-                        <span
-                          className={`w-1.5 h-1.5 rounded-full ${
-                            remoteState?.tailscale?.connected
-                              ? 'bg-emerald-500'
-                              : remoteState?.tailscale?.installed
-                                ? 'bg-amber-500'
-                                : 'bg-zinc-400'
-                          }`}
-                          aria-hidden="true"
-                        />
-                        {remoteState?.tailscale?.connected
-                          ? 'Connected'
-                          : remoteState?.tailscale?.installed
-                            ? remoteState.tailscale.backendState === 'NeedsLogin'
-                              ? 'Sign-in required'
-                              : 'Installed (Stopped)'
-                            : 'Not installed'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-zinc-500 leading-relaxed">
-                      {remoteState?.tailscale?.connected ? (
-                        <>
-                          Encrypted WireGuard tunnel active on{' '}
-                          <span className="font-mono text-zinc-800 dark:text-zinc-200">
-                            {remoteState.tailscale.tailscaleIp}
+                        <Globe className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                            Control From Anywhere (HTTPS Tunnel)
                           </span>
-                          {remoteState.tailscale.magicDnsName && (
+                          <span
+                            className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                              tunnelConnected
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : tunnelWorking
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : tunnel?.status === 'error'
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-zinc-500'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                tunnelConnected
+                                  ? 'bg-emerald-500'
+                                  : tunnelWorking
+                                    ? 'bg-amber-500 animate-pulse'
+                                    : tunnel?.status === 'error'
+                                      ? 'bg-red-500'
+                                      : 'bg-zinc-400'
+                              }`}
+                              aria-hidden="true"
+                            />
+                            {tunnelConnected
+                              ? 'Connected'
+                              : tunnel?.status === 'downloading'
+                                ? `Downloading (${tunnel.downloadProgressPercent}%)`
+                                : tunnelWorking
+                                  ? 'Starting...'
+                                  : tunnel?.status === 'error'
+                                    ? 'Error'
+                                    : 'Off'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-zinc-500 leading-relaxed">
+                          {tunnelConnected && tunnel?.publicUrl ? (
                             <>
-                              {' '}
-                              (<span className="font-mono">{remoteState.tailscale.magicDnsName}</span>)
+                              Live encrypted HTTPS link:{' '}
+                              <span className="font-mono text-zinc-800 dark:text-zinc-200 break-all">
+                                {tunnel.publicUrl}
+                              </span>
+                              . Scan the QR code from your phone on 4G/5G or home Wi-Fi — no phone app or VPN needed.
                             </>
+                          ) : (
+                            'Control your PC from home or 4G/5G over standard HTTPS (Cloudflare Quick Tunnel via GitHub) — no VPN, no phone app, no port forwarding, $0 free.'
                           )}
-                          . Control this PC from home or over 4G/5G.
-                        </>
-                      ) : remoteState?.tailscale?.installed ? (
-                        'Tailscale is installed on this PC. Connect and sign in to access your PC from outside your local Wi-Fi.'
-                      ) : (
-                        'Same-Wi-Fi control works right now. To control your PC from home or 4G/5G with zero port forwarding, install the free Tailscale app on this PC and your phone.'
-                      )}
-                    </p>
-                  </div>
-                </div>
+                        </p>
+                      </div>
+                    </div>
 
-                <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
-                  {remoteState?.tailscale?.connected && remoteState.tailscale.tailscaleIp ? (
-                    <button
-                      type="button"
-                      disabled={
-                        !remoteState.enabled ||
-                        remoteState.selectedHost === remoteState.tailscale.tailscaleIp
-                      }
-                      onClick={() =>
-                        void handleSelectRemoteHost(remoteState.tailscale!.tailscaleIp!)
-                      }
-                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors"
-                    >
-                      {remoteState.selectedHost === remoteState.tailscale.tailscaleIp
-                        ? 'Active on QR'
-                        : 'Use Tailscale QR'}
-                    </button>
-                  ) : remoteState?.tailscale?.installed ? (
-                    <button
-                      type="button"
-                      disabled={tailscaleBusy}
-                      onClick={() => void handleTailscaleConnect()}
-                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 disabled:opacity-40 transition-colors"
-                    >
-                      {tailscaleBusy ? 'Connecting...' : 'Connect Tailscale'}
-                    </button>
-                  ) : (
-                    <>
-                      {environment !== 'unix-host' && (
+                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                      {tunnelConnected && tunnelHostname ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={!remoteState?.enabled || tunnelSelectedOnQr}
+                            onClick={() => void handleSelectRemoteHost(tunnelHostname)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors"
+                          >
+                            {tunnelSelectedOnQr ? 'Active on QR' : 'Use Tunnel QR'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={tunnelWorking}
+                            onClick={() => void handleStopTunnel()}
+                            className="px-3 py-1.5 rounded-lg text-xs font-medium border border-red-200 text-red-700 hover:bg-red-50 dark:border-red-500/30 dark:text-red-300 dark:hover:bg-red-500/10 disabled:opacity-40 transition-colors"
+                          >
+                            Stop Tunnel
+                          </button>
+                        </>
+                      ) : (
                         <button
                           type="button"
-                          disabled={tailscaleBusy}
-                          onClick={() => void handleTailscaleInstall()}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 disabled:opacity-40 transition-colors"
+                          data-testid="start-anywhere-tunnel-btn"
+                          disabled={tunnelWorking}
+                          onClick={() => void handleStartTunnel()}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-50 transition-colors"
                         >
-                          <Download className="w-3.5 h-3.5" />
-                          {tailscaleBusy ? 'Opening installer...' : 'Install on Windows'}
+                          {tunnelWorking ? (
+                            <>
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              {tunnel?.status === 'downloading'
+                                ? `Downloading ${tunnel.downloadProgressPercent}%`
+                                : 'Starting...'}
+                            </>
+                          ) : (
+                            <>
+                              <Globe className="w-3.5 h-3.5" />
+                              Start Anywhere Tunnel
+                            </>
+                          )}
                         </button>
                       )}
-                      <a
-                        href={
-                          remoteState?.tailscale?.downloadUrl ||
-                          'https://tailscale.com/download/windows'
-                        }
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.05] transition-colors"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Download
-                      </a>
-                    </>
+                    </div>
+                  </div>
+
+                  {(tunnelNote || tunnel?.error) && (
+                    <p
+                      className={`text-xs rounded-lg px-3 py-2 ${
+                        tunnel?.error && !tunnelWorking
+                          ? 'text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/25'
+                          : 'text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-white/[0.03]'
+                      }`}
+                    >
+                      {tunnelNote || tunnel?.error}
+                    </p>
                   )}
-                  <button
-                    type="button"
-                    disabled={tailscaleBusy}
-                    onClick={() => void fetchRemoteState(true)}
-                    aria-label="Refresh Tailscale status"
-                    title="Refresh Tailscale status"
-                    className="p-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-zinc-500 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-50 dark:hover:bg-white/[0.05] transition-colors"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
 
-              {remoteState?.tailscale?.authUrl && !remoteState.tailscale.connected && (
-                <div className="pt-1">
-                  <a
-                    href={remoteState.tailscale.authUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 underline underline-offset-2"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    Finish Tailscale sign-in in browser
-                  </a>
-                </div>
-              )}
+                  {/* Secondary optional Tailscale VPN disclosure */}
+                  <div className="pt-2 border-t border-zinc-100 dark:border-white/[0.06]">
+                    <button
+                      type="button"
+                      onClick={() => setShowTailscaleOption((v) => !v)}
+                      className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200 transition-colors"
+                    >
+                      {showTailscaleOption || tailscaleConnected ? (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        Alternative: Tailscale VPN{' '}
+                        {tailscaleConnected
+                          ? `(Connected · ${remoteState?.tailscale?.tailscaleIp})`
+                          : remoteState?.tailscale?.installed
+                            ? '(Installed)'
+                            : '(Optional)'}
+                      </span>
+                    </button>
 
-              {tailscaleNote && (
-                <p className="text-xs text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-white/[0.03] rounded-lg px-3 py-2">
-                  {tailscaleNote}
-                </p>
-              )}
-            </div>
+                    {(showTailscaleOption || tailscaleConnected) && (
+                      <div className="mt-2.5 pt-2.5 border-t border-dashed border-zinc-100 dark:border-white/[0.06] space-y-2">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <p className="text-xs text-zinc-500 leading-relaxed">
+                            {tailscaleConnected && remoteState?.tailscale ? (
+                              <>
+                                Tailscale active on{' '}
+                                <span className="font-mono text-zinc-800 dark:text-zinc-200">
+                                  {remoteState.tailscale.tailscaleIp}
+                                </span>
+                                {remoteState.tailscale.magicDnsName
+                                  ? ` (${remoteState.tailscale.magicDnsName})`
+                                  : ''}
+                                .
+                              </>
+                            ) : remoteState?.tailscale?.installed ? (
+                              'Tailscale is installed on this PC. Connect and sign in to use a private WireGuard IP.'
+                            ) : (
+                              'Prefer a private WireGuard mesh instead? Install Tailscale on this PC and phone (not available on networks that block VPN websites).'
+                            )}
+                          </p>
+
+                          <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                            {tailscaleConnected && remoteState?.tailscale?.tailscaleIp ? (
+                              <button
+                                type="button"
+                                disabled={
+                                  !remoteState.enabled ||
+                                  remoteState.selectedHost === remoteState.tailscale.tailscaleIp
+                                }
+                                onClick={() =>
+                                  void handleSelectRemoteHost(remoteState.tailscale!.tailscaleIp!)
+                                }
+                                className="px-2.5 py-1 rounded-lg text-xs font-medium bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors"
+                              >
+                                {remoteState.selectedHost === remoteState.tailscale.tailscaleIp
+                                  ? 'Active on QR'
+                                  : 'Use Tailscale QR'}
+                              </button>
+                            ) : remoteState?.tailscale?.installed ? (
+                              <button
+                                type="button"
+                                disabled={tailscaleBusy}
+                                onClick={() => void handleTailscaleConnect()}
+                                className="px-2.5 py-1 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 disabled:opacity-40 transition-colors"
+                              >
+                                {tailscaleBusy ? 'Connecting...' : 'Connect Tailscale'}
+                              </button>
+                            ) : (
+                              <>
+                                {environment !== 'unix-host' && (
+                                  <button
+                                    type="button"
+                                    disabled={tailscaleBusy}
+                                    onClick={() => void handleTailscaleInstall()}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.05] disabled:opacity-40 transition-colors"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                    {tailscaleBusy ? 'Opening...' : 'Install'}
+                                  </button>
+                                )}
+                                <a
+                                  href={
+                                    remoteState?.tailscale?.downloadUrl ||
+                                    'https://tailscale.com/download/windows'
+                                  }
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.05] transition-colors"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  Website
+                                </a>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              disabled={tailscaleBusy}
+                              onClick={() => void fetchRemoteState(true)}
+                              aria-label="Refresh Tailscale status"
+                              title="Refresh Tailscale status"
+                              className="p-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {remoteState?.tailscale?.authUrl && !remoteState.tailscale.connected && (
+                          <a
+                            href={remoteState.tailscale.authUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 underline underline-offset-2"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            Finish Tailscale sign-in in browser
+                          </a>
+                        )}
+
+                        {tailscaleNote && (
+                          <p className="text-xs text-zinc-600 dark:text-zinc-300 bg-zinc-50 dark:bg-white/[0.03] rounded-lg px-3 py-2">
+                            {tailscaleNote}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {remoteState?.enabled ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
@@ -670,12 +833,20 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                                   {iface.name}
                                 </div>
                               </div>
-                              <span className="text-[11px] text-zinc-500 shrink-0">
-                                {iface.kind === 'tailscale'
-                                  ? 'Tailscale VPN'
-                                  : iface.kind === 'wifi_lan'
-                                    ? 'Wi-Fi / LAN'
-                                    : 'Network'}
+                              <span
+                                className={`text-[11px] shrink-0 ${
+                                  iface.kind === 'tunnel'
+                                    ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                                    : 'text-zinc-500'
+                                }`}
+                              >
+                                {iface.kind === 'tunnel'
+                                  ? 'HTTPS Tunnel'
+                                  : iface.kind === 'tailscale'
+                                    ? 'Tailscale VPN'
+                                    : iface.kind === 'wifi_lan'
+                                      ? 'Wi-Fi / LAN'
+                                      : 'Network'}
                               </span>
                             </button>
                           );
@@ -740,7 +911,7 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                   Phone Remote is turned off by default for zero network exposure.
                 </p>
                 <p>
-                  Click <span className="font-medium text-zinc-900 dark:text-zinc-100">Enable Phone Remote</span> to start the isolated local bridge on your Wi-Fi or Tailscale network and show a single-use QR pairing code.
+                  Click <span className="font-medium text-zinc-900 dark:text-zinc-100">Enable Phone Remote</span> for same-Wi-Fi control, or <span className="font-medium text-zinc-900 dark:text-zinc-100">Start Anywhere Tunnel</span> for encrypted HTTPS access from home or 4G/5G with a single-use QR pairing code.
                 </p>
               </div>
             )}

@@ -200,6 +200,15 @@ export class RemotePairingManager extends EventEmitter {
     this.emit('changed');
   }
 
+  clearSelectedHostIfMatches(host: string): void {
+    if (!host) return;
+    if (this.selectedHost.toLowerCase() === host.trim().toLowerCase()) {
+      this.selectedHost = '';
+      this.qrSvgCache = null;
+      this.emit('changed');
+    }
+  }
+
   /**
    * Enables Phone Remote and immediately mints a fresh 5-minute pairing code.
    */
@@ -476,6 +485,7 @@ export class RemotePairingManager extends EventEmitter {
   async getPublicState(
     requestOrigin?: string,
     tailscale?: import('../../shared/types.ts').TailscaleStatusInfo,
+    tunnel?: import('../../shared/types.ts').CloudflareTunnelStatus,
   ): Promise<RemotePairingPublicState> {
     const interfaces = detectLanInterfaces(this.bridgePort);
     if (
@@ -490,12 +500,29 @@ export class RemotePairingManager extends EventEmitter {
         url: `http://${tailscale.tailscaleIp}:${this.bridgePort}`,
       });
     }
+    if (tunnel?.status === 'connected' && tunnel.publicUrl) {
+      try {
+        const parsed = new URL(tunnel.publicUrl);
+        if (parsed.protocol === 'https:') {
+          interfaces.unshift({
+            name: 'Cloudflare HTTPS Tunnel (Anywhere)',
+            address: parsed.hostname,
+            kind: 'tunnel',
+            url: `https://${parsed.hostname}`,
+          });
+        }
+      } catch {
+        // Ignore malformed tunnel URL
+      }
+    }
     const active = this.getActiveChallenge();
 
     let hostUrl = '';
     if (this.selectedHost) {
       const matched = interfaces.find((item) => item.address === this.selectedHost);
       hostUrl = matched ? matched.url : `http://${this.selectedHost}:${this.bridgePort}`;
+    } else if (interfaces.length > 0 && interfaces[0].kind === 'tunnel') {
+      hostUrl = interfaces[0].url;
     } else if (this.bridgeListening && interfaces.length > 0) {
       hostUrl = interfaces[0].url;
     } else if (requestOrigin && /^https?:\/\//i.test(requestOrigin)) {
@@ -542,6 +569,7 @@ export class RemotePairingManager extends EventEmitter {
       qrSvg,
       devices: this.listDevices(),
       ...(tailscale ? { tailscale } : {}),
+      ...(tunnel ? { tunnel } : {}),
       updatedAt: new Date(this.nowFn()).toISOString(),
     };
   }

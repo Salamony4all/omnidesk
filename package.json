@@ -1,7 +1,7 @@
 {
   "name": "omnidesk-mcp",
   "private": true,
-  "version": "1.4.13",
+  "version": "1.4.14",
   "description": "Local-first, text-first Windows Computer Use & Browser Control MCP Server + Desktop Console",
   "type": "module",
   "repository": {
@@ -16,7 +16,7 @@
     "build:server": "esbuild server.ts --bundle --platform=node --format=cjs --outfile=dist-server/server.cjs --external:vite && esbuild server/mcp/stdio.ts --bundle --platform=node --format=cjs --outfile=dist-server/mcp-stdio.cjs",
     "preview": "vite preview",
     "test:e2e": "npm run build:server && node --test scripts/control-e2e.test.mjs",
-    "test": "tsx --test shared/action-stream.test.ts shared/composer-utils.test.ts shared/remote-ui-utils.test.ts server/agent/loop-guard.test.ts server/core/arbiter.test.ts server/core/config-generator.test.ts server/core/safety.test.ts server/core/screen-ring-buffer.test.ts server/core/session-store.test.ts server/core/step-batcher.test.ts server/core/updater-utils.test.ts server/drivers/cdp-driver.test.ts server/drivers/ui-compiler.test.ts server/drivers/vision-optimizer.test.ts server/drivers/windows-driver.test.ts server/drivers/windows-worker.test.ts server/drivers/system-tools.test.ts server/remote/remote-pairing.test.ts server/remote/tailscale-status.test.ts server/api/providers.test.ts server/agent/computer-use.test.ts server/agent/google-model-priority.test.ts server/voice/frame-diff-gate.test.ts server/voice/live-voice-bridge.test.ts server/voice/local-asr.test.ts desktop/desktop-helpers.test.ts",
+    "test": "tsx --test shared/action-stream.test.ts shared/composer-utils.test.ts shared/remote-ui-utils.test.ts server/agent/loop-guard.test.ts server/core/arbiter.test.ts server/core/config-generator.test.ts server/core/safety.test.ts server/core/screen-ring-buffer.test.ts server/core/session-store.test.ts server/core/step-batcher.test.ts server/core/updater-utils.test.ts server/drivers/cdp-driver.test.ts server/drivers/ui-compiler.test.ts server/drivers/vision-optimizer.test.ts server/drivers/windows-driver.test.ts server/drivers/windows-worker.test.ts server/drivers/system-tools.test.ts server/remote/cloudflare-tunnel.test.ts server/remote/remote-pairing.test.ts server/remote/tailscale-status.test.ts server/api/providers.test.ts server/agent/computer-use.test.ts server/agent/google-model-priority.test.ts server/voice/frame-diff-gate.test.ts server/voice/live-voice-bridge.test.ts server/voice/local-asr.test.ts desktop/desktop-helpers.test.ts",
     "clean": "rm -rf dist dist-server",
     "lint": "tsc --noEmit"
   },

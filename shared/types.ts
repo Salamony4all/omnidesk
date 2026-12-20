@@ -323,7 +323,7 @@ export interface VisionSavingsStats {
 export interface RemoteLanInterface {
   name: string;
   address: string;
-  kind: 'tailscale' | 'wifi_lan' | 'other';
+  kind: 'tunnel' | 'tailscale' | 'wifi_lan' | 'other';
   url: string;
 }
 
@@ -349,6 +349,16 @@ export interface TailscaleStatusInfo {
   checkedAt: string;
 }
 
+export interface CloudflareTunnelStatus {
+  status: 'idle' | 'downloading' | 'starting' | 'connected' | 'error';
+  binaryInstalled: boolean;
+  publicUrl: string | null;
+  downloadProgressPercent: number;
+  error: string | null;
+  startedAt: string | null;
+  updatedAt: string;
+}
+
 export interface RemotePairingPublicState {
   enabled: boolean;
   bridgePort: number;
@@ -362,6 +372,7 @@ export interface RemotePairingPublicState {
   qrSvg: string | null;
   devices: PairedRemoteDevice[];
   tailscale?: TailscaleStatusInfo;
+  tunnel?: CloudflareTunnelStatus;
   updatedAt: string;
 }
 

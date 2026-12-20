@@ -24,7 +24,16 @@ function extractBearerToken(req: Request): string | null {
 }
 
 function getClientIp(req: Request): string {
-  return String(req.socket.remoteAddress || req.ip || 'local').replace(/^::ffff:/, '');
+  const peer = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  if (peer === '127.0.0.1' || peer === '::1') {
+    const cfIp = String(req.header('cf-connecting-ip') || '').trim();
+    if (cfIp) return cfIp.slice(0, 64);
+    const xff = String(req.header('x-forwarded-for') || '')
+      .split(',')[0]
+      ?.trim();
+    if (xff) return xff.slice(0, 64);
+  }
+  return String(peer || req.ip || 'local').replace(/^::ffff:/, '');
 }
 
 /**

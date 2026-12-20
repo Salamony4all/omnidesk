@@ -1,4 +1,4 @@
-# OmniDesk MCP (v1.4.13)
+# OmniDesk MCP (v1.4.14)
 
 OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), pair your phone via QR code over Wi-Fi or Tailscale, and manage screen sharing from a minimal floating capsule.
 
@@ -6,8 +6,8 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.13.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.13/OmniDesk-MCP-Setup-1.4.13.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.13.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.13/OmniDesk-MCP-Portable-1.4.13.exe) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.14.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.14/OmniDesk-MCP-Setup-1.4.14.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.14.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.14/OmniDesk-MCP-Portable-1.4.14.exe) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -16,11 +16,11 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 For an installed copy, open **Settings → Updates & Shell → Check Updates**. Choose **Download**, wait for the download to finish, then select **Restart & Install** after active tasks finish. If you use the portable edition, close it and replace the executable with the new portable download.
 
-## What's New in v1.4.13
+## What's New in v1.4.14
 
-- **One-Click Official Tailscale Windows Installer & Live Anywhere Access.** Clicking **Install on Windows** inside **Connect → Phone Remote** downloads and launches the official signed `tailscale-setup-latest.exe` with proper Windows UAC elevation and auto-detects connection status once setup finishes, alongside one-click **Connect Tailscale** and **Use Tailscale QR** switching.
-- **Faster Computer Use Loop, Proactive Auto-Minimize & Zero File Duplication.** Skips redundant post-click UI Automation crawls to accelerate every desktop step, minimizes OmniDesk into its floating capsule before the initial desktop capture on hands-on tasks, executes strictly one verified step per turn, and blocks duplicate file regeneration (`_v2`, `_copy`, repeated `.xlsx`/`.ps1` outputs) before extra files touch disk.
-- **Pro Phone Remote UI & Isolated LAN Bridge (`port 3841`).** Touch-first mobile console featuring fullscreen zoom & pan, precision trackpad cursor, quick shortcut keys, landscape split pane, dark mode, non-blocking task dispatch, and binary JPEG adaptive streaming while keeping `/mcp`, provider API keys, and admin endpoints strictly on `127.0.0.1:3840`.
+- **One-Click Control From Anywhere (Built-In Cloudflare HTTPS Tunnel).** Click **Start Anywhere Tunnel** inside **Connect → Phone Remote** to open an encrypted `https://*.trycloudflare.com` tunnel over standard HTTPS (TCP 443) with zero VPN, zero phone app, and $0 cost. Works even on networks where VPN websites are blocked, automatically switches the QR code to your live HTTPS link, and exposes only the isolated Phone Remote bridge while keeping `/mcp`, API keys, and desktop settings strictly on `127.0.0.1`. Optional Tailscale VPN remains available underneath.
+- **Hardened Mid-Loop Gemini Fallback, Copy Chat & Zero File Duplication.** Compacts tool history cleanly on mid-loop model fallback (eliminating `400 Function call is missing a thought_signature`), adds one-click **Copy chat**, per-message **Copy**, and error **Copy** controls, skips redundant post-click UI crawls, proactively auto-minimizes into the floating capsule on hands-on tasks, and blocks duplicate variant files (`_v2`, `_copy`, repeated `.xlsx`/`.ps1` outputs) before extra files touch disk.
+- **Pro Phone Remote UI & Isolated LAN Bridge (`port 3841`).** Touch-first mobile console featuring fullscreen zoom & pan, precision trackpad cursor, quick shortcut keys, landscape split pane, dark mode, non-blocking task dispatch, and binary JPEG adaptive streaming.
 
 ## Key Features
 
@@ -69,4 +69,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.13`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.13.exe`.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.14`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.14.exe`.
