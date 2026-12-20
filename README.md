@@ -1,4 +1,4 @@
-# OmniDesk MCP (v1.4.8)
+# OmniDesk MCP (v1.4.9)
 
 OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), and manage screen sharing from a minimal floating capsule.
 
@@ -6,8 +6,8 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.8.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.8/OmniDesk-MCP-Setup-1.4.8.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.8.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.8/OmniDesk-MCP-Portable-1.4.8.exe) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.9.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.9/OmniDesk-MCP-Setup-1.4.9.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.9.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.9/OmniDesk-MCP-Portable-1.4.9.exe) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -16,12 +16,12 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 For an installed copy, open **Settings → Updates & Shell → Check Updates**. Choose **Download**, wait for the download to finish, then select **Restart & Install** after active tasks finish. If you use the portable edition, close it and replace the executable with the new portable download.
 
-## What's New in v1.4.8
+## What's New in v1.4.9
 
-- **Unified Mic / Live Voice button (AI voice muted by default).** Merged the broken desktop browser-dictation button into the Live Voice mic button across the Console and Floating Capsule, with **AI voice output muted by default** so OmniDesk listens and runs your commands quietly until you click **AI muted** to unmute spoken replies.
-- **Major Windows RAM & CPU fix when left open.** Separated Electron screen capture from zero-bitmap (`0×0`) window enumeration, added adaptive backoff (`3s → 6s → 10s`) plus automatic pause/RAM wipe on idle (`≥90s`), lock screen, or sleep for the Local Rolling Screen Buffer, and made the full-screen Edge Glow overlay lazy-created and auto-destroyed after 20s idle.
-- **Prioritized Google free-tier model selection & automatic fallback.** Under a Free Google AI key, OmniDesk prioritizes high-limit fast models first (`gemini-3.5-flash-lite`, `gemini-2.5-flash-lite`, `gemini-helium`, `gemini-3.5-flash`, `gemini-2.5-flash`, `gemini-3.8-flash`, `gemini-4-hydrogen`) and automatically falls back down the chain on `429` limits, `503` high demand, or slow timeouts all the way to strictly limited Pro/flagship models (`gemini-2.5-pro`, `gemini-3.1-pro-preview`, `gemini-4-neon`, `gemini-4-argon`, `gemini-4-carbon`) at the end, with short per-model cooldowns.
-- **Opt-in Local Rolling Screen Buffer (RAM-only · 0 idle tokens) & Gemini Computer Use `image/png` fix.** Enable under **Settings → Automation & Safety** for instant capture and temporal recall, while native Computer Use models receive fast in-memory `image/png` frames with PNG-safe pruning.
+- **Warm persistent Windows automation worker (3–5× faster MCP calls).** Replaced per-call PowerShell + C# compilation spawns with a single lazy-started warm STA worker over NDJSON stdio (with WinRT `OcrEngine` caching, automatic crash/timeout recovery, seamless fallback, and 5-minute idle auto-shutdown for zero unattended RAM).
+- **Windows DPAPI (`safeStorage`) vault & `/mcp` localhost hardening.** Desktop mode now encrypts saved API keys with OS-backed Windows DPAPI (automatically migrating existing keys and removing the legacy `.provider-vault.key` file), and `POST /mcp` now blocks cross-origin browser requests and non-loopback DNS-rebinding `Host` headers.
+- **Hermes Agent preset & cleaner Provider Settings.** Added a dedicated **Hermes Agent** Streamable HTTP preset tab in **Connect**, and filtered placeholder `.env` tokens so **Settings → Providers** never shows fake fallback badges.
+- **Unified Mic / Live Voice (AI muted by default) & v1.4.7 RAM fixes.** Includes the single merged Live Voice mic control (muted by default), `0×0` window enumeration, idle/lock rolling screen buffer pause, and lazy Edge Glow overlay.
 
 ## Key Features
 
@@ -70,4 +70,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.8`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.8.exe`.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.9`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.9.exe`.

@@ -314,3 +314,51 @@ export function isAllowedExternalNavigationUrl(rawUrl: string): boolean {
     return false;
   }
 }
+
+const LOOPBACK_HOST_RE = /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i;
+
+/**
+ * Protects the local Streamable HTTP `/mcp` endpoint against cross-site browser
+ * requests and DNS-rebinding attacks while keeping native MCP hosts (Hermes,
+ * Codex, Claude Desktop, Antigravity, CLI tools) frictionless.
+ */
+export function isAllowedMcpRequest(
+  headers: {
+    origin?: string | string[];
+    host?: string | string[];
+    'x-forwarded-host'?: string | string[];
+  },
+  options: {
+    hasBearerToken?: boolean;
+    desktopLocalOnly?: boolean;
+  } = {},
+): { allowed: boolean; reason?: string } {
+  const rawOrigin = Array.isArray(headers.origin) ? headers.origin[0] : headers.origin;
+  if (typeof rawOrigin === 'string' && rawOrigin.trim().length > 0) {
+    const originCheck = isSameOriginRequest(headers);
+    if (!originCheck.allowed) {
+      return {
+        allowed: false,
+        reason:
+          originCheck.reason ||
+          'Cross-origin browser request to /mcp blocked. Use a native MCP client or configure OMNIDESK_MCP_TOKEN.',
+      };
+    }
+  }
+
+  // Block DNS-rebinding hosts when bound locally in desktop mode (unless authenticated via Bearer token for tunnels)
+  if (options.desktopLocalOnly && !options.hasBearerToken) {
+    const rawHost = Array.isArray(headers.host) ? headers.host[0] : headers.host;
+    if (typeof rawHost === 'string' && rawHost.trim().length > 0) {
+      const host = rawHost.split(',')[0].trim();
+      if (!LOOPBACK_HOST_RE.test(host)) {
+        return {
+          allowed: false,
+          reason: `Blocked /mcp request with non-loopback Host header "${host}" (DNS-rebinding protection). Set OMNIDESK_MCP_TOKEN for tunneled remote access.`,
+        };
+      }
+    }
+  }
+
+  return { allowed: true };
+}

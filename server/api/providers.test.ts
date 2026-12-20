@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { maskApiKey, ProviderStore } from '../core/provider-store.ts';
+import { isPlaceholderEnvSecret, maskApiKey, ProviderStore } from '../core/provider-store.ts';
 import {
   isPrivateOrReservedIp,
   parseAnthropicModels,
@@ -59,6 +59,50 @@ describe('ProviderStore & API Key Security', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('migrates AES-256-GCM secrets to OS DPAPI safeStorage and deletes legacy vault key file', () => {
+    const dir = makeTempDir();
+    try {
+      const store = new ProviderStore(dir);
+      const rawKey = 'AIzaSyDPAPITESTKEY0000001234ABCD';
+      store.setSlotKey('google', 'free', rawKey);
+
+      const vaultKeyPath = path.join(dir, '.provider-vault.key');
+      assert.equal(fs.existsSync(vaultKeyPath), true);
+
+      const mockDpapi = {
+        isAvailable: () => true,
+        encryptString: (plain: string) => Buffer.from(`dpapi::${plain}`, 'utf8').toString('base64'),
+        decryptString: (b64: string) => {
+          const decoded = Buffer.from(b64, 'base64').toString('utf8');
+          assert.ok(decoded.startsWith('dpapi::'));
+          return decoded.slice('dpapi::'.length);
+        },
+      };
+
+      store.setNativeSecretProtector(mockDpapi);
+
+      const persisted = JSON.parse(fs.readFileSync(path.join(dir, 'providers.json'), 'utf8'));
+      assert.equal(persisted.providers.google.slots.free.secret.scheme, 'dpapi');
+      assert.equal(fs.existsSync(vaultKeyPath), false, 'legacy .provider-vault.key should be removed once migrated');
+      assert.equal(store.resolveSecret('google', 'free').key, rawKey);
+
+      // Reload with DPAPI protector and verify decryption
+      const reloaded = new ProviderStore(dir);
+      reloaded.setNativeSecretProtector(mockDpapi);
+      assert.equal(reloaded.resolveSecret('google', 'free').key, rawKey);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores placeholder .env secrets so Settings never shows fake fallback keys', () => {
+    assert.equal(isPlaceholderEnvSecret('__AI_STUDIO_REPLICA__'), true);
+    assert.equal(isPlaceholderEnvSecret('MY_GEMINI_API_KEY'), true);
+    assert.equal(isPlaceholderEnvSecret('YOUR_OPENAI_KEY'), true);
+    assert.equal(isPlaceholderEnvSecret('<INSERT_KEY>'), true);
+    assert.equal(isPlaceholderEnvSecret('AIzaSyDRealKeyValue1234567890'), false);
   });
 
   it('resolves Google AI execution keys in Free -> Billed order for auto-fallback', () => {

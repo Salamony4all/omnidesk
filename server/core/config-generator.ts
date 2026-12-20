@@ -18,6 +18,7 @@ export interface GeneratedMcpConfigs {
   claudeDesktopJson: string;
   antigravityStdioJson: string;
   antigravityHttpJson: string;
+  hermesHttpJson: string;
   verifyCommands: string[];
 }
 
@@ -147,6 +148,22 @@ export function generateMcpConfigs(options: McpConfigGeneratorOptions): Generate
     2,
   );
 
+  const hermesHttpJson = JSON.stringify(
+    {
+      mcpServers: {
+        OmniDesk: {
+          transport: 'streamable_http',
+          url: httpEndpoint,
+          ...(options.includeBearerHeader
+            ? { headers: { Authorization: 'Bearer YOUR_OMNIDESK_MCP_TOKEN' } }
+            : {}),
+        },
+      },
+    },
+    null,
+    2,
+  );
+
   const verifyCommands = [
     options.mode === 'installed-exe'
       ? `npx @modelcontextprotocol/inspector "${installedCmdWin}"`
@@ -165,6 +182,7 @@ export function generateMcpConfigs(options: McpConfigGeneratorOptions): Generate
     claudeDesktopJson,
     antigravityStdioJson,
     antigravityHttpJson,
+    hermesHttpJson,
     verifyCommands,
   };
 }

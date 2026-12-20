@@ -11,7 +11,7 @@ import { createOmniDeskMcpServer } from './server/mcp/register-tools.ts';
 import { generateMcpConfigs, type InstallTargetMode } from './server/core/config-generator.ts';
 import { attachLiveVoiceSession } from './server/voice/live-voice-bridge.ts';
 import { createProvidersRouter } from './server/api/providers.ts';
-import { isSameOriginRequest } from './server/core/safety.ts';
+import { isAllowedMcpRequest, isSameOriginRequest } from './server/core/safety.ts';
 import { buildFloatingPillHtml } from './server/core/capsule-html.ts';
 import { sanitizeChatAttachments } from './shared/composer-utils.ts';
 
@@ -462,6 +462,19 @@ export async function startOmniDeskServer(options?: {
 
   // Universal Streamable HTTP MCP Endpoint (/mcp)
   app.post('/mcp', async (req: Request, res: Response) => {
+    const mcpCheck = isAllowedMcpRequest(req.headers, {
+      hasBearerToken: Boolean(process.env.OMNIDESK_MCP_TOKEN),
+      desktopLocalOnly: isDesktop,
+    });
+    if (!mcpCheck.allowed) {
+      res.status(403).json({
+        jsonrpc: '2.0',
+        error: { code: -32003, message: mcpCheck.reason || 'Forbidden MCP request origin/host.' },
+        id: null,
+      });
+      return;
+    }
+
     if (!verifyBearerToken(req)) {
       res.status(401).json({
         jsonrpc: '2.0',

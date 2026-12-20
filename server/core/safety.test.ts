@@ -6,6 +6,7 @@ import {
   checkSelfPauseInteractionGuard,
   checkTitlebarCloseGuard,
   isAllowedExternalNavigationUrl,
+  isAllowedMcpRequest,
   isBlockedSystemHotkey,
   isSameOriginRequest,
   isVisionDisabled,
@@ -234,6 +235,51 @@ test('checkTitlebarCloseGuard blocks accidental top-right Close clicks unless us
     userPrompt: 'Maximize Chrome',
   });
   assert.equal(allowedMaximizeArea.blocked, false);
+});
+
+test('isAllowedMcpRequest permits native MCP hosts while blocking cross-origin browsers and DNS rebinding', () => {
+  assert.equal(
+    isAllowedMcpRequest(
+      { host: '127.0.0.1:3840' },
+      { desktopLocalOnly: true, hasBearerToken: false },
+    ).allowed,
+    true,
+  );
+  assert.equal(
+    isAllowedMcpRequest(
+      { host: 'localhost:3840' },
+      { desktopLocalOnly: true, hasBearerToken: false },
+    ).allowed,
+    true,
+  );
+  assert.equal(
+    isAllowedMcpRequest(
+      { origin: 'https://malicious.example', host: '127.0.0.1:3840' },
+      { desktopLocalOnly: true, hasBearerToken: false },
+    ).allowed,
+    false,
+  );
+  assert.equal(
+    isAllowedMcpRequest(
+      { origin: 'http://127.0.0.1:3840', host: '127.0.0.1:3840' },
+      { desktopLocalOnly: true, hasBearerToken: false },
+    ).allowed,
+    true,
+  );
+  assert.equal(
+    isAllowedMcpRequest(
+      { host: 'rebind.attacker.example:3840' },
+      { desktopLocalOnly: true, hasBearerToken: false },
+    ).allowed,
+    false,
+  );
+  assert.equal(
+    isAllowedMcpRequest(
+      { host: 'my-tunnel.trycloudflare.com' },
+      { desktopLocalOnly: true, hasBearerToken: true },
+    ).allowed,
+    true,
+  );
 });
 
 

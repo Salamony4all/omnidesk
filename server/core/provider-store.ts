@@ -15,9 +15,16 @@ import { ensureDataDir, safeResolveInside } from './env-sanitizer.ts';
 import { pickPreferredGoogleModel, rankGoogleModels } from '../agent/computer-use.ts';
 import { classifyGoogleModel } from '../agent/google-model-priority.ts';
 
+export interface NativeSecretProtector {
+  isAvailable: () => boolean;
+  encryptString: (plain: string) => string;
+  decryptString: (cipherBase64: string) => string;
+}
+
 interface EncryptedSecret {
-  iv: string;
-  tag: string;
+  scheme?: 'aes-256-gcm' | 'dpapi';
+  iv?: string;
+  tag?: string;
   data: string;
 }
 
@@ -136,10 +143,24 @@ export function maskApiKey(raw: string | undefined | null): string | null {
   return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
 }
 
+const PLACEHOLDER_SECRET_PATTERNS = [
+  /^__.*__$/,
+  /^<.*>$/,
+  /^MY_[A-Z0-9_]+_KEY$/i,
+  /^YOUR_[A-Z0-9_]+$/i,
+  /^(REPLACE_ME|CHANGE_ME|PLACEHOLDER|TODO|DUMMY|TEST_KEY)$/i,
+];
+
+export function isPlaceholderEnvSecret(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  return PLACEHOLDER_SECRET_PATTERNS.some((re) => re.test(trimmed));
+}
+
 function getEnvKeyFor(provider: ProviderId, slot: KeySlotId): string | null {
   const clean = (v: string | undefined, placeholder?: string) => {
     const t = (v ?? '').trim();
-    if (!t || (placeholder && t === placeholder)) return null;
+    if (!t || (placeholder && t === placeholder) || isPlaceholderEnvSecret(t)) return null;
     return t;
   };
   if (provider === 'google') {
@@ -186,15 +207,61 @@ function buildDefaultState(): PersistedProvidersFile {
 }
 
 export class ProviderStore {
+  private readonly dir: string;
   private readonly filePath: string;
   private readonly keyMaterial: Buffer;
+  private nativeProtector: NativeSecretProtector | null = null;
   private state: PersistedProvidersFile;
 
   constructor(dataDir?: string) {
-    const dir = ensureDataDir(dataDir);
-    this.filePath = safeResolveInside(dir, 'providers.json');
-    this.keyMaterial = this.deriveLocalKey(dir);
+    this.dir = ensureDataDir(dataDir);
+    this.filePath = safeResolveInside(this.dir, 'providers.json');
+    this.keyMaterial = this.deriveLocalKey(this.dir);
     this.state = this.load();
+  }
+
+  /**
+   * Registers an OS-backed secret protector (Electron safeStorage / Windows DPAPI).
+   * Automatically upgrades any existing AES-256-GCM slots to DPAPI and removes the
+   * legacy `.provider-vault.key` file once all stored secrets are DPAPI-protected.
+   */
+  setNativeSecretProtector(protector: NativeSecretProtector | null): void {
+    this.nativeProtector = protector;
+    if (!protector || !protector.isAvailable()) return;
+
+    let migrated = false;
+    let hasLegacyAes = false;
+    for (const id of ALL_PROVIDER_IDS) {
+      const entry = this.state.providers[id];
+      if (!entry?.slots) continue;
+      for (const slot of Object.values(entry.slots)) {
+        if (!slot?.secret) continue;
+        if (slot.secret.scheme === 'dpapi') continue;
+        const plain = this.decryptSecret(slot.secret);
+        if (plain) {
+          slot.secret = this.encryptSecret(plain);
+          migrated = true;
+        } else {
+          hasLegacyAes = true;
+        }
+      }
+    }
+
+    if (migrated) {
+      this.state.updatedAt = new Date().toISOString();
+      this.save();
+    }
+
+    if (!hasLegacyAes) {
+      try {
+        const seedPath = safeResolveInside(this.dir, '.provider-vault.key');
+        if (fs.existsSync(seedPath)) {
+          fs.unlinkSync(seedPath);
+        }
+      } catch {
+        // Ignore non-fatal cleanup errors
+      }
+    }
   }
 
   private deriveLocalKey(dir: string): Buffer {
@@ -222,11 +289,22 @@ export class ProviderStore {
   }
 
   private encryptSecret(plain: string): EncryptedSecret {
+    if (this.nativeProtector?.isAvailable()) {
+      try {
+        return {
+          scheme: 'dpapi',
+          data: this.nativeProtector.encryptString(plain),
+        };
+      } catch {
+        // Fall back to local AES-256-GCM if OS keyring is temporarily unavailable
+      }
+    }
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', this.keyMaterial, iv);
     const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
     return {
+      scheme: 'aes-256-gcm',
       iv: iv.toString('base64'),
       tag: tag.toString('base64'),
       data: encrypted.toString('base64'),
@@ -234,7 +312,16 @@ export class ProviderStore {
   }
 
   private decryptSecret(enc?: EncryptedSecret): string | null {
-    if (!enc?.iv || !enc?.tag || !enc?.data) return null;
+    if (!enc?.data) return null;
+    if (enc.scheme === 'dpapi') {
+      if (!this.nativeProtector?.isAvailable()) return null;
+      try {
+        return this.nativeProtector.decryptString(enc.data);
+      } catch {
+        return null;
+      }
+    }
+    if (!enc.iv || !enc.tag) return null;
     try {
       const decipher = crypto.createDecipheriv(
         'aes-256-gcm',

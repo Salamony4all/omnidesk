@@ -8,12 +8,13 @@ interface ConnectModelsViewProps {
   httpPort: number;
 }
 
-type ClientTab = 'codex' | 'claude' | 'antigravity' | 'verify';
+type ClientTab = 'codex' | 'claude' | 'antigravity' | 'hermes' | 'verify';
 
 const CLIENT_TABS: Array<{ id: ClientTab; label: string }> = [
   { id: 'codex', label: 'Codex / ChatGPT' },
   { id: 'claude', label: 'Claude Desktop' },
   { id: 'antigravity', label: 'Antigravity' },
+  { id: 'hermes', label: 'Hermes Agent' },
   { id: 'verify', label: 'CLI Verify' },
 ];
 
@@ -257,6 +258,45 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                     code={configs.antigravityHttpJson}
                     copied={copiedId === 'ag-http'}
                     onCopy={() => copyText('ag-http', configs.antigravityHttpJson)}
+                  />
+                </div>
+              </>
+            )}
+
+            {clientTab === 'hermes' && (
+              <>
+                <p className="text-xs text-zinc-500">
+                  In Hermes Agent open{' '}
+                  <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                    Connections → Add MCP server
+                  </span>
+                  , choose{' '}
+                  <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                    Streamable HTTP
+                  </span>
+                  , and set URL to{' '}
+                  <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                    {configs.httpEndpoint}
+                  </span>
+                  .
+                </p>
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <CodeBlock
+                    title="Hermes Form Values"
+                    code={`Name: OmniDesk\nType: Streamable HTTP\nURL: ${configs.httpEndpoint}\nAuth: None (or Bearer token if OMNIDESK_MCP_TOKEN is set)`}
+                    copied={copiedId === 'hermes-form'}
+                    onCopy={() =>
+                      copyText(
+                        'hermes-form',
+                        `Name: OmniDesk\nType: Streamable HTTP\nURL: ${configs.httpEndpoint}`,
+                      )
+                    }
+                  />
+                  <CodeBlock
+                    title="mcp.json (Streamable HTTP)"
+                    code={configs.hermesHttpJson}
+                    copied={copiedId === 'hermes-json'}
+                    onCopy={() => copyText('hermes-json', configs.hermesHttpJson)}
                   />
                 </div>
               </>

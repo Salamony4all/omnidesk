@@ -18,6 +18,7 @@ import {
   resolveDesktopCoordinates,
   type DesktopCoordSpace,
 } from '../agent/computer-use.ts';
+import { PersistentWindowsWorker } from './windows-worker.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -174,9 +175,44 @@ export class WindowsDesktopDriver {
   private nativeAppLaunchProvider: NativeAppLaunchProvider | null = null;
   private lastAiInputStartMs = 0;
   private lastAiInputEndMs = 0;
+  private persistentWorker: PersistentWindowsWorker | null = null;
+  private workerCooldownUntil = 0;
 
   constructor() {
     this.runtimeMode = detectRuntimeMode();
+  }
+
+  private getPersistentWorker(): PersistentWindowsWorker | null {
+    if (this.runtimeMode === 'unix-host') return null;
+    if (process.env.OMNIDESK_DISABLE_PERSISTENT_WORKER === '1') return null;
+    if (Date.now() < this.workerCooldownUntil) return null;
+    if (!this.persistentWorker) {
+      this.persistentWorker = new PersistentWindowsWorker({
+        scriptPath: resolvePowershellScriptPath('persistent-worker.ps1'),
+      });
+    }
+    return this.persistentWorker;
+  }
+
+  private async tryWorkerCall<T>(
+    op: 'idle_ms' | 'get_foreground' | 'desktop_inspect' | 'desktop_action' | 'winrt_ocr',
+    payload: Record<string, unknown>,
+    timeoutMs: number,
+  ): Promise<T | null> {
+    const worker = this.getPersistentWorker();
+    if (!worker) return null;
+    try {
+      return await worker.call<T>(op, payload, timeoutMs);
+    } catch {
+      // Cool down briefly before retrying persistent worker so fallback scripts run immediately
+      this.workerCooldownUntil = Date.now() + 60_000;
+      return null;
+    }
+  }
+
+  dispose(): void {
+    this.persistentWorker?.dispose();
+    this.persistentWorker = null;
   }
 
   /**
@@ -228,6 +264,10 @@ export class WindowsDesktopDriver {
     if (this.runtimeMode === 'unix-host') {
       return this.lastSnapshot?.activeWindow ?? '';
     }
+    const fast = await this.tryWorkerCall<{ data?: string }>('get_foreground', {}, 3_500);
+    if (fast && typeof fast.data === 'string' && fast.data.trim()) {
+      return fast.data.trim();
+    }
     const scriptPath = resolvePowershellScriptPath('desktop-action.ps1');
     try {
       const { stdout } = await execFileAsync(
@@ -258,6 +298,12 @@ export class WindowsDesktopDriver {
    */
   async releaseModifierKeys(): Promise<void> {
     if (this.runtimeMode === 'unix-host') return;
+    const fast = await this.tryWorkerCall(
+      'desktop_action',
+      { action: 'release_modifiers' },
+      3_000,
+    );
+    if (fast) return;
     const scriptPath = resolvePowershellScriptPath('desktop-action.ps1');
     try {
       await execFileAsync(
@@ -441,8 +487,26 @@ export class WindowsDesktopDriver {
       return Number.MAX_SAFE_INTEGER;
     }
 
-    const scriptPath = resolvePowershellScriptPath('idle-time.ps1');
     const pollStartMs = Date.now();
+    const fast = await this.tryWorkerCall<{ idleMs?: number }>('idle_ms', {}, 4_000);
+    if (fast && typeof fast.idleMs === 'number') {
+      const pollEndMs = Date.now();
+      if (
+        isSyntheticAiInputIdle({
+          idleMs: fast.idleMs,
+          pollStartMs,
+          pollEndMs,
+          lastAiInputStartMs: this.lastAiInputStartMs,
+          lastAiInputEndMs: this.lastAiInputEndMs,
+        })
+      ) {
+        return 1500;
+      }
+      return fast.idleMs;
+    }
+
+    const scriptPath = resolvePowershellScriptPath('idle-time.ps1');
+    const fallbackStartMs = Date.now();
     try {
       const { stdout } = await execFileAsync(
         'powershell.exe',
@@ -459,7 +523,7 @@ export class WindowsDesktopDriver {
       if (
         isSyntheticAiInputIdle({
           idleMs,
-          pollStartMs,
+          pollStartMs: fallbackStartMs,
           pollEndMs,
           lastAiInputStartMs: this.lastAiInputStartMs,
           lastAiInputEndMs: this.lastAiInputEndMs,
@@ -474,11 +538,20 @@ export class WindowsDesktopDriver {
   }
 
   /**
-   * Runs built-in Windows WinRT OCR (`Windows.Media.Ocr`) via PowerShell without
-   * any native C++ npm dependencies.
+   * Runs built-in Windows WinRT OCR (`Windows.Media.Ocr`) via the warm persistent
+   * PowerShell worker (falling back to standalone winrt-ocr.ps1 if needed).
    */
   async runWinrtOcr(windowTitle?: string): Promise<OcrTextBlock[]> {
     this.assertWindowsHost('Windows WinRT OCR');
+
+    const fast = await this.tryWorkerCall<{ blocks?: OcrTextBlock[] }>(
+      'winrt_ocr',
+      { window_title: windowTitle ?? null },
+      15_000,
+    );
+    if (fast && Array.isArray(fast.blocks)) {
+      return fast.blocks;
+    }
 
     const scriptPath = resolvePowershellScriptPath('winrt-ocr.ps1');
     const payloadJson = JSON.stringify({ window_title: windowTitle ?? null });
@@ -529,34 +602,41 @@ export class WindowsDesktopDriver {
       let activeWindow = native.activeWindow || 'Desktop';
 
       // Optionally enrich with Windows UIAutomation tree if requested on Windows,
-      // but never fail live screen observation if Defender blocks PowerShell.
+      // using the warm persistent worker first and never failing if PowerShell is blocked.
       if (includeUiTree && this.runtimeMode !== 'unix-host') {
         try {
-          const scriptPath = resolvePowershellScriptPath('desktop-inspect.ps1');
-          const payloadJson = JSON.stringify({
+          const inspectPayload = {
             window_title: args.window_title ?? null,
             include_ui_tree: true,
             include_screenshot: false,
-          });
-          const { stdout } = await execFileAsync(
-            'powershell.exe',
-            ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-            {
-              env: {
-                ...sanitizeChildEnv(),
-                OMNIDESK_PAYLOAD_JSON: payloadJson,
-              },
-              windowsHide: true,
-              maxBuffer: 8 * 1024 * 1024,
-              timeout: 12_000,
-            },
+          };
+          let parsed = await this.tryWorkerCall<Record<string, unknown>>(
+            'desktop_inspect',
+            inspectPayload,
+            12_000,
           );
-          const parsed = JSON.parse(stdout.trim());
+          if (!parsed) {
+            const scriptPath = resolvePowershellScriptPath('desktop-inspect.ps1');
+            const { stdout } = await execFileAsync(
+              'powershell.exe',
+              ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+              {
+                env: {
+                  ...sanitizeChildEnv(),
+                  OMNIDESK_PAYLOAD_JSON: JSON.stringify(inspectPayload),
+                },
+                windowsHide: true,
+                maxBuffer: 8 * 1024 * 1024,
+                timeout: 12_000,
+              },
+            );
+            parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+          }
           uiTree = sanitizeUiNodesForPasswords(
-            Array.isArray(parsed.uiTree) ? parsed.uiTree : [],
+            Array.isArray(parsed.uiTree) ? (parsed.uiTree as DesktopSnapshot['uiTree']) : [],
           );
           if (Array.isArray(parsed.windows) && parsed.windows.length > 0) {
-            windows = parsed.windows;
+            windows = parsed.windows as WindowInfo[];
           }
           if (typeof parsed.activeWindow === 'string' && parsed.activeWindow.trim()) {
             activeWindow = parsed.activeWindow;
@@ -584,50 +664,58 @@ export class WindowsDesktopDriver {
 
     this.assertWindowsHost('Desktop inspection');
 
-    const scriptPath = resolvePowershellScriptPath('desktop-inspect.ps1');
-    const payloadJson = JSON.stringify({
+    const inspectPayload = {
       window_title: args.window_title ?? null,
       include_ui_tree: includeUiTree,
       include_screenshot: includeScreenshot,
       image_format: args.image_format ?? 'jpeg',
-    });
+    };
 
-    let stdout: string;
-    try {
-      const res = await execFileAsync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-        {
-          env: {
-            ...sanitizeChildEnv(),
-            OMNIDESK_PAYLOAD_JSON: payloadJson,
+    let parsed = await this.tryWorkerCall<Record<string, unknown>>(
+      'desktop_inspect',
+      inspectPayload,
+      25_000,
+    );
+
+    if (!parsed) {
+      const scriptPath = resolvePowershellScriptPath('desktop-inspect.ps1');
+      let stdout: string;
+      try {
+        const res = await execFileAsync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+          {
+            env: {
+              ...sanitizeChildEnv(),
+              OMNIDESK_PAYLOAD_JSON: JSON.stringify(inspectPayload),
+            },
+            windowsHide: true,
+            maxBuffer: 12 * 1024 * 1024,
+            timeout: 25_000,
           },
-          windowsHide: true,
-          maxBuffer: 12 * 1024 * 1024,
-          timeout: 25_000,
-        },
-      );
-      stdout = res.stdout;
-    } catch (err) {
-      throw formatPowershellError(err, 'desktop-inspect.ps1');
+        );
+        stdout = res.stdout;
+      } catch (err) {
+        throw formatPowershellError(err, 'desktop-inspect.ps1');
+      }
+      parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
     }
 
-    const parsed = JSON.parse(stdout.trim());
     const sanitizedTree = sanitizeUiNodesForPasswords(
-      Array.isArray(parsed.uiTree) ? parsed.uiTree : [],
+      Array.isArray(parsed.uiTree) ? (parsed.uiTree as DesktopSnapshot['uiTree']) : [],
     );
-    const activeWindow = parsed.activeWindow ?? 'Unknown';
+    const activeWindow = typeof parsed.activeWindow === 'string' ? parsed.activeWindow : 'Unknown';
     const snapshot: DesktopSnapshot = {
-      timestamp: parsed.timestamp ?? new Date().toISOString(),
+      timestamp: typeof parsed.timestamp === 'string' ? parsed.timestamp : new Date().toISOString(),
       environment: this.runtimeMode,
       activeWindow,
       activeWindowWrapped: wrapUntrustedScreenData(activeWindow),
-      windows: Array.isArray(parsed.windows) ? parsed.windows : [],
+      windows: Array.isArray(parsed.windows) ? (parsed.windows as WindowInfo[]) : [],
       uiTree: sanitizedTree,
-      screenshotDataUrl: parsed.screenshotDataUrl ?? undefined,
-      screenshotSize: parsed.screenshotSize ?? undefined,
-      resolution: parsed.resolution ?? { width: 1920, height: 1080 },
-      virtualBounds: parsed.virtualBounds ?? undefined,
+      screenshotDataUrl: typeof parsed.screenshotDataUrl === 'string' ? parsed.screenshotDataUrl : undefined,
+      screenshotSize: (parsed.screenshotSize as DesktopSnapshot['screenshotSize']) ?? undefined,
+      resolution: (parsed.resolution as DesktopSnapshot['resolution']) ?? { width: 1920, height: 1080 },
+      virtualBounds: (parsed.virtualBounds as DesktopSnapshot['virtualBounds']) ?? undefined,
     };
     this.lastSnapshot = snapshot;
     return snapshot;
@@ -724,7 +812,6 @@ export class WindowsDesktopDriver {
 
     if (args.action === 'focus_window') this.explicitlyFocusedWindow = null;
 
-    const scriptPath = resolvePowershellScriptPath('desktop-action.ps1');
     const normalizedDelta =
       typeof args.delta === 'number'
         ? args.delta
@@ -732,7 +819,7 @@ export class WindowsDesktopDriver {
           ? args.delta_y
           : undefined;
     const normalizedDeltaX = typeof args.delta_x === 'number' ? args.delta_x : undefined;
-    const payloadJson = JSON.stringify({
+    const actionPayload = {
       ...args,
       delta: normalizedDelta,
       delta_x: normalizedDeltaX,
@@ -740,29 +827,38 @@ export class WindowsDesktopDriver {
       y,
       to_x: toX,
       to_y: toY,
-    });
+    };
 
     const inputStartMs = Date.now();
-    let stdout: string;
-    try {
-      const res = await execFileAsync(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-        {
-          env: {
-            ...sanitizeChildEnv(),
-            OMNIDESK_PAYLOAD_JSON: payloadJson,
+    let parsed = await this.tryWorkerCall<Record<string, unknown>>(
+      'desktop_action',
+      actionPayload,
+      20_000,
+    );
+
+    if (!parsed) {
+      const scriptPath = resolvePowershellScriptPath('desktop-action.ps1');
+      let stdout: string;
+      try {
+        const res = await execFileAsync(
+          'powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+          {
+            env: {
+              ...sanitizeChildEnv(),
+              OMNIDESK_PAYLOAD_JSON: JSON.stringify(actionPayload),
+            },
+            windowsHide: true,
+            timeout: 20_000,
           },
-          windowsHide: true,
-          timeout: 20_000,
-        },
-      );
-      stdout = res.stdout;
-    } catch (err) {
-      throw formatPowershellError(err, 'desktop-action.ps1');
+        );
+        stdout = res.stdout;
+      } catch (err) {
+        throw formatPowershellError(err, 'desktop-action.ps1');
+      }
+      parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
     }
 
-    const parsed = JSON.parse(stdout.trim());
     if (args.action === 'focus_window' && parsed.ok && typeof parsed.windowTitle === 'string' && parsed.windowTitle.trim()) {
       this.explicitlyFocusedWindow = parsed.windowTitle.trim();
     }
@@ -771,10 +867,12 @@ export class WindowsDesktopDriver {
     return {
       ok: Boolean(parsed.ok),
       action: args.action,
-      summary: parsed.summary ?? `Executed ${args.action}`,
+      summary: typeof parsed.summary === 'string' ? parsed.summary : `Executed ${args.action}`,
       ...(typeof parsed.windowTitle === 'string' ? { windowTitle: parsed.windowTitle } : {}),
       ...(parsed.notFound ? { notFound: true } : {}),
-      ...(Array.isArray(parsed.availableWindows) ? { availableWindows: parsed.availableWindows } : {}),
+      ...(Array.isArray(parsed.availableWindows)
+        ? { availableWindows: parsed.availableWindows as string[] }
+        : {}),
       resolvedCoordinates: typeof x === 'number' && typeof y === 'number' ? { x, y } : undefined,
     };
   }

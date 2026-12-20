@@ -46,6 +46,10 @@ test('Claude Desktop and Antigravity configs emit valid JSON with escaped paths 
   assert.equal(agHttp.mcpServers.omnidesk.url, 'http://127.0.0.1:3840/mcp');
   assert.equal(agHttp.mcpServers.omnidesk.serverUrl, 'http://127.0.0.1:3840/mcp');
   assert.equal(agHttp.mcpServers.omnidesk.timeoutSeconds, 300);
+
+  const hermesHttp = JSON.parse(dev.hermesHttpJson);
+  assert.equal(hermesHttp.mcpServers.OmniDesk.transport, 'streamable_http');
+  assert.equal(hermesHttp.mcpServers.OmniDesk.url, 'http://127.0.0.1:3840/mcp');
 });
 
 test('sanitizeChildEnv strips all Electron environment variables before spawning child apps', () => {

@@ -12,6 +12,7 @@ import {
   globalShortcut,
   nativeImage,
   powerMonitor,
+  safeStorage,
   screen,
   shell,
 } from 'electron';
@@ -48,6 +49,11 @@ let embeddedServer: {
     };
     resumeFromHardStop?: () => void;
     providerStore?: {
+      setNativeSecretProtector?: (protector: {
+        isAvailable: () => boolean;
+        encryptString: (plain: string) => string;
+        decryptString: (cipherBase64: string) => string;
+      } | null) => void;
       getPublicState: () => {
         activeProvider: string;
         activeModel: string;
@@ -303,7 +309,7 @@ function buildTrayMenu(checkForUpdates: () => void): Menu {
         : 'Status: Ready · 127.0.0.1:3840';
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '1.4.8'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '1.4.9'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -392,7 +398,7 @@ function createTray(checkForUpdates: () => void): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.4.8'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.4.9'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(checkForUpdates));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
@@ -455,6 +461,14 @@ app.whenReady().then(async () => {
     app.exit(0);
     return;
   }
+
+  // Bind ProviderStore secrets to Windows DPAPI / OS keychain via Electron safeStorage
+  embeddedServer?.runtime.providerStore?.setNativeSecretProtector?.({
+    isAvailable: () => safeStorage.isEncryptionAvailable(),
+    encryptString: (plain: string) => safeStorage.encryptString(plain).toString('base64'),
+    decryptString: (cipherBase64: string) =>
+      safeStorage.decryptString(Buffer.from(cipherBase64, 'base64')),
+  });
 
   // Register Electron's native C++ desktopCapturer so screen vision (including multi-monitor
   // stitching) & open-window listing work natively with zero PowerShell / zero Defender AMSI blocks.

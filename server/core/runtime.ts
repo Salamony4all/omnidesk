@@ -71,7 +71,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.4.8';
+export const OMNIDESK_VERSION = '1.4.9';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -161,7 +161,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.8 — Merged the composer Mic and Live Voice buttons into one unified voice control with AI voice output muted by default (silent listening & tool execution until you unmute), plus all v1.4.7 Windows RAM/CPU idle fixes.',
+        'OmniDesk MCP v1.4.9 — Persistent warm Windows PowerShell worker (eliminates per-call cold-start & C# recompile latency), Windows DPAPI (safeStorage) API key encryption, /mcp cross-origin & DNS-rebinding hardening, Hermes Agent Streamable HTTP preset, and clean placeholder .env filtering.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -399,6 +399,7 @@ export class OmniDeskRuntime extends EventEmitter {
       this.screenBufferTimer = null;
     }
     this.screenRingBuffer.clear();
+    this.windowsDriver.dispose();
   }
 
   getSettings(): WorkerSettings {
