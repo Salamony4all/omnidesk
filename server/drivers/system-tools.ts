@@ -23,6 +23,7 @@ export interface RunCommandResult {
   exitCode: number;
   stdout: string;
   stderr: string;
+  error?: string;
   truncated: boolean;
   timedOut: boolean;
   durationMs: number;
@@ -55,11 +56,56 @@ export interface FileSystemResult {
   summary: string;
 }
 
+const MAX_ENCODED_PS_CHARS = 24_000;
+const PS_UTF8_PREAMBLE =
+  '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding;\n';
+
 function truncateText(raw: string, maxChars = MAX_OUTPUT_CHARS): { text: string; truncated: boolean } {
   if (raw.length <= maxChars) return { text: raw, truncated: false };
   return {
     text: `${raw.slice(0, maxChars)}\n... [truncated ${raw.length - maxChars} chars]`,
     truncated: true,
+  };
+}
+
+function extractCommandErrorSnippet(stderr: string, stdout: string, fallback: string): string {
+  const source = stderr.trim() || stdout.trim() || fallback.trim();
+  if (!source) return '';
+  const lines = source
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^At line:\d+ char:\d+$/i.test(line) && !/^\+\s+~+$/.test(line));
+  return (lines[0] ?? source).slice(0, 220);
+}
+
+/**
+ * Encodes a PowerShell command string as UTF-16LE Base64 for `-EncodedCommand`
+ * so multi-line scripts, nested quotes, `$` variables, and Unicode/Arabic text
+ * bypass Windows CreateProcess / PowerShell CLI argument mangling.
+ */
+export function encodePowerShellCommand(command: string): string {
+  const fullScript = `${PS_UTF8_PREAMBLE}${command}`;
+  return Buffer.from(fullScript, 'utf16le').toString('base64');
+}
+
+export function buildWindowsPowerShellInvocation(command: string): {
+  mode: 'encoded' | 'file';
+  args: string[];
+  scriptContent: string;
+} {
+  const scriptContent = `${PS_UTF8_PREAMBLE}${command}`;
+  const encoded = Buffer.from(scriptContent, 'utf16le').toString('base64');
+  if (encoded.length <= MAX_ENCODED_PS_CHARS) {
+    return {
+      mode: 'encoded',
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+      scriptContent,
+    };
+  }
+  return {
+    mode: 'file',
+    args: [],
+    scriptContent,
   };
 }
 
@@ -98,13 +144,32 @@ export async function runShellCommand(args: RunCommandArgs): Promise<RunCommandR
 
   let binary: string;
   let execArgs: string[];
+  let tempScriptPath: string | null = null;
 
   if (isWin && chosenShell === 'cmd') {
     binary = process.env.ComSpec || 'cmd.exe';
     execArgs = ['/d', '/s', '/c', command];
   } else if (isWin) {
     binary = 'powershell.exe';
-    execArgs = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command];
+    const ps = buildWindowsPowerShellInvocation(command);
+    if (ps.mode === 'encoded') {
+      execArgs = ps.args;
+    } else {
+      tempScriptPath = path.join(
+        os.tmpdir(),
+        `omnidesk-cmd-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.ps1`,
+      );
+      // UTF-8 BOM ensures Windows PowerShell 5.1 parses Unicode/Arabic strings accurately
+      await fs.writeFile(tempScriptPath, `\uFEFF${ps.scriptContent}`, 'utf8');
+      execArgs = [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        tempScriptPath,
+      ];
+    }
   } else {
     binary = 'sh';
     execArgs = ['-c', command];
@@ -144,17 +209,27 @@ export async function runShellCommand(args: RunCommandArgs): Promise<RunCommandR
     const err = truncateText(String(errObj.stderr ?? errObj.message ?? ''));
     const exitCode = typeof errObj.code === 'number' ? errObj.code : 1;
     const timedOut = Boolean(errObj.killed && errObj.signal === 'SIGTERM');
+    const errorSnippet = extractCommandErrorSnippet(
+      err.text,
+      out.text,
+      timedOut ? `Timed out after ${timeoutSec}s` : String(errObj.message ?? ''),
+    );
     return {
       ok: false,
       exitCode,
       stdout: out.text,
       stderr: err.text,
+      ...(errorSnippet ? { error: errorSnippet } : {}),
       truncated: out.truncated || err.truncated,
       timedOut,
       durationMs: Date.now() - startedAt,
       cwd: resolvedCwd,
       shell: chosenShell,
     };
+  } finally {
+    if (tempScriptPath) {
+      await fs.unlink(tempScriptPath).catch(() => {});
+    }
   }
 }
 

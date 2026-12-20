@@ -71,7 +71,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.4.9';
+export const OMNIDESK_VERSION = '1.4.10';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -161,7 +161,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.9 — Persistent warm Windows PowerShell worker (eliminates per-call cold-start & C# recompile latency), Windows DPAPI (safeStorage) API key encryption, /mcp cross-origin & DNS-rebinding hardening, Hermes Agent Streamable HTTP preset, and clean placeholder .env filtering.',
+        'OmniDesk MCP v1.4.10 — Eliminated Gemini HTTP client "TypeError: unusable" crashes by disabling buggy SDK internal request-clone retries with instant clean retry & model fallback, upgraded Windows run_command to UTF-16LE PowerShell -EncodedCommand (eliminating CLI quoting/multi-line exit-code-1 failures), surfaced command stderr directly in step summaries, and added Windows Office/Excel automation guidance.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -2198,7 +2198,14 @@ function summarizeResult(
   if (toolName === 'run_command') {
     const exitCode = typeof r.exitCode === 'number' ? r.exitCode : 0;
     const dur = typeof r.durationMs === 'number' ? ` (${r.durationMs}ms)` : '';
-    return `Command exited with code ${exitCode}${r.timedOut ? ' [timed out]' : ''}${dur}.`;
+    const errText =
+      exitCode !== 0
+        ? String(r.error || r.stderr || '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 140)
+        : '';
+    return `Command exited with code ${exitCode}${r.timedOut ? ' [timed out]' : ''}${dur}${errText ? ` — ${errText}` : ''}.`;
   }
   if (toolName === 'clipboard_control') {
     return String(r.summary || `Clipboard ${String(r.action ?? 'read')} completed.`);

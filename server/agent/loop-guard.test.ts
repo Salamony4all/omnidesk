@@ -88,7 +88,7 @@ test('StepLoopGuard detects 2-step oscillation (click -> observe_screen -> click
   assert.ok(verdict.reason?.includes('oscillation'));
 });
 
-test('StepLoopGuard breaks after consecutive failing run_command calls', () => {
+test('StepLoopGuard warns early on 2nd failing run_command and breaks after 4 consecutive failures', () => {
   const guard = new StepLoopGuard();
   for (let i = 1; i <= 3; i += 1) {
     const v = guard.record({
@@ -96,14 +96,20 @@ test('StepLoopGuard breaks after consecutive failing run_command calls', () => {
       args: { command: `bad-cmd-${i}` },
       ok: true,
       exitCode: 1,
+      error: 'python: not recognized',
     });
-    assert.equal(v.action, i === 3 ? 'warn' : 'allow');
+    assert.equal(v.action, i >= 2 ? 'warn' : 'allow');
+    if (i >= 2) {
+      assert.match(v.reason ?? '', /python: not recognized/);
+      assert.match(v.hint ?? '', /stderr/i);
+    }
   }
   const v4 = guard.record({
     toolName: 'run_command',
     args: { command: 'bad-cmd-4' },
     ok: true,
     exitCode: 1,
+    error: 'python: not recognized',
   });
   assert.equal(v4.action, 'break');
 });

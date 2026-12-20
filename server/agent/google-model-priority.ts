@@ -470,7 +470,18 @@ export function isGoogleFallbackableError(err: unknown): {
   reason: string;
   cooldownMs: number;
 } {
-  const msg = err instanceof Error ? err.message : String(err);
+  const baseMsg = err instanceof Error ? err.message : String(err);
+  const causeVal =
+    err && typeof err === 'object' && 'cause' in err
+      ? (err as { cause?: unknown }).cause
+      : undefined;
+  const causeMsg =
+    causeVal instanceof Error
+      ? causeVal.message
+      : typeof causeVal === 'string'
+        ? causeVal
+        : '';
+  const msg = causeMsg && !baseMsg.includes(causeMsg) ? `${baseMsg}: ${causeMsg}` : baseMsg;
 
   // Never fall back on user abort or bad API key credentials
   if (/task aborted|aborted by user/i.test(msg)) {
@@ -506,6 +517,15 @@ export function isGoogleFallbackableError(err: unknown): {
     )
   ) {
     return { fallbackable: true, reason: 'high_demand_or_server_error', cooldownMs: 60_000 };
+  }
+
+  // Transient HTTP client / undici / stream-clone errors (e.g. "Unexpected HTTP client error: TypeError: unusable") -> 20s cooldown
+  if (
+    /unexpected http client error|typeerror:\s*unusable|body is unusable|unable to make request|connection error|und_err_|econnrefused|epipe|enotfound|other side closed/i.test(
+      msg,
+    )
+  ) {
+    return { fallbackable: true, reason: 'http_client_error', cooldownMs: 20_000 };
   }
 
   // Network / request timeout -> 45s cooldown

@@ -215,6 +215,16 @@ test('isGoogleFallbackableError distinguishes recoverable rate/overload/timeout/
     isGoogleFallbackableError(new Error('404 models/foo is not found')).fallbackable,
     true,
   );
+  const unusableErr = isGoogleFallbackableError(
+    new Error('Unexpected HTTP client error: TypeError: unusable'),
+  );
+  assert.equal(unusableErr.fallbackable, true);
+  assert.equal(unusableErr.reason, 'http_client_error');
+  const causeErr = isGoogleFallbackableError(
+    new Error('Unexpected HTTP client error', { cause: new TypeError('unusable') }),
+  );
+  assert.equal(causeErr.fallbackable, true);
+  assert.equal(causeErr.reason, 'http_client_error');
   assert.equal(isGoogleFallbackableError(new Error('Task aborted.')).fallbackable, false);
   assert.equal(isGoogleFallbackableError(new Error('401 API_KEY_INVALID')).fallbackable, false);
 });
@@ -430,6 +440,102 @@ test('ProviderStore re-ranks Google models when switching between Free and Bille
     store.updateConfig({ provider: 'google', googleTierPreference: 'billed' });
     google = store.getPublicState().providers.google;
     assert.equal(google.models[0].id, 'gemini-4-hydrogen');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('WorkerBrain disables SDK internal retries and recovers from "Unexpected HTTP client error: TypeError: unusable" via fresh client retry and model fallback', async () => {
+  const dir = makeTempDir();
+  try {
+    const store = new ProviderStore(dir);
+    store.setSlotKey('google', 'free', 'AIzaSyTESTFREEUNUSABLE0001');
+    store.updateConfig({ activeProvider: 'google', provider: 'google', googleTierPreference: 'free' });
+    store.recordVerification({
+      provider: 'google',
+      slot: 'free',
+      telemetry: {
+        ok: true,
+        status: 'verified',
+        latencyMs: 30,
+        modelCount: 2,
+        checkedAt: new Date().toISOString(),
+      },
+      models: [
+        { id: 'gemini-3.5-flash', label: '3.5 Flash', provider: 'google', tags: ['Vision'] },
+        { id: 'gemini-2.5-flash', label: '2.5 Flash', provider: 'google', tags: ['Vision'] },
+      ],
+    });
+    store.updateConfig({ provider: 'google', selectedModel: 'gemini-3.5-flash' });
+
+    // Case 1: Single transient TypeError: unusable recovers on the SAME model using a fresh client
+    let clientsCreated = 0;
+    let calls = 0;
+    const seenRetriesStrategies: Array<string | undefined> = [];
+    const brain1 = new WorkerBrain({
+      createGoogleClient: () => {
+        clientsCreated += 1;
+        const clientId = clientsCreated;
+        return {
+          interactions: {
+            create: async (req: { model: string }, opts?: { retries?: { strategy?: string } }) => {
+              calls += 1;
+              seenRetriesStrategies.push(opts?.retries?.strategy);
+              if (calls === 1) {
+                assert.equal(clientId, 1);
+                throw new Error('Unexpected HTTP client error: TypeError: unusable');
+              }
+              assert.equal(clientId, 2, 'Retry must recreate a fresh GoogleGenAI client');
+              return { steps: [], output_text: `Recovered on ${req.model}` };
+            },
+          },
+        } as any;
+      },
+    });
+
+    const res1 = await brain1.generateText({
+      prompt: 'open excel',
+      systemInstruction: 'Be concise.',
+      settings: BASE_SETTINGS,
+      providerStore: store,
+    });
+    assert.equal(res1.modelUsed, 'gemini-3.5-flash');
+    assert.equal(res1.text, 'Recovered on gemini-3.5-flash');
+    assert.equal(clientsCreated, 2);
+    assert.deepEqual(seenRetriesStrategies, ['none', 'none']);
+
+    // Case 2: Persistent TypeError: unusable on primary model retries once then falls back cleanly
+    const attemptedModels: string[] = [];
+    const brain2 = new WorkerBrain({
+      createGoogleClient: () =>
+        ({
+          interactions: {
+            create: async (req: { model: string }) => {
+              attemptedModels.push(req.model);
+              if (req.model === 'gemini-3.5-flash') {
+                throw new Error('Unexpected HTTP client error: TypeError: unusable');
+              }
+              return { steps: [], output_text: `Fallback succeeded on ${req.model}` };
+            },
+          },
+        }) as any,
+    });
+
+    const res2 = await brain2.generateText({
+      prompt: 'open excel',
+      systemInstruction: 'Be concise.',
+      settings: BASE_SETTINGS,
+      providerStore: store,
+    });
+    assert.deepEqual(attemptedModels, [
+      'gemini-3.5-flash',
+      'gemini-3.5-flash',
+      'gemini-2.5-flash',
+    ]);
+    assert.equal(res2.modelUsed, 'gemini-2.5-flash');
+    assert.equal(res2.fallbackUsed, true);
+    assert.equal(res2.fallbackReason, 'http_client_error');
+    assert.equal(res2.text, 'Fallback succeeded on gemini-2.5-flash');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -413,6 +413,11 @@ function formatGoogleErrorMessage(
       `Model "${model}" is not available on this API key${triedSuffix} (${raw.slice(0, 180)}).`,
     );
   }
+  if (/unexpected http client error|typeerror:\s*unusable|body is unusable/i.test(raw)) {
+    return new Error(
+      `Temporary Google API connection error on "${model}"${triedSuffix}. Please try again or switch models.`,
+    );
+  }
   if (triedSuffix && !raw.includes('tried fallback chain:')) {
     return new Error(`${raw}${triedSuffix}`);
   }
@@ -439,7 +444,7 @@ export class WorkerBrain {
         new GoogleGenAI({
           apiKey,
           httpOptions: {
-            headers: { 'User-Agent': 'OmniDesk-MCP/1.4.9' },
+            headers: { 'User-Agent': 'OmniDesk-MCP/1.4.10' },
             timeout: CLOUD_STEP_TIMEOUT_MS,
           },
         }));
@@ -584,6 +589,7 @@ export class WorkerBrain {
       try {
         const result = await this.runGoogleInteractionsLoop(
           ai,
+          () => this.createGoogleClient(candidate.key),
           interactionChain,
           keySlot,
           input,
@@ -629,6 +635,7 @@ export class WorkerBrain {
    */
   private async runGoogleInteractionsLoop(
     ai: GoogleGenAI,
+    recreateClient: () => GoogleGenAI,
     modelChain: string[],
     keySlot: 'free' | 'billed',
     input: WorkerPromptInput,
@@ -639,6 +646,8 @@ export class WorkerBrain {
     modelUsed: string;
     fallbackReason?: string;
   }> {
+    let activeAi = ai;
+    const retriedHttpErrorKeys = new Set<string>();
     let modelIndex = 0;
     let currentModel = modelChain[0] || 'gemini-3.5-flash-lite';
     if (attemptedTracker && !attemptedTracker.includes(currentModel)) {
@@ -731,7 +740,7 @@ export class WorkerBrain {
           input.signal,
           stepTimeoutMs,
           (sig) =>
-            ai.interactions.create(
+            activeAi.interactions.create(
               {
                 model: currentModel,
                 input: transcriptSteps as any,
@@ -740,7 +749,10 @@ export class WorkerBrain {
                 ...(thinkingLevel ? { generation_config: { thinking_level: thinkingLevel } } : {}),
                 store: false,
               },
-              { signal: sig } as any,
+              // Disable SDK's internal retry loop (`request.clone()` in Node/Electron undici
+              // throws `TypeError: unusable` on retried POST bodies, and retrying a 429/503
+              // model for 30s delays our prioritized model fallback).
+              { signal: sig, retries: { strategy: 'none' } } as any,
             ),
         );
       } catch (err) {
@@ -777,9 +789,36 @@ export class WorkerBrain {
           }
         }
 
-        // Automatic prioritized model fallback on 429 / 503 / high demand / timeout / 404 / quota limit
+        // Automatic retry & prioritized model fallback on 429 / 503 / high demand / timeout / 404 / quota / HTTP client errors
         const fallbackCheck = isGoogleFallbackableError(err);
         if (fallbackCheck.fallbackable) {
+          // On a transient HTTP client / undici glitch, retry ONCE on the same model with a fresh client
+          // before marking cooldown or switching models.
+          const httpRetryKey = `${currentModel}:${step}`;
+          if (
+            fallbackCheck.reason === 'http_client_error' &&
+            !retriedHttpErrorKeys.has(httpRetryKey)
+          ) {
+            retriedHttpErrorKeys.add(httpRetryKey);
+            activeAi = recreateClient();
+            await new Promise<void>((resolve) => {
+              const t = setTimeout(resolve, 250);
+              input.signal?.addEventListener(
+                'abort',
+                () => {
+                  clearTimeout(t);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+            if (input.signal?.aborted) {
+              throw new Error('Task aborted.');
+            }
+            step -= 1;
+            continue;
+          }
+
           this.googleCooldowns.markFailed(
             keySlot,
             currentModel,
@@ -793,6 +832,9 @@ export class WorkerBrain {
             lastFallbackReason = fallbackCheck.reason;
             if (attemptedTracker && !attemptedTracker.includes(currentModel)) {
               attemptedTracker.push(currentModel);
+            }
+            if (fallbackCheck.reason === 'http_client_error') {
+              activeAi = recreateClient();
             }
 
             // Re-evaluate per-model capabilities for the fallback model
@@ -895,11 +937,17 @@ export class WorkerBrain {
         }
         if (execRes.snapshot) latestSnapshot = execRes.snapshot;
 
+        const toolErrorText =
+          typeof execRes.data?.error === 'string' && execRes.data.error.trim()
+            ? execRes.data.error.trim()
+            : typeof execRes.data?.stderr === 'string' && execRes.data.stderr.trim()
+              ? execRes.data.stderr.trim()
+              : undefined;
         const verdict = loopGuard.record({
           toolName: mappedCU ? mappedCU.toolName : call.name,
           args: mappedCU ? mappedCU.args : callArgs,
           ok: execRes.ok,
-          error: typeof execRes.data?.error === 'string' ? execRes.data.error : undefined,
+          error: toolErrorText,
           exitCode: typeof execRes.data?.exitCode === 'number' ? execRes.data.exitCode : undefined,
         });
         if (verdict.action === 'break') {

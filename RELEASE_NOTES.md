@@ -1,19 +1,19 @@
-## OmniDesk MCP v1.4.9
+## OmniDesk MCP v1.4.10
 
-### Faster Windows Automation, Hardened Local Security & Hermes Preset
+### Gemini HTTP Reliability & Windows PowerShell / Excel Automation Fixes
 
-- **Persistent warm Windows PowerShell worker (3–5× faster desktop & MCP calls):** Instead of spawning `powershell.exe` and recompiling C# Win32/UIA bindings on every `get_desktop_state`, `compile_ui`, `smart_click`, `desktop_action`, or `winrt_ocr` call, OmniDesk now keeps a single warm STA worker over NDJSON stdio (with cached WinRT `OcrEngine`, explicit native bitmap disposal, automatic crash/timeout fallback, and 5-minute idle auto-shutdown so unattended laptops hold zero worker RAM).
-- **Windows DPAPI (`safeStorage`) key vault:** Desktop mode now encrypts stored provider API keys using Electron’s OS-backed `safeStorage` (Windows DPAPI), automatically migrating existing AES-256-GCM keys and deleting the legacy `.provider-vault.key` file.
-- **`/mcp` cross-origin & DNS-rebinding protection:** `POST /mcp` now blocks cross-origin browser requests and non-loopback `Host` headers in desktop mode while keeping native MCP hosts (Hermes, Codex, Claude Desktop, Antigravity) frictionless.
-- **Hermes Agent preset & cleaner Provider Settings:** Added a dedicated **Hermes Agent** Streamable HTTP tab in **Connect**, and ignored placeholder `.env` tokens so **Settings → Providers** never shows fake fallback keys.
+- **Fixed `Unexpected HTTP client error: TypeError: unusable` on Gemini models:** Disabled `@google/genai`'s internal `request.clone()` retry loop on `interactions.create` (which could fail in Node/Electron `undici` when retrying POST requests and stall fallback for 25–30s), and added automatic fresh-client retry plus prioritized model fallback on transient HTTP client errors.
+- **Reliable Windows PowerShell `run_command` execution (`-EncodedCommand`):** Switched Windows PowerShell commands from `-Command` to UTF-16LE Base64 `-EncodedCommand` (with automatic UTF-8 BOM temporary `.ps1` `-File` execution for scripts over 24 KB), eliminating exit-code-1 failures caused by Windows CLI quote, newline, `$` variable, and Unicode/Arabic escaping.
+- **Actionable command error summaries & Office/Excel guidance:** Failing `run_command` steps now surface the `stderr` error message directly in step summaries and loop-guard warnings, warn earlier after 2 consecutive shell failures, and guide Windows Excel/Word tasks to use native PowerShell Excel COM (`Visible = $true`) instead of guessing missing Python packages.
 
-### Included from v1.4.8 / v1.4.7
+### Included from v1.4.9 / v1.4.8
 
-- **Unified Mic / Live Voice button (AI muted by default)** across the Console composer and Floating Capsule.
-- **Low-RAM & idle-safe Windows performance** (`0×0` window enumeration, adaptive backoff + idle/lock/sleep pause & RAM wipe for the Local Rolling Screen Buffer, and lazy-created/auto-destroyed Edge Glow overlay).
+- **Warm persistent Windows PowerShell STA worker** (3–5× faster MCP & desktop calls, 5-minute idle auto-shutdown).
+- **Windows DPAPI (`safeStorage`) key vault**, `/mcp` cross-origin & DNS-rebinding hardening, and **Hermes Agent** Streamable HTTP preset.
+- **Unified Mic / Live Voice button (AI muted by default)** and low-RAM idle-safe Windows performance fixes.
 
 ### Update on Windows
 
-**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.4.9.exe`.
+**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.4.10.exe`.
 
-**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.4.9.exe`.
+**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.4.10.exe`.

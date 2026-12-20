@@ -1,4 +1,4 @@
-# OmniDesk MCP (v1.4.9)
+# OmniDesk MCP (v1.4.10)
 
 OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), and manage screen sharing from a minimal floating capsule.
 
@@ -6,8 +6,8 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.9.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.9/OmniDesk-MCP-Setup-1.4.9.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.9.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.9/OmniDesk-MCP-Portable-1.4.9.exe) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.10.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.10/OmniDesk-MCP-Setup-1.4.10.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.10.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.10/OmniDesk-MCP-Portable-1.4.10.exe) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -16,12 +16,12 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 For an installed copy, open **Settings → Updates & Shell → Check Updates**. Choose **Download**, wait for the download to finish, then select **Restart & Install** after active tasks finish. If you use the portable edition, close it and replace the executable with the new portable download.
 
-## What's New in v1.4.9
+## What's New in v1.4.10
 
-- **Warm persistent Windows automation worker (3–5× faster MCP calls).** Replaced per-call PowerShell + C# compilation spawns with a single lazy-started warm STA worker over NDJSON stdio (with WinRT `OcrEngine` caching, automatic crash/timeout recovery, seamless fallback, and 5-minute idle auto-shutdown for zero unattended RAM).
-- **Windows DPAPI (`safeStorage`) vault & `/mcp` localhost hardening.** Desktop mode now encrypts saved API keys with OS-backed Windows DPAPI (automatically migrating existing keys and removing the legacy `.provider-vault.key` file), and `POST /mcp` now blocks cross-origin browser requests and non-loopback DNS-rebinding `Host` headers.
-- **Hermes Agent preset & cleaner Provider Settings.** Added a dedicated **Hermes Agent** Streamable HTTP preset tab in **Connect**, and filtered placeholder `.env` tokens so **Settings → Providers** never shows fake fallback badges.
-- **Unified Mic / Live Voice (AI muted by default) & v1.4.7 RAM fixes.** Includes the single merged Live Voice mic control (muted by default), `0×0` window enumeration, idle/lock rolling screen buffer pause, and lazy Edge Glow overlay.
+- **Fixed Gemini `Unexpected HTTP client error: TypeError: unusable` crashes.** Disabled the SDK's buggy internal `request.clone()` retry loop on `interactions.create`, added automatic fresh-client retry & prioritized model fallback on transient HTTP client errors, and eliminated 25–30s retry stalls on throttled models.
+- **Reliable Windows PowerShell & Excel automation (`run_command`).** Upgraded Windows PowerShell execution from `-Command` to UTF-16LE `-EncodedCommand` (with automatic temporary `.ps1` `-File` fallback for large scripts) so multi-line scripts, quotes, `$` variables, and Excel COM tables execute verbatim without exit-code-1 CLI escaping failures.
+- **Clearer command diagnostics & faster loop recovery.** Failed `run_command` steps now surface the `stderr` error directly in step summaries, warn earlier on repeated shell failures, and guide Windows Office/Excel tasks to use native PowerShell Excel COM instead of guessing missing Python packages.
+- **Included from v1.4.9:** Warm persistent Windows PowerShell STA worker (3–5× faster MCP calls), Windows DPAPI (`safeStorage`) key encryption, `/mcp` cross-origin & DNS-rebinding hardening, and the Hermes Agent Streamable HTTP preset.
 
 ## Key Features
 
@@ -70,4 +70,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.9`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.9.exe`.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.10`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.10.exe`.

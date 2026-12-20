@@ -3,10 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { executeFileSystemTool, resolveLocalPath, runShellCommand } from './system-tools.ts';
+import {
+  buildWindowsPowerShellInvocation,
+  encodePowerShellCommand,
+  executeFileSystemTool,
+  resolveLocalPath,
+  runShellCommand,
+} from './system-tools.ts';
 import { OmniDeskRuntime } from '../core/runtime.ts';
 
-test('runShellCommand executes commands, captures stdout/stderr, and reports exit codes', async () => {
+test('runShellCommand executes commands, captures stdout/stderr, and reports exit codes and error snippet', async () => {
   const okRes = await runShellCommand({
     command: 'echo omnidesk-full-control',
     timeout_sec: 10,
@@ -17,11 +23,41 @@ test('runShellCommand executes commands, captures stdout/stderr, and reports exi
   assert.equal(okRes.timedOut, false);
 
   const failRes = await runShellCommand({
-    command: 'exit 7',
+    command: 'echo "excel-script-error" >&2; exit 7',
     timeout_sec: 10,
   });
   assert.equal(failRes.ok, false);
   assert.equal(failRes.exitCode, 7);
+  assert.match(failRes.error ?? '', /excel-script-error/);
+});
+
+test('buildWindowsPowerShellInvocation uses UTF-16LE -EncodedCommand for multi-line Excel scripts and falls back to file mode for huge scripts', () => {
+  const excelScript = [
+    '$excel = New-Object -ComObject Excel.Application',
+    '$excel.Visible = $true',
+    '$wb = $excel.Workbooks.Add()',
+    '$ws = $wb.Worksheets.Item(1)',
+    '$ws.Cells.Item(1, 1) = "Monthly Expenses (1000 OMR — مصروفات)"',
+  ].join('\n');
+
+  const invocation = buildWindowsPowerShellInvocation(excelScript);
+  assert.equal(invocation.mode, 'encoded');
+  assert.equal(invocation.args.includes('-EncodedCommand'), true);
+  const encodedIdx = invocation.args.indexOf('-EncodedCommand');
+  const b64 = invocation.args[encodedIdx + 1];
+  assert.equal(b64, encodePowerShellCommand(excelScript));
+
+  // Verify UTF-16LE roundtrip preserves quotes, $ variables, newlines, and Arabic/OMR text verbatim
+  const decoded = Buffer.from(b64, 'base64').toString('utf16le');
+  assert.ok(decoded.includes('$excel = New-Object -ComObject Excel.Application'));
+  assert.ok(decoded.includes('"Monthly Expenses (1000 OMR — مصروفات)"'));
+  assert.ok(decoded.includes('[System.Text.UTF8Encoding]::new($false)'));
+
+  // Huge script (> 24K base64 chars) switches cleanly to temporary -File mode
+  const hugeScript = 'Write-Output "' + 'x'.repeat(12_000) + '"';
+  const hugeInv = buildWindowsPowerShellInvocation(hugeScript);
+  assert.equal(hugeInv.mode, 'file');
+  assert.ok(hugeInv.scriptContent.includes(hugeScript));
 });
 
 test('executeFileSystemTool supports mkdir, write, append, read, list, exists, and delete', async () => {

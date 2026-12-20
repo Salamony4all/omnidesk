@@ -90,7 +90,7 @@ function suggestAlternativeHint(toolName: string, args: Record<string, unknown>)
     }
   }
   if (toolName === 'run_command') {
-    return 'Avoid repeating failing shell commands. Switch to desktop_action(focus_window / launch_app), smart_click, file_system, or report the blocker clearly.';
+    return 'Read stderr before retrying and do not guess missing CLIs (like python/openpyxl). For formatted Office/Excel files or multi-line scripts on Windows, write a clean .ps1 script via file_system (e.g. Excel COM with Visible=$true) or switch to desktop_action(focus_window / launch_app), smart_click, or report the blocker clearly.';
   }
   if (toolName === 'observe_screen' || toolName === 'get_desktop_state') {
     return 'Stop polling the screen repeatedly without taking a different concrete action or answering the user.';
@@ -223,10 +223,14 @@ export class StepLoopGuard {
       }
     }
 
-    if (this.sameToolFailureStreak === 3 || this.consecutiveFailures === 3) {
+    if (
+      (this.sameToolFailureStreak === 2 && input.toolName === 'run_command') ||
+      this.sameToolFailureStreak === 3 ||
+      this.consecutiveFailures === 3
+    ) {
       return {
         action: 'warn',
-        reason: `${this.consecutiveFailures} consecutive tool calls failed.`,
+        reason: `${this.consecutiveFailures} consecutive tool calls failed${input.error ? ` (${input.error.slice(0, 120)})` : ''}.`,
         hint,
       };
     }
