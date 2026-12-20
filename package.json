@@ -1,7 +1,7 @@
 {
   "name": "omnidesk-mcp",
   "private": true,
-  "version": "1.4.12",
+  "version": "1.4.13",
   "description": "Local-first, text-first Windows Computer Use & Browser Control MCP Server + Desktop Console",
   "type": "module",
   "repository": {

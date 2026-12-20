@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TailscaleStatusInfo } from '../../shared/types.ts';
 import { RemotePairingManager } from './remote-pairing.ts';
-import { parseTailscaleStatusJson, TAILSCALE_DOWNLOAD_URL } from './tailscale-status.ts';
+import {
+  isAllowedTailscaleDownloadUrl,
+  isValidWindowsPeBuffer,
+  parseTailscaleStatusJson,
+  TAILSCALE_DOWNLOAD_URL,
+  TAILSCALE_WINDOWS_INSTALLER_URL,
+} from './tailscale-status.ts';
 
 test('parseTailscaleStatusJson parses connected Tailscale status with MagicDNS and IPv4', () => {
   const raw = JSON.stringify({
@@ -97,4 +103,31 @@ test('RemotePairingManager.getPublicState merges connected Tailscale IP into int
   assert.equal(tsIface.url, 'http://100.92.14.7:3841');
   assert.ok(state.pairingUrl?.startsWith('http://100.92.14.7:3841/remote?pair='));
   assert.ok(state.qrSvg?.includes('<svg'));
+});
+
+test('isAllowedTailscaleDownloadUrl only permits official HTTPS Tailscale hosts', () => {
+  assert.equal(isAllowedTailscaleDownloadUrl(TAILSCALE_WINDOWS_INSTALLER_URL), true);
+  assert.equal(isAllowedTailscaleDownloadUrl('https://pkgs.tailscale.com/stable/tailscale-setup-1.106.6.exe'), true);
+  assert.equal(isAllowedTailscaleDownloadUrl('https://tailscale.com/download/windows'), true);
+  assert.equal(isAllowedTailscaleDownloadUrl('http://pkgs.tailscale.com/stable/tailscale-setup-latest.exe'), false);
+  assert.equal(isAllowedTailscaleDownloadUrl('https://evil.example.com/tailscale.exe'), false);
+  assert.equal(isAllowedTailscaleDownloadUrl('https://pkgs.tailscale.com.evil.com/x.exe'), false);
+  assert.equal(isAllowedTailscaleDownloadUrl('not-a-url'), false);
+});
+
+test('isValidWindowsPeBuffer enforces MZ header and sane executable size bounds', () => {
+  const validPe = new Uint8Array(150_000);
+  validPe[0] = 0x4d;
+  validPe[1] = 0x5a;
+  assert.equal(isValidWindowsPeBuffer(validPe), true);
+
+  const tooSmall = new Uint8Array(1024);
+  tooSmall[0] = 0x4d;
+  tooSmall[1] = 0x5a;
+  assert.equal(isValidWindowsPeBuffer(tooSmall), false);
+
+  const htmlErrorPage = new Uint8Array(150_000);
+  htmlErrorPage[0] = 0x3c; // '<'
+  htmlErrorPage[1] = 0x21; // '!'
+  assert.equal(isValidWindowsPeBuffer(htmlErrorPage), false);
 });

@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { TailscaleStatusInfo } from '../../shared/types.ts';
@@ -8,6 +9,24 @@ import { detectLanInterfaces, isTailscaleIpv4 } from './remote-pairing.ts';
 const execFileAsync = promisify(execFile);
 
 export const TAILSCALE_DOWNLOAD_URL = 'https://tailscale.com/download/windows';
+export const TAILSCALE_WINDOWS_INSTALLER_URL =
+  'https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe';
+
+export function isAllowedTailscaleDownloadUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host === 'pkgs.tailscale.com' || host === 'tailscale.com';
+  } catch {
+    return false;
+  }
+}
+
+export function isValidWindowsPeBuffer(buf: Uint8Array): boolean {
+  if (buf.byteLength < 100_000 || buf.byteLength > 200_000_000) return false;
+  return buf[0] === 0x4d && buf[1] === 0x5a; // 'MZ' PE header
+}
 
 interface RawTailscaleStatusJson {
   BackendState?: unknown;
@@ -246,11 +265,79 @@ export async function connectTailscaleOnHost(bridgePort: number): Promise<{
   };
 }
 
+async function downloadOfficialTailscaleInstaller(destPath: string): Promise<void> {
+  let currentUrl = TAILSCALE_WINDOWS_INSTALLER_URL;
+  let response: Response | null = null;
+
+  for (let hop = 0; hop < 5; hop++) {
+    if (!isAllowedTailscaleDownloadUrl(currentUrl)) {
+      throw new Error('Blocked unexpected Tailscale installer redirect host.');
+    }
+    const res = await fetch(currentUrl, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(30_000),
+      headers: {
+        'User-Agent': 'OmniDesk-MCP/1.4.13',
+      },
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) {
+        throw new Error(`Tailscale download redirect missing Location header (${res.status}).`);
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    response = res;
+    break;
+  }
+
+  if (!response || !response.ok) {
+    throw new Error(`Tailscale installer download returned HTTP ${response?.status ?? 'error'}.`);
+  }
+
+  const arrayBuffer = await response.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuffer);
+  if (!isValidWindowsPeBuffer(bytes)) {
+    throw new Error('Downloaded file did not pass Windows executable validation.');
+  }
+
+  const tmpPath = `${destPath}.${process.pid}.part`;
+  await fs.promises.writeFile(tmpPath, bytes);
+  await fs.promises.rename(tmpPath, destPath);
+}
+
+async function launchWindowsTargetViaShellExecute(target: string): Promise<void> {
+  await execFileAsync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-Command',
+      'Start-Process -FilePath $env:OMNIDESK_TS_TARGET',
+    ],
+    {
+      timeout: 15_000,
+      windowsHide: true,
+      env: {
+        ...process.env,
+        OMNIDESK_TS_TARGET: target,
+      },
+    },
+  );
+}
+
 /**
- * Installs Tailscale cleanly via Windows Package Manager (`winget`) without shell injection.
+ * Downloads the official signed Tailscale Windows setup bootstrapper from
+ * pkgs.tailscale.com and launches it via Windows ShellExecute (UAC-aware).
+ * Falls back cleanly to opening the official Tailscale download page if
+ * direct download is blocked by a proxy or firewall.
  */
 export async function installTailscaleViaWinget(bridgePort: number): Promise<{
   ok: boolean;
+  launchedInstaller?: boolean;
   message: string;
   downloadUrl: string;
   status: TailscaleStatusInfo;
@@ -259,45 +346,60 @@ export async function installTailscaleViaWinget(bridgePort: number): Promise<{
     const status = await probeTailscaleStatus(bridgePort, true);
     return {
       ok: false,
-      message: 'Automatic winget installation is available on Windows PCs. Download Tailscale from tailscale.com.',
+      message:
+        'One-click Windows installer runs on Windows PCs. Click Download to get Tailscale for this device.',
       downloadUrl: TAILSCALE_DOWNLOAD_URL,
       status,
     };
   }
 
+  // If already installed, connect/open instead of re-installing
+  const preStatus = await probeTailscaleStatus(bridgePort, true);
+  if (preStatus.installed) {
+    const connected = await connectTailscaleOnHost(bridgePort);
+    return {
+      ok: connected.ok,
+      message: connected.message,
+      downloadUrl: TAILSCALE_DOWNLOAD_URL,
+      status: connected.status,
+    };
+  }
+
+  const installerPath = path.join(os.tmpdir(), 'omnidesk-tailscale-setup.exe');
   try {
-    await execFileAsync(
-      'winget',
-      [
-        'install',
-        '--id',
-        'Tailscale.Tailscale',
-        '-e',
-        '--accept-package-agreements',
-        '--accept-source-agreements',
-      ],
-      {
-        timeout: 120_000,
-        windowsHide: true,
-      },
-    );
+    await downloadOfficialTailscaleInstaller(installerPath);
+    await launchWindowsTargetViaShellExecute(installerPath);
     const status = await probeTailscaleStatus(bridgePort, true);
     return {
       ok: true,
-      message: 'Tailscale installed! Open Tailscale from the Windows tray to sign in.',
-      downloadUrl: TAILSCALE_DOWNLOAD_URL,
-      status,
-    };
-  } catch (err) {
-    const status = await probeTailscaleStatus(bridgePort, true);
-    return {
-      ok: false,
+      launchedInstaller: true,
       message:
-        err instanceof Error
-          ? `Could not run winget automatically (${err.message}). Use the direct Tailscale Windows installer instead.`
-          : 'Could not run winget automatically. Use the direct Tailscale Windows installer instead.',
+        'Tailscale installer opened! Finish the quick Windows setup and sign in — OmniDesk will detect it automatically.',
       downloadUrl: TAILSCALE_DOWNLOAD_URL,
       status,
     };
+  } catch {
+    // Clean fallback: open the official Tailscale Windows download page in the user's browser
+    try {
+      await launchWindowsTargetViaShellExecute(TAILSCALE_DOWNLOAD_URL);
+      const status = await probeTailscaleStatus(bridgePort, true);
+      return {
+        ok: true,
+        launchedInstaller: true,
+        message:
+          'Opened the official Tailscale download page in your browser. Run the installer and sign in — OmniDesk will detect it automatically.',
+        downloadUrl: TAILSCALE_DOWNLOAD_URL,
+        status,
+      };
+    } catch {
+      const status = await probeTailscaleStatus(bridgePort, true);
+      return {
+        ok: false,
+        message:
+          'Could not launch the installer automatically. Click the Download button next to it to install Tailscale.',
+        downloadUrl: TAILSCALE_DOWNLOAD_URL,
+        status,
+      };
+    }
   }
 }

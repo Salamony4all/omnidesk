@@ -37,6 +37,7 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [tailscaleBusy, setTailscaleBusy] = useState(false);
   const [tailscaleNote, setTailscaleNote] = useState<string | null>(null);
+  const [watchingTailscaleInstall, setWatchingTailscaleInstall] = useState(false);
   const [targetMode, setTargetMode] = useState<InstallTargetMode>(
     environment === 'packaged-exe' ? 'installed-exe' : 'installed-exe',
   );
@@ -94,6 +95,24 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
       if (timer) clearInterval(timer);
     };
   }, [clientTab, remoteState?.enabled, fetchRemoteState]);
+
+  useEffect(() => {
+    if (!watchingTailscaleInstall) return;
+    if (remoteState?.tailscale?.connected) {
+      setWatchingTailscaleInstall(false);
+      setTailscaleNote(null);
+      return;
+    }
+    let ticks = 0;
+    const poll = setInterval(() => {
+      ticks += 1;
+      void fetchRemoteState(true);
+      if (ticks >= 30) {
+        setWatchingTailscaleInstall(false);
+      }
+    }, 4_000);
+    return () => clearInterval(poll);
+  }, [watchingTailscaleInstall, remoteState?.tailscale?.connected, fetchRemoteState]);
 
   const handleToggleRemote = async () => {
     setRemoteBusy(true);
@@ -173,14 +192,19 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
 
   const handleTailscaleInstall = async () => {
     setTailscaleBusy(true);
-    setTailscaleNote('Installing Tailscale via Windows Package Manager (winget)...');
+    setTailscaleNote('Downloading the official Tailscale Windows installer...');
     try {
       const res = await fetch('/api/remote-admin/tailscale/install', { method: 'POST' });
       const data = await res.json();
       if (data.remote) setRemoteState(data.remote as RemotePairingPublicState);
       if (data.message) setTailscaleNote(String(data.message));
+      if (data.launchedInstaller) {
+        setWatchingTailscaleInstall(true);
+      }
     } catch {
-      setTailscaleNote('Unable to launch winget install. Use the Download Tailscale button instead.');
+      setTailscaleNote(
+        'Could not launch the installer automatically. Click Download next to it to install Tailscale.',
+      );
     } finally {
       setTailscaleBusy(false);
     }
@@ -477,7 +501,7 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 disabled:opacity-40 transition-colors"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          {tailscaleBusy ? 'Installing...' : 'Install on Windows'}
+                          {tailscaleBusy ? 'Opening installer...' : 'Install on Windows'}
                         </button>
                       )}
                       <a

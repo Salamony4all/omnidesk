@@ -74,7 +74,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.4.12';
+export const OMNIDESK_VERSION = '1.4.13';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -167,7 +167,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.12 — Faster Computer Use execution loop (lightweight post-click screenshots + proactive auto-minimize before initial capture), duplicate-file blocker & step-by-step execution, pro Phone Remote UI (fullscreen zoom/pan, precision cursor, quick shortcut keys, landscape split pane, dark mode, binary adaptive streaming), and live Tailscale Anywhere Access integration.',
+        'OmniDesk MCP v1.4.13 — Direct official Tailscale Windows installer with UAC launch & auto-detection, faster Computer Use execution loop, duplicate-file blocker, and pro Phone Remote UI.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

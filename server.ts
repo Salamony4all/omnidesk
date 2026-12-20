@@ -577,6 +577,7 @@ export async function startOmniDeskServer(options?: {
     const state = await remotePairing.getPublicState(getRequestOrigin(req), outcome.status);
     res.json({
       ok: outcome.ok,
+      launchedInstaller: Boolean(outcome.launchedInstaller),
       message: outcome.message,
       downloadUrl: outcome.downloadUrl,
       remote: state,
