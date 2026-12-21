@@ -463,6 +463,40 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
       required: ['message'],
     },
   },
+  {
+    name: 'annotate_screen',
+    description:
+      'Draws non-intrusive visual highlights (circles, boxes, arrows, callout labels) directly on the live desktop and Phone Remote view without moving the mouse. Use this to guide or teach the user where to click, or to highlight key elements.',
+    parameters: {
+      type: 'object',
+      properties: {
+        clear: {
+          type: 'boolean',
+          description: 'Set true to clear all active screen highlights.',
+        },
+        annotations: {
+          type: 'array',
+          description: 'Up to 8 visual highlights in normalized 0..1000 screen coordinates.',
+          items: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['circle', 'box', 'arrow', 'callout'] },
+              x: { type: 'number', description: 'Normalized 0..1000 X coordinate.' },
+              y: { type: 'number', description: 'Normalized 0..1000 Y coordinate.' },
+              width: { type: 'number', description: 'Optional 0..1000 width for box/circle.' },
+              height: { type: 'number', description: 'Optional 0..1000 height for box.' },
+              to_x: { type: 'number', description: 'Optional 0..1000 arrow target X.' },
+              to_y: { type: 'number', description: 'Optional 0..1000 arrow target Y.' },
+              label: { type: 'string', description: 'Short callout label.' },
+              color: { type: 'string', enum: ['indigo', 'emerald', 'amber', 'rose', 'sky'] },
+              duration_ms: { type: 'number', description: 'Auto-fade duration in ms (600..15000).' },
+            },
+            required: ['kind', 'x', 'y'],
+          },
+        },
+      },
+    },
+  },
 ];
 
 export function buildGoogleInteractionTools(): Array<Record<string, unknown>> {

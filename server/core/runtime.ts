@@ -11,11 +11,13 @@ import type {
   HostOperatingMode,
   LiveActionStep,
   SafetyPolicy,
+  ScreenAnnotation,
   UpdateState,
   VerificationOutcome,
   VisionSavingsStats,
   WorkerSettings,
 } from '../../shared/types.ts';
+import { sanitizeScreenAnnotations } from '../../shared/live-stream-protocol.ts';
 import {
   formatLiveActionLabel,
   shouldRestoreUserCursor,
@@ -74,7 +76,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.4.14';
+export const OMNIDESK_VERSION = '1.6.0';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -119,6 +121,8 @@ export class OmniDeskRuntime extends EventEmitter {
   private readonly httpPort: number;
   private liveActions: LiveActionStep[] = [];
   private lastAiCursor: AiCursorEvent | null = null;
+  private activeAnnotations: ScreenAnnotation[] = [];
+  private annotationExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   private lastVerification: VerificationOutcome | null = null;
   private updateState: UpdateState;
   private desktopUpdateHandlers: DesktopUpdateHandlers | null = null;
@@ -167,7 +171,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.4.14 — Built-in zero-VPN Cloudflare HTTPS Tunnel (control your PC from anywhere with zero phone app), hardened Gemini mid-loop fallback (fixes 400 missing thought_signature), immediate duplicate-variant file blocking, and one-click Copy Chat / Copy Message / Copy Error buttons.',
+        'OmniDesk MCP v1.6.0 — True 30–60 FPS WebRTC live desktop video streaming powered by Electron hardware encoding with automatic fallback to adaptive WebSocket GPU canvas, instant touch/drag/cursor gliding, and Skydive-style live screen annotations & Guide Mode.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -404,6 +408,7 @@ export class OmniDeskRuntime extends EventEmitter {
       clearTimeout(this.screenBufferTimer);
       this.screenBufferTimer = null;
     }
+    this.clearScreenAnnotations();
     this.screenRingBuffer.clear();
     this.windowsDriver.dispose();
   }
@@ -622,6 +627,45 @@ export class OmniDeskRuntime extends EventEmitter {
     this.lastAiCursor = { ...event };
     this.emit('ai_cursor', event);
     this.broadcast('ai_cursor', event);
+  }
+
+  getActiveAnnotations(nowMs = Date.now()): ScreenAnnotation[] {
+    const live = this.activeAnnotations.filter((a) => Date.parse(a.expiresAt) > nowMs);
+    if (live.length !== this.activeAnnotations.length) {
+      this.activeAnnotations = live;
+    }
+    return live.map((a) => ({ ...a }));
+  }
+
+  setScreenAnnotations(rawAnnotations: unknown): ScreenAnnotation[] {
+    const nowMs = Date.now();
+    const cleaned = sanitizeScreenAnnotations(rawAnnotations, nowMs);
+    this.activeAnnotations = cleaned;
+    if (this.annotationExpiryTimer) {
+      clearTimeout(this.annotationExpiryTimer);
+      this.annotationExpiryTimer = null;
+    }
+    if (cleaned.length > 0) {
+      const maxDur = Math.max(...cleaned.map((a) => a.durationMs));
+      this.annotationExpiryTimer = setTimeout(() => {
+        this.annotationExpiryTimer = null;
+        this.clearScreenAnnotations();
+      }, maxDur + 120);
+    }
+    this.emit('screen_annotations', cleaned);
+    this.broadcast('screen_annotations', cleaned);
+    return this.getActiveAnnotations(nowMs);
+  }
+
+  clearScreenAnnotations(): void {
+    if (this.annotationExpiryTimer) {
+      clearTimeout(this.annotationExpiryTimer);
+      this.annotationExpiryTimer = null;
+    }
+    if (this.activeAnnotations.length === 0) return;
+    this.activeAnnotations = [];
+    this.emit('screen_annotations', []);
+    this.broadcast('screen_annotations', []);
   }
 
   registerDesktopUpdateHandlers(handlers: DesktopUpdateHandlers): void {
@@ -1426,6 +1470,20 @@ export class OmniDeskRuntime extends EventEmitter {
             ok: pauseOutcome.resumed,
             ...pauseOutcome,
           };
+          break;
+        }
+        case 'annotate_screen': {
+          if (args.clear === true) {
+            this.clearScreenAnnotations();
+            result = { ok: true, cleared: true, annotations: [] };
+          } else {
+            const annotations = this.setScreenAnnotations(args.annotations);
+            result = {
+              ok: true,
+              count: annotations.length,
+              annotations,
+            };
+          }
           break;
         }
         case 'run_command': {
@@ -2251,6 +2309,11 @@ function summarizeResult(
     return r.ok
       ? `Human handoff resolved (${r.resolvedBy})${r.choice ? `: "${r.choice}"` : r.reply ? `: "${r.reply}"` : ''}.`
       : 'Human handoff cancelled.';
+  }
+  if (toolName === 'annotate_screen') {
+    if (r.cleared) return 'Cleared on-screen visual guides.';
+    const count = Number(r.count ?? (Array.isArray(r.annotations) ? r.annotations.length : 0));
+    return `Highlighted ${count} area${count === 1 ? '' : 's'} on screen.`;
   }
   if (toolName === 'get_desktop_state') {
     const uiCount = Array.isArray(r.uiTree) ? r.uiTree.length : 0;

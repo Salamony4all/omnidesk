@@ -5,6 +5,7 @@ import express from 'express';
 import type { OmniDeskRuntime } from '../core/runtime.ts';
 import type { RemotePairingManager } from './remote-pairing.ts';
 import { createRemoteControlRouter } from './remote-router.ts';
+import { RemoteLiveStreamHub } from './live-stream-hub.ts';
 
 /**
  * Isolated opt-in LAN HTTP server for Phone Remote Control.
@@ -12,7 +13,8 @@ import { createRemoteControlRouter } from './remote-router.ts';
  * When enabled in desktop/production mode, binds `0.0.0.0:<bridgePort>` (default 3841)
  * and serves ONLY:
  *   1. `/api/remote/*` (strictly authenticated via pairing code / Bearer session token)
- *   2. Static SPA frontend assets and `/remote` route for mobile browsers
+ *   2. `/api/remote/ws` (ticket-authenticated live binary desktop stream & instant input)
+ *   3. Static SPA frontend assets and `/remote` route for mobile browsers
  *
  * The primary OmniDesk MCP server (`127.0.0.1:3840`) — including `/mcp`,
  * `/api/providers`, `/api/settings`, and `/api/remote-admin/*` — stays strictly
@@ -23,6 +25,7 @@ export class RemoteBridgeServer {
   private readonly pairing: RemotePairingManager;
   private readonly distDir: string;
   private server: http.Server | null = null;
+  private liveStreamHub: RemoteLiveStreamHub | null = null;
   private startPromise: Promise<void> | null = null;
 
   constructor(options: {
@@ -66,9 +69,11 @@ export class RemoteBridgeServer {
       app.use(express.static(this.distDir, { index: false }));
     }
 
-    // Redirect root of the LAN bridge directly to `/remote` so phones always land on the mobile console
-    app.get('/', (_req, res) => {
-      res.redirect('/remote');
+    // Redirect root of the LAN bridge directly to `/remote` (preserving ?pair=... query params)
+    app.get('/', (req, res) => {
+      const qIdx = req.originalUrl.indexOf('?');
+      const qs = qIdx >= 0 ? req.originalUrl.slice(qIdx) : '';
+      res.redirect(`/remote${qs}`);
     });
 
     app.get(/^\/remote(?:\/.*)?$/, (_req, res) => {
@@ -90,10 +95,22 @@ export class RemoteBridgeServer {
 
     const port = this.pairing.getBridgePort();
     const server = http.createServer(app);
+    const liveStreamHub = new RemoteLiveStreamHub({
+      runtime: this.runtime,
+      pairing: this.pairing,
+    });
+
+    server.on('upgrade', (request, socket, head) => {
+      const handled = liveStreamHub.handleUpgrade(request, socket, head);
+      if (!handled) {
+        socket.destroy();
+      }
+    });
 
     await new Promise<void>((resolve, reject) => {
       const onError = (err: NodeJS.ErrnoException) => {
         server.off('listening', onListening);
+        void liveStreamHub.close().catch(() => {});
         this.pairing.setBridgeStatus(
           false,
           err.code === 'EADDRINUSE'
@@ -104,7 +121,12 @@ export class RemoteBridgeServer {
       };
       const onListening = () => {
         server.off('error', onError);
+        const addr = server.address();
+        if (addr && typeof addr === 'object' && addr.port > 0) {
+          this.pairing.setBridgePort(addr.port);
+        }
         this.server = server;
+        this.liveStreamHub = liveStreamHub;
         this.pairing.setBridgeStatus(true, null);
         resolve();
       };
@@ -115,6 +137,11 @@ export class RemoteBridgeServer {
   }
 
   async stop(): Promise<void> {
+    const hub = this.liveStreamHub;
+    this.liveStreamHub = null;
+    if (hub) {
+      await hub.close().catch(() => {});
+    }
     const srv = this.server;
     this.server = null;
     this.pairing.setBridgeStatus(false, null);

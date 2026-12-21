@@ -4,6 +4,7 @@ import {
   LogOut,
   MessageSquare,
   Monitor,
+  MonitorOff,
   Moon,
   MousePointerClick,
   OctagonX,
@@ -21,11 +22,28 @@ import type {
   ChatStreamItem,
   LiveActionStep,
   PairedRemoteDevice,
+  RemoteStreamMode,
   RuntimeMode,
+  ScreenAnnotation,
   VisionSavingsStats,
 } from '../../shared/types.ts';
-import { computeRemoteScreenPollMs } from '../../shared/remote-ui-utils.ts';
-import { RemoteScreenStage, type ScreenFrameState } from './RemoteScreenStage.tsx';
+import { decodeLiveFramePacket } from '../../shared/live-stream-protocol.ts';
+import {
+  buildDefaultRtcIceServers,
+  RTC_CONNECT_TIMEOUT_MS,
+  type WebRtcIceCandidatePayload,
+} from '../../shared/webrtc-protocol.ts';
+import {
+  computeNextScreenToggleState,
+  computeRemoteScreenPollMs,
+  resolveRemoteTransportBadge,
+  type RemotePortraitPane,
+} from '../../shared/remote-ui-utils.ts';
+import {
+  RemoteScreenStage,
+  type RemoteAiCursorState,
+  type ScreenFrameState,
+} from './RemoteScreenStage.tsx';
 
 interface RemoteBootstrapPayload {
   ok: boolean;
@@ -43,11 +61,11 @@ interface RemoteBootstrapPayload {
   visionStats: VisionSavingsStats;
 }
 
-type PortraitPane = 'split' | 'screen' | 'chat';
 type RemoteTheme = 'light' | 'dark';
 
 const REMOTE_SESSION_KEY = 'omnidesk_remote_tab_session_v1';
 const REMOTE_THEME_KEY = 'omnidesk_remote_theme';
+const REMOTE_STREAM_MODE_KEY = 'omnidesk_remote_stream_mode';
 
 const QUICK_PROMPTS = [
   "What's on my screen right now?",
@@ -98,6 +116,16 @@ function detectInitialRemoteTheme(): RemoteTheme {
   return 'light';
 }
 
+function detectInitialStreamMode(): RemoteStreamMode {
+  try {
+    const saved = window.localStorage.getItem(REMOTE_STREAM_MODE_KEY);
+    if (saved === 'fluid' || saved === 'balanced' || saved === 'saver') return saved;
+  } catch {
+    // Ignore
+  }
+  return 'fluid';
+}
+
 export function PhoneRemoteView() {
   const initialSession = typeof window !== 'undefined' ? readTabSession() : null;
 
@@ -105,6 +133,7 @@ export function PhoneRemoteView() {
   const [authToken, setAuthToken] = useState<string | null>(initialSession?.token ?? null);
   const [device, setDevice] = useState<PairedRemoteDevice | null>(initialSession?.device ?? null);
   const [theme, setTheme] = useState<RemoteTheme>(detectInitialRemoteTheme);
+  const [streamMode, setStreamMode] = useState<RemoteStreamMode>(detectInitialStreamMode);
   const [pairingCodeInput, setPairingCodeInput] = useState('');
   const [deviceLabelInput, setDeviceLabelInput] = useState('');
   const [pairingBusy, setPairingBusy] = useState(false);
@@ -112,13 +141,24 @@ export function PhoneRemoteView() {
   const [remoteEnabledOnHost, setRemoteEnabledOnHost] = useState<boolean | null>(null);
 
   const [boot, setBoot] = useState<RemoteBootstrapPayload | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [wsFallbackActive, setWsFallbackActive] = useState(false);
   const [connectedSse, setConnectedSse] = useState(false);
-  const [portraitPane, setPortraitPane] = useState<PortraitPane>('split');
+  const [rtcStream, setRtcStream] = useState<MediaStream | null>(null);
+  const [rtcConnected, setRtcConnected] = useState(false);
+  const [isWideLayout, setIsWideLayout] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 768px)').matches
+      : false,
+  );
+  const [portraitPane, setPortraitPane] = useState<RemotePortraitPane>('chat');
   const [fullscreenScreen, setFullscreenScreen] = useState(false);
-  const [screenStreaming, setScreenStreaming] = useState(true);
+  const [screenStreaming, setScreenStreaming] = useState(false);
   const [screenZoom, setScreenZoom] = useState(1);
   const [screenFrame, setScreenFrame] = useState<ScreenFrameState | null>(null);
   const [screenNotice, setScreenNotice] = useState<string | null>(null);
+  const [annotations, setAnnotations] = useState<ScreenAnnotation[]>([]);
+  const [aiCursor, setAiCursor] = useState<RemoteAiCursorState | null>(null);
   const [touchBusy, setTouchBusy] = useState(false);
   const [touchFeedback, setTouchFeedback] = useState<string | null>(null);
 
@@ -128,16 +168,132 @@ export function PhoneRemoteView() {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const tokenRef = useRef<string | null>(authToken);
+  const wsRef = useRef<WebSocket | null>(null);
+  const rtcPcRef = useRef<RTCPeerConnection | null>(null);
+  const rtcPeerIdRef = useRef<string | null>(null);
+  const rtcPendingIceRef = useRef<WebRtcIceCandidatePayload[]>([]);
+  const rtcConnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rtcConnectedRef = useRef<boolean>(false);
+  const rttMsRef = useRef<number>(0);
+  const inputSeqRef = useRef<number>(0);
+  const aiCursorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastScreenEtagRef = useRef<string | null>(null);
   const lastObjectUrlRef = useRef<string | null>(null);
   const unchangedStreakRef = useRef<number>(0);
   const recentInteractionUntilRef = useRef<number>(0);
   const activeTaskRef = useRef<boolean>(false);
+  const wasStreamingRef = useRef<boolean>(false);
+  const streamConfigRef = useRef({
+    mode: streamMode,
+    paused: !screenStreaming,
+    fullscreen: fullscreenScreen,
+    zoom: screenZoom,
+  });
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     tokenRef.current = authToken;
   }, [authToken]);
+
+  useEffect(() => {
+    rtcConnectedRef.current = rtcConnected;
+  }, [rtcConnected]);
+
+  const teardownRtc = useCallback((notifyServer: boolean) => {
+    if (rtcConnectTimerRef.current) {
+      clearTimeout(rtcConnectTimerRef.current);
+      rtcConnectTimerRef.current = null;
+    }
+    const pc = rtcPcRef.current;
+    rtcPcRef.current = null;
+    rtcPeerIdRef.current = null;
+    rtcPendingIceRef.current = [];
+    if (pc) {
+      try {
+        pc.ontrack = null;
+        pc.onicecandidate = null;
+        pc.oniceconnectionstatechange = null;
+        pc.onconnectionstatechange = null;
+        pc.close();
+      } catch {
+        // Ignore
+      }
+    }
+    setRtcStream(null);
+    setRtcConnected(false);
+    const ws = wsRef.current;
+    if (notifyServer && ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'rtc_stop' }));
+      ws.send(JSON.stringify({ type: 'stream_config', webrtcActive: false, forceFrame: true }));
+    }
+  }, []);
+
+  const requestWebRtc = useCallback(
+    (socket: WebSocket | null) => {
+      if (
+        !socket ||
+        socket.readyState !== WebSocket.OPEN ||
+        typeof RTCPeerConnection === 'undefined' ||
+        streamConfigRef.current.paused ||
+        (typeof document !== 'undefined' && document.hidden)
+      ) {
+        return;
+      }
+      teardownRtc(false);
+      socket.send(
+        JSON.stringify({
+          type: 'rtc_request',
+          mode: streamConfigRef.current.mode,
+        }),
+      );
+      rtcConnectTimerRef.current = setTimeout(() => {
+        if (!rtcConnectedRef.current) {
+          teardownRtc(true);
+        }
+      }, RTC_CONNECT_TIMEOUT_MS);
+    },
+    [teardownRtc],
+  );
+
+  useEffect(() => {
+    const justStartedStreaming = screenStreaming && !wasStreamingRef.current;
+    wasStreamingRef.current = screenStreaming;
+    streamConfigRef.current = {
+      mode: streamMode,
+      paused: !screenStreaming,
+      fullscreen: fullscreenScreen,
+      zoom: screenZoom,
+    };
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(
+        JSON.stringify({
+          type: 'stream_config',
+          mode: streamMode,
+          paused: !screenStreaming || Boolean(document.hidden),
+          fullscreen: fullscreenScreen,
+          zoom: screenZoom,
+          webrtcActive: rtcConnectedRef.current && screenStreaming,
+          ...(justStartedStreaming ? { forceFrame: true } : {}),
+        }),
+      );
+      if (!screenStreaming) {
+        teardownRtc(true);
+      } else if (justStartedStreaming && !rtcConnectedRef.current) {
+        requestWebRtc(ws);
+      } else if (rtcConnectedRef.current) {
+        ws.send(JSON.stringify({ type: 'rtc_config', mode: streamMode }));
+      }
+    }
+  }, [streamMode, screenStreaming, fullscreenScreen, screenZoom, teardownRtc, requestWebRtc]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(REMOTE_STREAM_MODE_KEY, streamMode);
+    } catch {
+      // Ignore
+    }
+  }, [streamMode]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -148,24 +304,51 @@ export function PhoneRemoteView() {
     }
   }, [theme]);
 
-  // Revoke previous Blob object URL on unmount so mobile browsers never leak frame memory
+  // Track portrait vs. landscape viewport cleanly so only ONE RemoteScreenStage
+  // (<video>/<canvas> decoder) is ever mounted at a time.
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 768px)');
+    const onChange = (ev: MediaQueryListEvent) => setIsWideLayout(ev.matches);
+    setIsWideLayout(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  // Revoke previous Blob object URL & cursor timer on unmount
   useEffect(() => {
     return () => {
       if (lastObjectUrlRef.current) {
         URL.revokeObjectURL(lastObjectUrlRef.current);
         lastObjectUrlRef.current = null;
       }
+      if (aiCursorTimerRef.current) {
+        clearTimeout(aiCursorTimerRef.current);
+        aiCursorTimerRef.current = null;
+      }
     };
   }, []);
 
-  const clearAuthSession = useCallback((reason?: string) => {
-    clearTabSession();
-    setAuthToken(null);
-    setBoot(null);
-    setDevice(null);
-    setFullscreenScreen(false);
-    if (reason) setPairingError(reason);
-  }, []);
+  const clearAuthSession = useCallback(
+    (reason?: string) => {
+      teardownRtc(false);
+      clearTabSession();
+      setAuthToken(null);
+      setBoot(null);
+      setDevice(null);
+      setAnnotations([]);
+      setAiCursor(null);
+      setWsConnected(false);
+      setWsFallbackActive(false);
+      setScreenStreaming(false);
+      setPortraitPane('chat');
+      setFullscreenScreen(false);
+      setScreenFrame(null);
+      setScreenNotice(null);
+      if (reason) setPairingError(reason);
+    },
+    [teardownRtc],
+  );
 
   const exchangeCode = useCallback(async (rawCode: string, label?: string) => {
     const cleaned = rawCode.trim();
@@ -193,7 +376,7 @@ export function PhoneRemoteView() {
       setPairingCodeInput('');
     } catch {
       setPairingError(
-        'Unable to reach your PC. Make sure both devices are on the same Wi-Fi or Tailscale.',
+        'Unable to reach your PC. Make sure both devices are on the same Wi-Fi, Tailscale, or tunnel.',
       );
     } finally {
       setPairingBusy(false);
@@ -256,7 +439,36 @@ export function PhoneRemoteView() {
     }
   }, [remoteFetch]);
 
-  // Binary JPEG + ETag 304 zero-byte screen fetch
+  const applyRuntimeEvent = useCallback((eventName: string, data: unknown) => {
+    if (eventName === 'arbiter') {
+      const arbiter = data as ArbiterState;
+      setBoot((prev) => (prev ? { ...prev, arbiter } : prev));
+    } else if (eventName === 'message') {
+      const msg = data as ChatStreamItem;
+      setBoot((prev) => {
+        if (!prev) return prev;
+        if (prev.messages.some((m) => m.id === msg.id)) return prev;
+        return { ...prev, messages: [...prev.messages.slice(-79), msg] };
+      });
+    } else if (eventName === 'actions') {
+      const recentActions = data as LiveActionStep[];
+      setBoot((prev) => (prev ? { ...prev, recentActions } : prev));
+    } else if (eventName === 'vision_stats') {
+      const visionStats = data as VisionSavingsStats;
+      setBoot((prev) => (prev ? { ...prev, visionStats } : prev));
+    } else if (eventName === 'screen_annotations') {
+      setAnnotations(Array.isArray(data) ? (data as ScreenAnnotation[]) : []);
+    } else if (eventName === 'ai_cursor' && data && typeof data === 'object') {
+      const cursorObj = data as { x?: number; y?: number; action?: string };
+      if (typeof cursorObj.x === 'number' && typeof cursorObj.y === 'number') {
+        setAiCursor({ x: cursorObj.x, y: cursorObj.y, action: cursorObj.action });
+        if (aiCursorTimerRef.current) clearTimeout(aiCursorTimerRef.current);
+        aiCursorTimerRef.current = setTimeout(() => setAiCursor(null), 2200);
+      }
+    }
+  }, []);
+
+  // HTTP fallback binary JPEG + ETag 304 zero-byte screen fetch (used only when WS is unavailable)
   const fetchScreenFrame = useCallback(
     async (force = false) => {
       if (!tokenRef.current) return;
@@ -324,7 +536,7 @@ export function PhoneRemoteView() {
     [remoteFetch, fullscreenScreen, screenZoom],
   );
 
-  // Track whether an AI task is currently active so adaptive polling speeds up automatically
+  // Track whether an AI task is currently active
   const runningSteps = (boot?.recentActions ?? []).filter((a) => a.status === 'running');
   const taskRunning =
     boot?.arbiter?.activeController === 'text_chat' ||
@@ -334,14 +546,343 @@ export function PhoneRemoteView() {
     activeTaskRef.current = taskRunning;
   }, [taskRunning]);
 
-  // Scoped bootstrap + SSE stream with automatic state resync on reconnect & phone tab wake
+  // Primary bidirectional WebSocket stream (`/api/remote/ws?ticket=...`)
+  // Delivers binary JPEG frames, low-latency input, RTT measurement, and all live runtime events.
   useEffect(() => {
     if (!authToken) return;
+    let cancelled = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+    const cleanupTimers = () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+    };
+
+    const connectWs = async (resyncAfterConnect: boolean) => {
+      if (cancelled || !tokenRef.current) return;
+      try {
+        const ticketRes = await remoteFetch('/api/remote/sse-ticket', { method: 'POST' });
+        const ticketData = await ticketRes.json();
+        if (cancelled || !ticketData.ok || !ticketData.ticket) {
+          if (!cancelled) setWsFallbackActive(true);
+          return;
+        }
+
+        const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const startPaused = streamConfigRef.current.paused || Boolean(document.hidden);
+        const socket = new WebSocket(
+          `${wsProto}//${window.location.host}/api/remote/ws?ticket=${encodeURIComponent(String(ticketData.ticket))}${startPaused ? '&paused=1' : ''}`,
+        );
+        socket.binaryType = 'arraybuffer';
+        ws = socket;
+        wsRef.current = socket;
+
+        socket.onopen = () => {
+          if (cancelled) {
+            socket.close();
+            return;
+          }
+          setWsConnected(true);
+          setWsFallbackActive(false);
+          const cfg = streamConfigRef.current;
+          const pausedNow = cfg.paused || Boolean(document.hidden);
+          socket.send(
+            JSON.stringify({
+              type: 'stream_config',
+              mode: cfg.mode,
+              paused: pausedNow,
+              fullscreen: cfg.fullscreen,
+              zoom: cfg.zoom,
+              forceFrame: !pausedNow,
+            }),
+          );
+          if (resyncAfterConnect) {
+            void loadBootstrap();
+          }
+          pingTimer = setInterval(() => {
+            if (socket.readyState === WebSocket.OPEN) {
+              socket.send(
+                JSON.stringify({
+                  type: 'ping',
+                  ts: Date.now(),
+                  rttMs: rttMsRef.current,
+                }),
+              );
+            }
+          }, 4000);
+        };
+
+        socket.onmessage = (ev) => {
+          if (cancelled) return;
+          if (ev.data instanceof ArrayBuffer) {
+            const decoded = decodeLiveFramePacket(ev.data);
+            if (!decoded) return;
+            setScreenFrame({
+              seq: decoded.meta.seq,
+              bytes: decoded.jpegBytes,
+              mimeType: decoded.meta.mimeType,
+              width: decoded.meta.width,
+              height: decoded.meta.height,
+              activeWindow: decoded.meta.activeWindow,
+              timestamp: decoded.meta.timestamp,
+              hash: decoded.meta.hash,
+            });
+            setScreenNotice(null);
+            return;
+          }
+
+          if (typeof ev.data !== 'string') return;
+          try {
+            const msg = JSON.parse(ev.data) as Record<string, unknown>;
+            if (msg.type === 'stream_hello') {
+              if (Array.isArray(msg.annotations)) {
+                setAnnotations(msg.annotations as ScreenAnnotation[]);
+              }
+              if (msg.webrtcSupported === true && !streamConfigRef.current.paused) {
+                requestWebRtc(socket);
+              }
+            } else if (msg.type === 'rtc_offer' && typeof msg.sdp === 'string' && typeof msg.peerId === 'string') {
+              const peerId = msg.peerId;
+              const offerSdp = msg.sdp;
+              void (async () => {
+                if (typeof RTCPeerConnection === 'undefined') return;
+                teardownRtc(false);
+                rtcConnectTimerRef.current = setTimeout(() => {
+                  if (!rtcConnectedRef.current) {
+                    teardownRtc(true);
+                  }
+                }, RTC_CONNECT_TIMEOUT_MS);
+                const pc = new RTCPeerConnection({
+                  iceServers: buildDefaultRtcIceServers(true),
+                });
+                rtcPcRef.current = pc;
+                rtcPeerIdRef.current = peerId;
+
+                const markRtcLive = () => {
+                  if (rtcConnectTimerRef.current) {
+                    clearTimeout(rtcConnectTimerRef.current);
+                    rtcConnectTimerRef.current = null;
+                  }
+                  setRtcConnected(true);
+                  setScreenNotice(null);
+                  if (socket.readyState === WebSocket.OPEN) {
+                    socket.send(JSON.stringify({ type: 'stream_config', webrtcActive: true }));
+                  }
+                };
+
+                pc.ontrack = (trackEv) => {
+                  const incomingStream =
+                    trackEv.streams && trackEv.streams[0]
+                      ? trackEv.streams[0]
+                      : new MediaStream([trackEv.track]);
+                  setRtcStream(incomingStream);
+                  setScreenNotice(null);
+                  if (
+                    pc.connectionState === 'connected' ||
+                    pc.iceConnectionState === 'connected' ||
+                    pc.iceConnectionState === 'completed'
+                  ) {
+                    markRtcLive();
+                  }
+                };
+
+                pc.onicecandidate = (iceEv) => {
+                  if (iceEv.candidate && socket.readyState === WebSocket.OPEN) {
+                    const json = iceEv.candidate.toJSON();
+                    socket.send(
+                      JSON.stringify({
+                        type: 'rtc_ice',
+                        peerId,
+                        candidate: {
+                          candidate: json.candidate ?? '',
+                          sdpMid: json.sdpMid ?? null,
+                          sdpMLineIndex: json.sdpMLineIndex ?? null,
+                          usernameFragment: json.usernameFragment ?? null,
+                        },
+                      }),
+                    );
+                  }
+                };
+
+                pc.oniceconnectionstatechange = () => {
+                  if (
+                    pc.iceConnectionState === 'connected' ||
+                    pc.iceConnectionState === 'completed'
+                  ) {
+                    markRtcLive();
+                  } else if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+                    teardownRtc(true);
+                  }
+                };
+
+                pc.onconnectionstatechange = () => {
+                  if (pc.connectionState === 'connected') {
+                    markRtcLive();
+                  } else if (
+                    pc.connectionState === 'failed' ||
+                    pc.connectionState === 'closed' ||
+                    pc.connectionState === 'disconnected'
+                  ) {
+                    teardownRtc(true);
+                  }
+                };
+
+                try {
+                  await pc.setRemoteDescription({ type: 'offer', sdp: offerSdp });
+                  const queued = rtcPendingIceRef.current.splice(0);
+                  for (const cand of queued) {
+                    await pc.addIceCandidate(cand).catch(() => {});
+                  }
+                  const answer = await pc.createAnswer();
+                  await pc.setLocalDescription(answer);
+                  if (answer.sdp && socket.readyState === WebSocket.OPEN) {
+                    socket.send(
+                      JSON.stringify({
+                        type: 'rtc_answer',
+                        peerId,
+                        sdp: answer.sdp,
+                      }),
+                    );
+                  }
+                } catch {
+                  teardownRtc(true);
+                }
+              })();
+            } else if (msg.type === 'rtc_ice' && msg.candidate && typeof msg.candidate === 'object') {
+              const cand = msg.candidate as WebRtcIceCandidatePayload;
+              const pc = rtcPcRef.current;
+              if (!pc || !pc.remoteDescription) {
+                rtcPendingIceRef.current.push(cand);
+              } else {
+                void pc.addIceCandidate(cand).catch(() => {});
+              }
+            } else if (msg.type === 'rtc_unavailable' || msg.type === 'rtc_closed') {
+              teardownRtc(false);
+              if (socket.readyState === WebSocket.OPEN) {
+                socket.send(
+                  JSON.stringify({ type: 'stream_config', webrtcActive: false, forceFrame: true }),
+                );
+              }
+            } else if (msg.type === 'pong') {
+              const sentTs = Number(msg.ts);
+              if (Number.isFinite(sentTs)) {
+                rttMsRef.current = Math.max(1, Math.min(2000, Date.now() - sentTs));
+              }
+            } else if (msg.type === 'stream_notice') {
+              setScreenNotice(String(msg.message || ''));
+            } else if (msg.type === 'event' && typeof msg.event === 'string') {
+              applyRuntimeEvent(msg.event, msg.data);
+            } else if (msg.type === 'input_ack') {
+              if (msg.ok === false && typeof msg.error === 'string') {
+                setActionError(msg.error);
+              }
+            } else if (msg.type === 'revoked') {
+              teardownRtc(false);
+              socket.close();
+              clearAuthSession('Disconnected by host PC.');
+            }
+          } catch {
+            // Ignore malformed JSON control frames
+          }
+        };
+
+        socket.onclose = (ev) => {
+          if (wsRef.current === socket) {
+            wsRef.current = null;
+          }
+          if (pingTimer) {
+            clearInterval(pingTimer);
+            pingTimer = null;
+          }
+          teardownRtc(false);
+          if (cancelled) return;
+          setWsConnected(false);
+          if (ev.code === 4001) {
+            clearAuthSession('Disconnected by host PC.');
+            return;
+          }
+          setWsFallbackActive(true);
+          reconnectTimer = setTimeout(() => {
+            void connectWs(true);
+          }, 2500);
+        };
+
+        socket.onerror = () => {
+          // Let onclose handle cleanup, fallback activation, and retry
+        };
+      } catch {
+        if (!cancelled) {
+          setWsConnected(false);
+          setWsFallbackActive(true);
+          reconnectTimer = setTimeout(() => {
+            void connectWs(true);
+          }, 3000);
+        }
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (cancelled || !tokenRef.current) return;
+      const socket = wsRef.current;
+      const cfg = streamConfigRef.current;
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(
+          JSON.stringify({
+            type: 'stream_config',
+            paused: cfg.paused || Boolean(document.hidden),
+            forceFrame: !document.hidden && !rtcConnectedRef.current,
+          }),
+        );
+        if (document.hidden) {
+          teardownRtc(true);
+        } else if (!cfg.paused && !rtcConnectedRef.current) {
+          requestWebRtc(socket);
+        }
+      }
+      if (!document.hidden) {
+        void loadBootstrap();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    void loadBootstrap();
+    void connectWs(false);
+
+    return () => {
+      cancelled = true;
+      cleanupTimers();
+      teardownRtc(false);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      setWsConnected(false);
+      if (ws) {
+        ws.onclose = null;
+        ws.close();
+      }
+      if (wsRef.current === ws) {
+        wsRef.current = null;
+      }
+    };
+  }, [authToken, remoteFetch, loadBootstrap, applyRuntimeEvent, clearAuthSession, teardownRtc, requestWebRtc]);
+
+  // Fallback SSE stream (activates ONLY when WebSocket is unavailable)
+  useEffect(() => {
+    if (!authToken || wsConnected || !wsFallbackActive) {
+      setConnectedSse(false);
+      return;
+    }
     let cancelled = false;
     let es: EventSource | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const connectSse = async (resyncAfterConnect: boolean) => {
+    const connectSse = async () => {
       if (cancelled || !tokenRef.current) return;
       try {
         const ticketRes = await remoteFetch('/api/remote/sse-ticket', { method: 'POST' });
@@ -353,36 +894,25 @@ export function PhoneRemoteView() {
         );
 
         es.onopen = () => {
-          if (cancelled) return;
-          setConnectedSse(true);
-          if (resyncAfterConnect) {
-            void loadBootstrap();
-          }
+          if (!cancelled) setConnectedSse(true);
         };
 
-        es.addEventListener('arbiter', (ev) => {
-          const arbiter = JSON.parse((ev as MessageEvent).data) as ArbiterState;
-          setBoot((prev) => (prev ? { ...prev, arbiter } : prev));
-        });
-
-        es.addEventListener('message', (ev) => {
-          const msg = JSON.parse((ev as MessageEvent).data) as ChatStreamItem;
-          setBoot((prev) => {
-            if (!prev) return prev;
-            if (prev.messages.some((m) => m.id === msg.id)) return prev;
-            return { ...prev, messages: [...prev.messages.slice(-79), msg] };
+        for (const evName of [
+          'arbiter',
+          'message',
+          'actions',
+          'vision_stats',
+          'screen_annotations',
+          'ai_cursor',
+        ]) {
+          es.addEventListener(evName, (ev) => {
+            try {
+              applyRuntimeEvent(evName, JSON.parse((ev as MessageEvent).data));
+            } catch {
+              // Ignore malformed payload
+            }
           });
-        });
-
-        es.addEventListener('actions', (ev) => {
-          const recentActions = JSON.parse((ev as MessageEvent).data) as LiveActionStep[];
-          setBoot((prev) => (prev ? { ...prev, recentActions } : prev));
-        });
-
-        es.addEventListener('vision_stats', (ev) => {
-          const visionStats = JSON.parse((ev as MessageEvent).data) as VisionSavingsStats;
-          setBoot((prev) => (prev ? { ...prev, visionStats } : prev));
-        });
+        }
 
         es.addEventListener('revoked', () => {
           es?.close();
@@ -395,39 +925,27 @@ export function PhoneRemoteView() {
           es?.close();
           es = null;
           reconnectTimer = setTimeout(() => {
-            void connectSse(true);
+            void connectSse();
           }, 2500);
         };
       } catch {
-        if (!cancelled) {
-          setConnectedSse(false);
-        }
+        if (!cancelled) setConnectedSse(false);
       }
     };
 
-    const onVisibilityChange = () => {
-      if (!document.hidden && !cancelled && tokenRef.current) {
-        void loadBootstrap();
-        void fetchScreenFrame(false);
-      }
-    };
-
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    void loadBootstrap();
-    void connectSse(false);
+    void connectSse();
 
     return () => {
       cancelled = true;
       setConnectedSse(false);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
       es?.close();
       if (reconnectTimer) clearTimeout(reconnectTimer);
     };
-  }, [authToken, remoteFetch, loadBootstrap, fetchScreenFrame, clearAuthSession]);
+  }, [authToken, wsConnected, wsFallbackActive, remoteFetch, applyRuntimeEvent, clearAuthSession]);
 
-  // Adaptive live screen polling (pauses completely when phone tab is hidden)
+  // Fallback adaptive HTTP screen polling (activates ONLY when WebSocket is unavailable)
   useEffect(() => {
-    if (!authToken || !screenStreaming || boot?.noVision) return;
+    if (!authToken || !screenStreaming || boot?.noVision || wsConnected || !wsFallbackActive) return;
     let active = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -467,18 +985,52 @@ export function PhoneRemoteView() {
       document.removeEventListener('visibilitychange', onVisible);
       if (timer) clearTimeout(timer);
     };
-  }, [authToken, screenStreaming, boot?.noVision, fetchScreenFrame]);
+  }, [authToken, screenStreaming, boot?.noVision, wsConnected, wsFallbackActive, fetchScreenFrame]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [boot?.messages.length]);
 
+  const sendPointerMove = useCallback((x: number, y: number) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'input', action: 'move', x, y }));
+    }
+  }, []);
+
+  const handleRefreshFrame = useCallback(() => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'stream_config', forceFrame: true }));
+      return;
+    }
+    void fetchScreenFrame(true);
+  }, [fetchScreenFrame]);
+
   const sendTouchAction = useCallback(
     async (payload: Record<string, unknown>, label: string) => {
-      setTouchBusy(true);
       setActionError(null);
       recentInteractionUntilRef.current = Date.now() + 3500;
       unchangedStreakRef.current = 0;
+
+      // Instant bidirectional WebSocket input path (<30ms, zero HTTP overhead)
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        inputSeqRef.current += 1;
+        ws.send(
+          JSON.stringify({
+            type: 'input',
+            seq: inputSeqRef.current,
+            ...payload,
+          }),
+        );
+        setTouchFeedback(label);
+        setTimeout(() => setTouchFeedback((prev) => (prev === label ? null : prev)), 1400);
+        return;
+      }
+
+      // Automatic HTTP fallback when WebSocket is disconnected
+      setTouchBusy(true);
       try {
         const res = await remoteFetch('/api/remote/touch', {
           method: 'POST',
@@ -491,7 +1043,7 @@ export function PhoneRemoteView() {
         }
         setTouchFeedback(label);
         setTimeout(() => setTouchFeedback((prev) => (prev === label ? null : prev)), 1500);
-        setTimeout(() => void fetchScreenFrame(true), 280);
+        setTimeout(() => void fetchScreenFrame(true), 240);
       } catch (err) {
         if (err instanceof Error && err.message !== 'Unauthorized') {
           setActionError(err.message);
@@ -598,8 +1150,8 @@ export function PhoneRemoteView() {
                 <h1 className="font-display text-base font-semibold tracking-tight truncate">
                   OmniDesk Phone Remote
                 </h1>
-                <p className="text-xs text-zinc-500 truncate">
-                  Pair over local Wi-Fi or Tailscale
+                <p className="text-xs text-zinc-500 leading-snug">
+                  Wi-Fi, Tailscale, or HTTPS tunnel
                 </p>
               </div>
             </div>
@@ -690,23 +1242,58 @@ export function PhoneRemoteView() {
 
   const arbiter = boot?.arbiter;
   const hardStopped = Boolean(arbiter?.hardStopped);
+  const streamTransport: 'webrtc' | 'ws' | 'http' = rtcConnected
+    ? 'webrtc'
+    : wsConnected
+      ? 'ws'
+      : 'http';
+  const transportBadge = resolveRemoteTransportBadge({
+    screenStreaming,
+    rtcConnected,
+    wsConnected,
+    connectedSse,
+  });
   const visibleMessages = (boot?.messages ?? []).filter((m) => m.text?.trim() || m.toolCall);
 
-  const screenSection = (
+  const handleToggleScreenStreaming = () => {
+    const next = computeNextScreenToggleState({ screenStreaming });
+    setScreenStreaming(next.screenStreaming);
+    setPortraitPane(next.portraitPane);
+    setFullscreenScreen(next.fullscreenScreen);
+    if (!next.screenStreaming) {
+      setScreenNotice(null);
+    }
+  };
+
+  const screenSection = screenStreaming ? (
     <RemoteScreenStage
       screenFrame={screenFrame}
+      rtcStream={rtcStream}
       screenNotice={screenNotice}
       screenStreaming={screenStreaming}
+      streamMode={streamMode}
+      streamTransport={streamTransport}
+      transportBadge={transportBadge}
+      compactLandscape={isWideLayout}
+      annotations={annotations}
+      aiCursor={aiCursor}
       touchBusy={touchBusy}
       touchFeedback={touchFeedback}
       fullscreen={fullscreenScreen}
       onToggleFullscreen={setFullscreenScreen}
-      onToggleStreaming={() => setScreenStreaming((v) => !v)}
-      onRefreshFrame={() => void fetchScreenFrame(true)}
+      onToggleStreaming={handleToggleScreenStreaming}
+      onChangeStreamMode={setStreamMode}
+      onRefreshFrame={() => {
+        if (!rtcConnected && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          requestWebRtc(wsRef.current);
+        }
+        handleRefreshFrame();
+      }}
       onZoomChange={setScreenZoom}
+      onSendPointerMove={sendPointerMove}
       onSendTouchAction={sendTouchAction}
     />
-  );
+  ) : null;
 
   const approvalsAndChat = (
     <div className="space-y-3">
@@ -820,7 +1407,9 @@ export function PhoneRemoteView() {
         {visibleMessages.length === 0 ? (
           <div className="py-4 text-center space-y-2.5">
             <p className="text-xs text-zinc-500">
-              Send a task to your PC or control it directly on the live screen.
+              {screenStreaming
+                ? 'Send a task to your PC or control it directly on the live screen.'
+                : 'Send a task to your PC, or tap Stream Screen to view and control your desktop live.'}
             </p>
             <div className="flex flex-col gap-2">
               {QUICK_PROMPTS.map((q) => (
@@ -926,7 +1515,12 @@ export function PhoneRemoteView() {
   );
 
   return (
-    <div className="h-[100dvh] flex flex-col bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 overflow-hidden">
+    <div
+      data-testid="phone-remote-root"
+      data-stream-transport={streamTransport}
+      data-screen-streaming={screenStreaming ? 'on' : 'off'}
+      className="h-[100dvh] flex flex-col bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 overflow-hidden"
+    >
       {/* Compact Sticky Mobile Header */}
       <header className="shrink-0 bg-white dark:bg-[#111114] border-b border-zinc-200/80 dark:border-white/[0.08] px-3.5 py-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -934,14 +1528,28 @@ export function PhoneRemoteView() {
             className={`w-2.5 h-2.5 rounded-full shrink-0 ${
               hardStopped
                 ? 'bg-red-500'
-                : connectedSse
+                : wsConnected
                   ? 'bg-emerald-500'
                   : 'bg-amber-500'
             }`}
             aria-hidden="true"
           />
           <div className="min-w-0">
-            <div className="text-xs font-semibold truncate">OmniDesk Remote</div>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xs font-semibold truncate">OmniDesk Remote</span>
+              {isWideLayout && (
+                <span
+                  data-testid="remote-header-transport"
+                  className={`text-[11px] font-medium shrink-0 ${
+                    transportBadge.tone === 'amber'
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {transportBadge.label}
+                </span>
+              )}
+            </div>
             <div className="text-[11px] text-zinc-500 font-mono truncate">
               {boot ? boot.activeModel || 'Connected' : 'Connecting...'} · {device?.label || 'Phone'}
             </div>
@@ -949,6 +1557,34 @@ export function PhoneRemoteView() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {isWideLayout && (
+            <button
+              type="button"
+              data-testid="toggle-screen-stream-btn"
+              aria-pressed={screenStreaming}
+              aria-label={
+                screenStreaming ? 'Stop live PC screen stream' : 'Start live PC screen stream'
+              }
+              onClick={handleToggleScreenStreaming}
+              className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-xl text-xs font-semibold border transition-colors ${
+                screenStreaming
+                  ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+                  : 'bg-zinc-900 text-white border-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:border-zinc-100 dark:hover:bg-white'
+              }`}
+            >
+              {screenStreaming ? (
+                <>
+                  <MonitorOff className="w-3.5 h-3.5" />
+                  Stop Screen
+                </>
+              ) : (
+                <>
+                  <Monitor className="w-3.5 h-3.5" />
+                  Stream Screen
+                </>
+              )}
+            </button>
+          )}
           {hardStopped ? (
             <button
               type="button"
@@ -988,59 +1624,115 @@ export function PhoneRemoteView() {
         </div>
       </header>
 
-      {/* Portrait Focus Mode Switcher (hidden on landscape/wide split view) */}
-      <nav
-        aria-label="Remote layout view"
-        className="md:hidden shrink-0 bg-white dark:bg-[#111114] border-b border-zinc-200/70 dark:border-white/[0.06] px-3.5 py-1.5"
-      >
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-white/[0.05]">
-          {(
-            [
-              ['split', 'Split', SplitSquareHorizontal],
-              ['screen', 'Screen', Monitor],
-              ['chat', 'Chat', MessageSquare],
-            ] as const
-          ).map(([id, label, Icon]) => {
-            const active = portraitPane === id;
-            return (
+      {/* Portrait Stream Toggle & Focus Mode Bar (hidden on wide/landscape layout) */}
+      {!isWideLayout && (
+        <nav
+          aria-label="Remote layout view"
+          className="shrink-0 bg-white dark:bg-[#111114] border-b border-zinc-200/70 dark:border-white/[0.06] px-3.5 py-1.5"
+        >
+          {!screenStreaming ? (
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0 text-xs">
+                <span className="font-medium text-zinc-700 dark:text-zinc-200 truncate">
+                  Chat only
+                </span>
+                <span
+                  data-testid="remote-header-transport"
+                  className={`text-[11px] font-medium shrink-0 ${
+                    transportBadge.tone === 'amber'
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  · {transportBadge.label}
+                </span>
+              </div>
               <button
-                key={id}
                 type="button"
-                aria-pressed={active}
-                onClick={() => setPortraitPane(id)}
-                className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors ${
-                  active
-                    ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
-                    : 'text-zinc-600 dark:text-zinc-400'
-                }`}
+                data-testid="toggle-screen-stream-btn"
+                aria-pressed={false}
+                aria-label="Start live PC screen stream"
+                onClick={handleToggleScreenStreaming}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 rounded-xl text-xs font-semibold bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white transition-colors shrink-0"
               >
-                <Icon className="w-3.5 h-3.5" />
-                {label}
+                <Monitor className="w-3.5 h-3.5" />
+                Stream Screen
               </button>
-            );
-          })}
-        </div>
-      </nav>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <div className="flex-1 grid grid-cols-3 gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-white/[0.05]">
+                {(
+                  [
+                    ['split', 'Split', SplitSquareHorizontal],
+                    ['screen', 'Screen', Monitor],
+                    ['chat', 'Chat', MessageSquare],
+                  ] as const
+                ).map(([id, label, Icon]) => {
+                  const active = portraitPane === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setPortraitPane(id)}
+                      className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors ${
+                        active
+                          ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
+                          : 'text-zinc-600 dark:text-zinc-400'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                data-testid="toggle-screen-stream-btn"
+                aria-pressed={true}
+                aria-label="Stop live PC screen stream"
+                onClick={handleToggleScreenStreaming}
+                className="min-h-[42px] px-2.5 inline-flex items-center justify-center gap-1 rounded-xl text-xs font-semibold border border-emerald-600/30 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 transition-colors shrink-0"
+              >
+                <MonitorOff className="w-3.5 h-3.5" />
+                Off
+              </button>
+            </div>
+          )}
+        </nav>
+      )}
 
-      {/* Portrait Layout (< md): Scrollable selected pane(s) + Sticky Composer */}
-      <div className="flex-1 min-h-0 flex flex-col md:hidden">
-        <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
-          {portraitPane !== 'chat' && screenSection}
-          {portraitPane !== 'screen' && approvalsAndChat}
-        </div>
-        {composerForm}
-      </div>
-
-      {/* Landscape / Tablet Layout (>= md): Side-by-Side Split Pane (Screen Left, Chat+Composer Right) */}
-      <div className="hidden md:grid md:grid-cols-12 flex-1 min-h-0 overflow-hidden">
-        <div className="col-span-7 overflow-y-auto p-3 border-r border-zinc-200/80 dark:border-white/[0.08]">
-          {screenSection}
-        </div>
-        <div className="col-span-5 flex flex-col min-h-0">
-          <div className="flex-1 overflow-y-auto p-3">{approvalsAndChat}</div>
+      {isWideLayout ? (
+        screenStreaming ? (
+          /* Landscape / Tablet Layout (>= md) with Live Screen Active: Side-by-Side Split Pane */
+          <div className="grid grid-cols-12 flex-1 min-h-0 overflow-hidden">
+            <div className="col-span-7 flex flex-col min-h-0 overflow-y-auto p-2 border-r border-zinc-200/80 dark:border-white/[0.08]">
+              {screenSection}
+            </div>
+            <div className="col-span-5 flex flex-col min-h-0">
+              <div className="flex-1 overflow-y-auto p-3">{approvalsAndChat}</div>
+              {composerForm}
+            </div>
+          </div>
+        ) : (
+          /* Landscape / Tablet Layout (>= md) Chat-Only Default */
+          <div className="flex-1 min-h-0 flex flex-col w-full max-w-2xl mx-auto">
+            <div className="flex-1 overflow-y-auto px-4 py-3">{approvalsAndChat}</div>
+            {composerForm}
+          </div>
+        )
+      ) : (
+        /* Portrait Layout (< md): Chat-only by default, or Split/Screen/Chat when streaming */
+        <div className="flex-1 min-h-0 flex flex-col">
+          <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
+            {screenStreaming && portraitPane !== 'chat' && screenSection}
+            {(!screenStreaming || portraitPane !== 'screen') && approvalsAndChat}
+          </div>
           {composerForm}
         </div>
-      </div>
+      )}
     </div>
   );
 }

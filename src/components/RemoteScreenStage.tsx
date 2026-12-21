@@ -14,14 +14,19 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import type { RemoteStreamMode, ScreenAnnotation } from '../../shared/types.ts';
 import {
   clampPanOffset,
   computeZoomedTapNormCoords,
   QUICK_REMOTE_HOTKEYS,
+  type RemoteTransportBadge,
 } from '../../shared/remote-ui-utils.ts';
 
 export interface ScreenFrameState {
-  objectUrl: string;
+  seq?: number;
+  bytes?: Uint8Array;
+  mimeType?: string;
+  objectUrl?: string;
   width: number;
   height: number;
   activeWindow: string;
@@ -29,35 +34,83 @@ export interface ScreenFrameState {
   hash: string;
 }
 
+export interface RemoteAiCursorState {
+  x: number;
+  y: number;
+  action?: string;
+}
+
 export type TapMode = 'click' | 'double_click' | 'right_click';
 
 const ZOOM_LEVELS = [1, 1.75, 2.5] as const;
+const STREAM_MODE_ORDER: readonly RemoteStreamMode[] = ['fluid', 'balanced', 'saver'];
+const STREAM_MODE_LABELS: Record<RemoteStreamMode, string> = {
+  fluid: 'Fluid',
+  balanced: 'Balanced',
+  saver: 'Saver',
+};
+
+type AnnotationColorKey = NonNullable<ScreenAnnotation['color']>;
+
+const ANNOTATION_STROKE: Record<AnnotationColorKey, string> = {
+  indigo: '#6366f1',
+  emerald: '#10b981',
+  amber: '#f59e0b',
+  rose: '#f43f5e',
+  sky: '#0ea5e9',
+};
+
+const ANNOTATION_BADGE_BG: Record<AnnotationColorKey, string> = {
+  indigo: 'bg-indigo-600/95 text-white border-indigo-400/50',
+  emerald: 'bg-emerald-600/95 text-white border-emerald-400/50',
+  amber: 'bg-amber-500/95 text-zinc-950 border-amber-300/60',
+  rose: 'bg-rose-600/95 text-white border-rose-400/50',
+  sky: 'bg-sky-600/95 text-white border-sky-400/50',
+};
 
 interface RemoteScreenStageProps {
   screenFrame: ScreenFrameState | null;
+  rtcStream?: MediaStream | null;
   screenNotice: string | null;
   screenStreaming: boolean;
+  streamMode: RemoteStreamMode;
+  streamTransport: 'webrtc' | 'ws' | 'http';
+  transportBadge?: RemoteTransportBadge;
+  compactLandscape?: boolean;
+  annotations: ScreenAnnotation[];
+  aiCursor?: RemoteAiCursorState | null;
   touchBusy: boolean;
   touchFeedback: string | null;
   fullscreen: boolean;
   onToggleFullscreen: (next: boolean) => void;
   onToggleStreaming: () => void;
+  onChangeStreamMode: (mode: RemoteStreamMode) => void;
   onRefreshFrame: () => void;
   onZoomChange?: (zoom: number) => void;
+  onSendPointerMove?: (x: number, y: number) => void;
   onSendTouchAction: (payload: Record<string, unknown>, label: string) => Promise<void>;
 }
 
 export function RemoteScreenStage({
   screenFrame,
+  rtcStream = null,
   screenNotice,
   screenStreaming,
+  streamMode,
+  streamTransport,
+  transportBadge,
+  compactLandscape = false,
+  annotations,
+  aiCursor,
   touchBusy,
   touchFeedback,
   fullscreen,
   onToggleFullscreen,
   onToggleStreaming,
+  onChangeStreamMode,
   onRefreshFrame,
   onZoomChange,
+  onSendPointerMove,
   onSendTouchAction,
 }: RemoteScreenStageProps) {
   const [tapMode, setTapMode] = useState<TapMode>('click');
@@ -70,16 +123,29 @@ export function RemoteScreenStage({
   const [tapRipple, setTapRipple] = useState<{ xPct: number; yPct: number; id: number } | null>(
     null,
   );
+  const [dragPreview, setDragPreview] = useState<{
+    fromX: number;
+    fromY: number;
+    toX: number;
+    toY: number;
+  } | null>(null);
 
+  const [videoReady, setVideoReady] = useState(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const lastMoveSentAtRef = useRef<number>(0);
+  const hasLiveVisual = Boolean((rtcStream && videoReady) || screenFrame);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
+    startNormX: number;
+    startNormY: number;
     lastX: number;
     lastY: number;
     moved: boolean;
-    mode: 'pan' | 'cursor';
+    mode: 'pan' | 'cursor' | 'drag';
   } | null>(null);
 
   const zoom = ZOOM_LEVELS[zoomIdx];
@@ -91,6 +157,84 @@ export function RemoteScreenStage({
     }
   }, [zoom, onZoomChange]);
 
+  // Attach hardware-accelerated WebRTC MediaStream to <video> whenever available or after fullscreen remount
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!rtcStream) {
+      setVideoReady(false);
+      if (video && video.srcObject) {
+        video.srcObject = null;
+      }
+      return;
+    }
+    if (!video) return;
+    if (video.srcObject !== rtcStream) {
+      video.srcObject = rtcStream;
+    }
+    if (video.readyState >= 2 && video.videoWidth > 0) {
+      setVideoReady(true);
+    }
+    void video.play().catch(() => {});
+  }, [rtcStream, fullscreen]);
+
+  // Paint incoming binary WebSocket frames (or HTTP fallback blob URLs) directly to <canvas>
+  // via createImageBitmap for zero-flicker, zero-GC-churn live desktop streaming.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !screenFrame) return;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+
+    let cancelled = false;
+
+    const drawBitmap = (source: ImageBitmap | HTMLImageElement, w: number, h: number) => {
+      if (cancelled) return;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      ctx.drawImage(source, 0, 0, w, h);
+    };
+
+    if (screenFrame.bytes && screenFrame.bytes.byteLength > 0) {
+      const copy = new Uint8Array(screenFrame.bytes.byteLength);
+      copy.set(screenFrame.bytes);
+      const blob = new Blob([copy], { type: screenFrame.mimeType || 'image/jpeg' });
+      if (typeof createImageBitmap === 'function') {
+        createImageBitmap(blob)
+          .then((bitmap) => {
+            try {
+              drawBitmap(bitmap, bitmap.width, bitmap.height);
+            } finally {
+              bitmap.close();
+            }
+          })
+          .catch(() => {
+            // Ignore transient decode error on corrupted frame
+          });
+      } else {
+        const tempUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          drawBitmap(img, img.naturalWidth || screenFrame.width, img.naturalHeight || screenFrame.height);
+          URL.revokeObjectURL(tempUrl);
+        };
+        img.onerror = () => URL.revokeObjectURL(tempUrl);
+        img.src = tempUrl;
+      }
+    } else if (screenFrame.objectUrl) {
+      const img = new Image();
+      img.onload = () => {
+        drawBitmap(img, img.naturalWidth || screenFrame.width, img.naturalHeight || screenFrame.height);
+      };
+      img.src = screenFrame.objectUrl;
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [screenFrame]);
+
   const cycleZoom = () => {
     setZoomIdx((idx) => (idx + 1) % ZOOM_LEVELS.length);
   };
@@ -98,6 +242,29 @@ export function RemoteScreenStage({
   const resetZoom = () => {
     setZoomIdx(0);
     setPan({ x: 0, y: 0 });
+  };
+
+  const cycleStreamMode = () => {
+    const idx = STREAM_MODE_ORDER.indexOf(streamMode);
+    const next = STREAM_MODE_ORDER[(idx + 1) % STREAM_MODE_ORDER.length];
+    onChangeStreamMode(next);
+  };
+
+  const mapClientToNorm = (clientX: number, clientY: number) => {
+    const stage = stageRef.current;
+    if (!stage) return { normX: 500, normY: 500 };
+    const rect = stage.getBoundingClientRect();
+    return computeZoomedTapNormCoords({
+      clientX,
+      clientY,
+      rectLeft: rect.left,
+      rectTop: rect.top,
+      rectWidth: rect.width,
+      rectHeight: rect.height,
+      zoom,
+      panX: pan.x,
+      panY: pan.y,
+    });
   };
 
   const triggerClickAtNorm = (normX: number, normY: number, modeOverride?: TapMode) => {
@@ -117,16 +284,24 @@ export function RemoteScreenStage({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!screenFrame) return;
+    if (!hasLiveVisual) return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    const startNorm = mapClientToNorm(e.clientX, e.clientY);
+    const mode: 'pan' | 'cursor' | 'drag' = precisionMode
+      ? 'cursor'
+      : zoom > 1
+        ? 'pan'
+        : 'drag';
     dragRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
+      startNormX: startNorm.normX,
+      startNormY: startNorm.normY,
       lastX: e.clientX,
       lastY: e.clientY,
       moved: false,
-      mode: precisionMode ? 'cursor' : 'pan',
+      mode,
     };
   };
 
@@ -138,7 +313,8 @@ export function RemoteScreenStage({
     const dx = e.clientX - drag.lastX;
     const dy = e.clientY - drag.lastY;
     const totalMove = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
-    if (totalMove > 6) {
+    const moveThreshold = drag.mode === 'drag' ? 14 : 6;
+    if (totalMove > moveThreshold) {
       drag.moved = true;
     }
     drag.lastX = e.clientX;
@@ -148,13 +324,18 @@ export function RemoteScreenStage({
     if (rect.width <= 0 || rect.height <= 0) return;
 
     if (drag.mode === 'cursor') {
-      // Trackpad-style relative movement with subtle precision scaling when zoomed
       const speed = 1.25 / zoom;
-      setCursorNorm((prev) => ({
-        x: Math.round(Math.min(Math.max(prev.x + (dx / rect.width) * 1000 * speed, 0), 1000)),
-        y: Math.round(Math.min(Math.max(prev.y + (dy / rect.height) * 1000 * speed, 0), 1000)),
-      }));
-    } else if (zoom > 1 && drag.moved) {
+      setCursorNorm((prev) => {
+        const nextX = Math.round(Math.min(Math.max(prev.x + (dx / rect.width) * 1000 * speed, 0), 1000));
+        const nextY = Math.round(Math.min(Math.max(prev.y + (dy / rect.height) * 1000 * speed, 0), 1000));
+        const now = Date.now();
+        if (onSendPointerMove && now - lastMoveSentAtRef.current >= 48) {
+          lastMoveSentAtRef.current = now;
+          onSendPointerMove(nextX, nextY);
+        }
+        return { x: nextX, y: nextY };
+      });
+    } else if (drag.mode === 'pan' && zoom > 1 && drag.moved) {
       setPan((prev) => {
         const clamped = clampPanOffset({
           panX: prev.x + dx,
@@ -165,6 +346,14 @@ export function RemoteScreenStage({
         });
         return { x: clamped.panX, y: clamped.panY };
       });
+    } else if (drag.mode === 'drag' && drag.moved) {
+      const currentNorm = mapClientToNorm(e.clientX, e.clientY);
+      setDragPreview({
+        fromX: drag.startNormX,
+        fromY: drag.startNormY,
+        toX: currentNorm.normX,
+        toY: currentNorm.normY,
+      });
     }
   };
 
@@ -172,29 +361,35 @@ export function RemoteScreenStage({
     const drag = dragRef.current;
     const stage = stageRef.current;
     dragRef.current = null;
+    setDragPreview(null);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-    if (!drag || drag.moved || !stage || !screenFrame) return;
+    if (!drag || !stage || !hasLiveVisual) return;
+
+    if (drag.mode === 'drag' && drag.moved) {
+      const endNorm = mapClientToNorm(e.clientX, e.clientY);
+      void onSendTouchAction(
+        {
+          action: 'drag',
+          x: drag.startNormX,
+          y: drag.startNormY,
+          toX: endNorm.normX,
+          toY: endNorm.normY,
+        },
+        `Dragged (${drag.startNormX}, ${drag.startNormY}) → (${endNorm.normX}, ${endNorm.normY})`,
+      );
+      return;
+    }
+
+    if (drag.moved) return;
 
     if (precisionMode) {
-      // Quick tap in precision mode triggers click at the current reticle position
       triggerClickAtNorm(cursorNorm.x, cursorNorm.y);
       return;
     }
 
-    const rect = stage.getBoundingClientRect();
-    const mapped = computeZoomedTapNormCoords({
-      clientX: e.clientX,
-      clientY: e.clientY,
-      rectLeft: rect.left,
-      rectTop: rect.top,
-      rectWidth: rect.width,
-      rectHeight: rect.height,
-      zoom,
-      panX: pan.x,
-      panY: pan.y,
-    });
+    const mapped = mapClientToNorm(e.clientX, e.clientY);
     triggerClickAtNorm(mapped.normX, mapped.normY);
   };
 
@@ -206,6 +401,138 @@ export function RemoteScreenStage({
     setRemoteTypeText('');
   };
 
+  const hasAnnotations = annotations.length > 0;
+
+  const annotationOverlay = (hasAnnotations || dragPreview) && (
+    <div
+      data-testid="remote-annotations-layer"
+      className="pointer-events-none absolute inset-0 z-10 overflow-hidden"
+    >
+      <svg
+        viewBox="0 0 1000 562.5"
+        preserveAspectRatio="none"
+        className="w-full h-full"
+        aria-hidden="true"
+      >
+        <defs>
+          {(['indigo', 'emerald', 'amber', 'rose', 'sky'] as const).map((color) => (
+            <marker
+              key={color}
+              id={`remote-arrow-${color}`}
+              markerWidth="8"
+              markerHeight="8"
+              refX="6"
+              refY="4"
+              orient="auto"
+            >
+              <path d="M0,1 L7,4 L0,7 Z" fill={ANNOTATION_STROKE[color]} />
+            </marker>
+          ))}
+        </defs>
+
+        {annotations.map((ann) => {
+          const colorKey: AnnotationColorKey = ann.color ?? 'indigo';
+          const stroke = ANNOTATION_STROKE[colorKey] || ANNOTATION_STROKE.indigo;
+          const sy = (normY: number) => normY * 0.5625;
+          if (ann.kind === 'circle') {
+            const r = Math.max(16, Math.round((ann.width ?? 76) * 0.36));
+            return (
+              <g key={ann.id}>
+                <circle
+                  cx={ann.x}
+                  cy={sy(ann.y)}
+                  r={r}
+                  fill={stroke}
+                  fillOpacity="0.14"
+                  stroke={stroke}
+                  strokeWidth="3.5"
+                />
+              </g>
+            );
+          }
+          if (ann.kind === 'box') {
+            const w = ann.width ?? 140;
+            const h = (ann.height ?? 72) * 0.5625;
+            return (
+              <rect
+                key={ann.id}
+                x={Math.max(0, ann.x - w / 2)}
+                y={Math.max(0, sy(ann.y) - h / 2)}
+                width={w}
+                height={h}
+                rx="10"
+                fill={stroke}
+                fillOpacity="0.12"
+                stroke={stroke}
+                strokeWidth="3.5"
+              />
+            );
+          }
+          if (ann.kind === 'arrow') {
+            const toX = ann.toX ?? Math.min(980, ann.x + 120);
+            const toY = ann.toY ?? Math.min(980, ann.y + 80);
+            return (
+              <line
+                key={ann.id}
+                x1={ann.x}
+                y1={sy(ann.y)}
+                x2={toX}
+                y2={sy(toY)}
+                stroke={stroke}
+                strokeWidth="4"
+                strokeLinecap="round"
+                markerEnd={`url(#remote-arrow-${colorKey})`}
+              />
+            );
+          }
+          return (
+            <circle
+              key={ann.id}
+              cx={ann.x}
+              cy={sy(ann.y)}
+              r="8"
+              fill={stroke}
+              stroke="#ffffff"
+              strokeWidth="2.5"
+            />
+          );
+        })}
+
+        {dragPreview && (
+          <line
+            x1={dragPreview.fromX}
+            y1={dragPreview.fromY * 0.5625}
+            x2={dragPreview.toX}
+            y2={dragPreview.toY * 0.5625}
+            stroke="#10b981"
+            strokeWidth="3.5"
+            strokeDasharray="10 7"
+            strokeLinecap="round"
+          />
+        )}
+      </svg>
+
+      {annotations
+        .filter((ann) => Boolean(ann.label))
+        .map((ann) => {
+          const colorKey: AnnotationColorKey = ann.color ?? 'indigo';
+          const badgeClass = ANNOTATION_BADGE_BG[colorKey] || ANNOTATION_BADGE_BG.indigo;
+          const topPct = Math.min(92, Math.max(4, ann.y / 10 - 5));
+          const leftPct = Math.min(86, Math.max(14, ann.x / 10));
+          return (
+            <div
+              key={`${ann.id}-label`}
+              data-testid="remote-annotation-label"
+              style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+              className={`absolute -translate-x-1/2 -translate-y-full px-2 py-0.5 rounded-md border text-[11px] font-medium shadow-sm whitespace-nowrap max-w-[200px] truncate ${badgeClass}`}
+            >
+              {ann.label}
+            </div>
+          );
+        })}
+    </div>
+  );
+
   const stageViewport = (
     <div
       ref={stageRef}
@@ -215,55 +542,95 @@ export function RemoteScreenStage({
       onPointerUp={handlePointerUp}
       onPointerCancel={() => {
         dragRef.current = null;
+        setDragPreview(null);
       }}
       className={`relative rounded-xl overflow-hidden bg-zinc-950 border border-zinc-200/70 dark:border-white/[0.08] select-none touch-none ${
-        fullscreen ? 'flex-1 flex items-center justify-center min-h-0' : 'w-full'
+        fullscreen
+          ? 'flex-1 flex items-center justify-center min-h-0'
+          : compactLandscape
+            ? 'flex-1 min-h-[140px] w-full flex items-center justify-center'
+            : 'w-full aspect-video'
       }`}
     >
-      {screenFrame ? (
-        <div
-          className="relative w-full h-full flex items-center justify-center transition-transform duration-75 ease-out will-change-transform"
-          style={{
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-            transformOrigin: 'center center',
-          }}
-        >
-          <img
-            src={screenFrame.objectUrl}
-            alt="Live PC screen — tap to click"
-            draggable={false}
+      <div
+        className="relative w-full h-full flex items-center justify-center transition-transform duration-75 ease-out will-change-transform"
+        style={{
+          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          transformOrigin: 'center center',
+        }}
+      >
+        {(!rtcStream || !videoReady) && (
+          <canvas
+            ref={canvasRef}
+            data-testid="remote-live-canvas"
+            aria-label="Live PC screen — tap to click or drag"
             className={`block pointer-events-none select-none ${
-              fullscreen ? 'max-w-full max-h-full object-contain' : 'w-full h-auto'
+              screenFrame
+                ? fullscreen || compactLandscape
+                  ? 'max-w-full max-h-full object-contain'
+                  : 'w-full h-full object-contain'
+                : 'w-full h-full opacity-0'
             }`}
           />
+        )}
 
-          {tapRipple && (
-            <span
-              style={{ left: `${tapRipple.xPct}%`, top: `${tapRipple.yPct}%` }}
-              className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full border-2 border-emerald-400 bg-emerald-400/20 animate-ping"
-            />
-          )}
+        {rtcStream && (
+          <video
+            ref={videoRef}
+            data-testid="remote-live-video"
+            autoPlay
+            playsInline
+            muted
+            onLoadedData={() => setVideoReady(true)}
+            onPlaying={() => setVideoReady(true)}
+            aria-label="Live WebRTC PC video — tap to click or drag"
+            className={`block pointer-events-none select-none ${
+              videoReady
+                ? fullscreen || compactLandscape
+                  ? 'max-w-full max-h-full object-contain'
+                  : 'w-full h-full object-contain'
+                : 'absolute inset-0 w-full h-full opacity-0'
+            }`}
+          />
+        )}
 
-          {precisionMode && (
-            <div
-              style={{ left: `${cursorNorm.x / 10}%`, top: `${cursorNorm.y / 10}%` }}
-              className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-10"
-              aria-hidden="true"
-            >
-              <div className="w-7 h-7 rounded-full border-2 border-emerald-400 bg-emerald-400/15 shadow-sm flex items-center justify-center">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-              </div>
+        {!hasLiveVisual && (
+          <div className="absolute inset-0 flex items-center justify-center px-5 text-center text-xs text-zinc-400">
+            {screenNotice || 'Waiting for live PC stream...'}
+          </div>
+        )}
+
+        {annotationOverlay}
+
+        {aiCursor && (
+          <span
+            style={{ left: `${aiCursor.x / 10}%`, top: `${aiCursor.y / 10}%` }}
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-10 w-4 h-4 rounded-full border-2 border-indigo-400 bg-indigo-500/35 shadow-sm transition-all duration-100"
+            aria-hidden="true"
+          />
+        )}
+
+        {tapRipple && (
+          <span
+            style={{ left: `${tapRipple.xPct}%`, top: `${tapRipple.yPct}%` }}
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-10 w-7 h-7 rounded-full border-2 border-emerald-400 bg-emerald-400/20 animate-ping"
+          />
+        )}
+
+        {precisionMode && (
+          <div
+            style={{ left: `${cursorNorm.x / 10}%`, top: `${cursorNorm.y / 10}%` }}
+            className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-10"
+            aria-hidden="true"
+          >
+            <div className="w-7 h-7 rounded-full border-2 border-emerald-400 bg-emerald-400/15 shadow-sm flex items-center justify-center">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             </div>
-          )}
-        </div>
-      ) : (
-        <div className="w-full px-4 py-8 text-center text-xs text-zinc-400">
-          {screenNotice || 'Waiting for PC screen frame...'}
-        </div>
-      )}
+          </div>
+        )}
+      </div>
 
-      {/* Subtle status overlay chips inside stage */}
-      {screenFrame && zoom > 1 && (
+      {hasLiveVisual && zoom > 1 && (
         <button
           type="button"
           onClick={(e) => {
@@ -281,12 +648,11 @@ export function RemoteScreenStage({
 
   const controlsToolbar = (
     <div className="space-y-2">
-      {/* Precision Trackpad Dedicated Click Strip */}
       {precisionMode && (
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            disabled={touchBusy || !screenFrame}
+            disabled={touchBusy || !hasLiveVisual}
             onClick={() => triggerClickAtNorm(cursorNorm.x, cursorNorm.y, 'click')}
             className="flex-1 min-h-[42px] px-3 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-40 transition-all"
           >
@@ -294,7 +660,7 @@ export function RemoteScreenStage({
           </button>
           <button
             type="button"
-            disabled={touchBusy || !screenFrame}
+            disabled={touchBusy || !hasLiveVisual}
             onClick={() => triggerClickAtNorm(cursorNorm.x, cursorNorm.y, 'double_click')}
             className="min-h-[42px] px-3.5 rounded-xl text-xs font-medium border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-zinc-800 dark:text-zinc-100 disabled:opacity-40"
           >
@@ -302,7 +668,7 @@ export function RemoteScreenStage({
           </button>
           <button
             type="button"
-            disabled={touchBusy || !screenFrame}
+            disabled={touchBusy || !hasLiveVisual}
             onClick={() => triggerClickAtNorm(cursorNorm.x, cursorNorm.y, 'right_click')}
             className="min-h-[42px] px-3.5 rounded-xl text-xs font-medium border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-zinc-800 dark:text-zinc-100 disabled:opacity-40"
           >
@@ -311,7 +677,7 @@ export function RemoteScreenStage({
         </div>
       )}
 
-      {/* Primary Mobile Touch Toolbar — single balanced row on 390px portrait & landscape */}
+      {/* Primary Mobile Touch Toolbar — balanced single row on 390px portrait & landscape */}
       <div className="flex items-center justify-between gap-1.5">
         {!precisionMode ? (
           <div
@@ -330,7 +696,7 @@ export function RemoteScreenStage({
                 key={mode}
                 type="button"
                 onClick={() => setTapMode(mode)}
-                className={`min-h-[36px] min-w-[38px] px-2 rounded-lg font-medium transition-colors ${
+                className={`min-h-[34px] min-w-[34px] px-2 rounded-lg font-medium transition-colors ${
                   tapMode === mode
                     ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
                     : 'text-zinc-600 dark:text-zinc-400'
@@ -342,7 +708,7 @@ export function RemoteScreenStage({
           </div>
         ) : (
           <span className="text-[11px] text-zinc-500 dark:text-zinc-400 pl-1 truncate">
-            Drag screen to aim
+            Drag screen to glide cursor
           </span>
         )}
 
@@ -353,7 +719,7 @@ export function RemoteScreenStage({
             aria-label={precisionMode ? 'Exit precision cursor mode' : 'Precision cursor mode'}
             aria-pressed={precisionMode}
             title="Precision trackpad cursor"
-            className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border transition-colors ${
+            className={`min-h-[38px] min-w-[36px] inline-flex items-center justify-center rounded-xl border transition-colors ${
               precisionMode
                 ? 'border-emerald-600 bg-emerald-600 text-white'
                 : 'border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
@@ -367,7 +733,7 @@ export function RemoteScreenStage({
             onClick={cycleZoom}
             aria-label={`Zoom screen (${zoom}x)`}
             title={`Zoom (${zoom}×)`}
-            className={`min-h-[40px] min-w-[40px] px-2 inline-flex items-center justify-center gap-1 rounded-xl border text-xs font-mono transition-colors ${
+            className={`min-h-[38px] min-w-[36px] px-1.5 inline-flex items-center justify-center gap-1 rounded-xl border text-xs font-mono transition-colors ${
               zoom > 1
                 ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
                 : 'border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
@@ -382,7 +748,7 @@ export function RemoteScreenStage({
             disabled={touchBusy}
             onClick={() => void onSendTouchAction({ action: 'scroll', delta: 4 }, 'Scrolled up')}
             aria-label="Scroll up"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-40"
+            className="min-h-[38px] min-w-[36px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-40"
           >
             <ArrowUp className="w-4 h-4" />
           </button>
@@ -392,7 +758,7 @@ export function RemoteScreenStage({
             disabled={touchBusy}
             onClick={() => void onSendTouchAction({ action: 'scroll', delta: -4 }, 'Scrolled down')}
             aria-label="Scroll down"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-40"
+            className="min-h-[38px] min-w-[36px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-40"
           >
             <ArrowDown className="w-4 h-4" />
           </button>
@@ -402,7 +768,7 @@ export function RemoteScreenStage({
             onClick={() => setShowKeyboardBar((v) => !v)}
             aria-label="Type text on PC"
             aria-pressed={showKeyboardBar}
-            className={`min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl border transition-colors ${
+            className={`min-h-[38px] min-w-[36px] inline-flex items-center justify-center rounded-xl border transition-colors ${
               showKeyboardBar
                 ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
                 : 'border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
@@ -474,6 +840,48 @@ export function RemoteScreenStage({
     </div>
   );
 
+  const streamModeButton = (darkSurface: boolean) => (
+    <button
+      type="button"
+      data-testid="stream-mode-btn"
+      onClick={cycleStreamMode}
+      aria-label={`Stream quality: ${STREAM_MODE_LABELS[streamMode]} (tap to switch)`}
+      title={`Stream quality: ${STREAM_MODE_LABELS[streamMode]} (${
+        streamTransport === 'webrtc'
+          ? 'Live Video'
+          : streamTransport === 'ws'
+            ? 'Live Canvas'
+            : 'Fallback'
+      })`}
+      className={`min-h-[34px] px-2 rounded-lg text-[11px] font-medium border transition-colors shrink-0 ${
+        darkSurface
+          ? 'bg-white/10 hover:bg-white/20 border-white/15 text-zinc-100'
+          : 'border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
+      }`}
+    >
+      {STREAM_MODE_LABELS[streamMode]}
+    </button>
+  );
+
+  const transportLabelNode = transportBadge && (
+    <span
+      data-testid="remote-transport-badge"
+      className={`inline-flex items-center gap-1 text-[11px] font-medium shrink-0 ${
+        transportBadge.tone === 'amber'
+          ? 'text-amber-600 dark:text-amber-400'
+          : 'text-emerald-600 dark:text-emerald-400'
+      }`}
+    >
+      <span
+        className={`w-1.5 h-1.5 rounded-full ${
+          transportBadge.tone === 'amber' ? 'bg-amber-500' : 'bg-emerald-500'
+        }`}
+        aria-hidden="true"
+      />
+      {transportBadge.label}
+    </span>
+  );
+
   if (fullscreen) {
     return (
       <div
@@ -487,16 +895,18 @@ export function RemoteScreenStage({
             <span className="font-medium truncate">
               {screenFrame?.activeWindow || 'PC Live Screen'}
             </span>
+            {transportLabelNode}
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             {touchFeedback && (
               <span className="text-xs text-emerald-400 font-medium mr-1">{touchFeedback}</span>
             )}
+            {streamModeButton(true)}
             <button
               type="button"
               onClick={onToggleStreaming}
-              aria-label={screenStreaming ? 'Pause live feed' : 'Resume live feed'}
-              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-zinc-200"
+              aria-label={screenStreaming ? 'Stop live screen stream' : 'Start live screen stream'}
+              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-zinc-200"
             >
               {screenStreaming ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
             </button>
@@ -504,14 +914,14 @@ export function RemoteScreenStage({
               type="button"
               onClick={onRefreshFrame}
               aria-label="Refresh screen"
-              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-zinc-200"
+              className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-zinc-200"
             >
               <RefreshCw className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={() => onToggleFullscreen(false)}
-              className="min-h-[38px] px-3 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-medium inline-flex items-center gap-1.5"
+              className="min-h-[36px] px-3 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-medium inline-flex items-center gap-1.5"
             >
               <Minimize2 className="w-3.5 h-3.5" />
               Done
@@ -529,25 +939,35 @@ export function RemoteScreenStage({
   }
 
   return (
-    <section className="bg-white dark:bg-[#111114] border border-zinc-200/80 dark:border-white/[0.08] rounded-2xl overflow-hidden flex flex-col">
-      <div className="px-3 py-2 border-b border-zinc-200/70 dark:border-white/[0.06] flex items-center justify-between gap-2">
+    <section
+      className={`bg-white dark:bg-[#111114] border border-zinc-200/80 dark:border-white/[0.08] rounded-2xl overflow-hidden flex flex-col ${
+        compactLandscape ? 'h-full min-h-0' : ''
+      }`}
+    >
+      <div
+        className={`shrink-0 px-3 ${
+          compactLandscape ? 'py-1.5' : 'py-2'
+        } border-b border-zinc-200/70 dark:border-white/[0.06] flex items-center justify-between gap-2`}
+      >
         <div className="flex items-center gap-2 min-w-0">
           <Monitor className="w-4 h-4 text-zinc-500 shrink-0" />
           <span className="text-xs font-semibold truncate">
             {screenFrame?.activeWindow || 'PC Live Screen'}
           </span>
+          {transportLabelNode}
         </div>
         <div className="flex items-center gap-1 shrink-0">
           {touchFeedback && (
-            <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mr-1">
+            <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mr-1 truncate max-w-[110px]">
               {touchFeedback}
             </span>
           )}
+          {streamModeButton(false)}
           <button
             type="button"
             onClick={onToggleStreaming}
-            aria-label={screenStreaming ? 'Pause live feed' : 'Resume live feed'}
-            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]"
+            aria-label={screenStreaming ? 'Stop live screen stream' : 'Start live screen stream'}
+            className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]"
           >
             {screenStreaming ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
           </button>
@@ -555,7 +975,7 @@ export function RemoteScreenStage({
             type="button"
             onClick={onRefreshFrame}
             aria-label="Refresh screen"
-            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]"
+            className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]"
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
@@ -563,16 +983,22 @@ export function RemoteScreenStage({
             type="button"
             onClick={() => onToggleFullscreen(true)}
             aria-label="Fullscreen screen view"
-            className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]"
+            className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]"
           >
             <Maximize2 className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      <div className="p-2.5 space-y-2.5">
+      <div
+        className={
+          compactLandscape
+            ? 'flex-1 min-h-0 flex flex-col p-2 gap-2'
+            : 'p-2.5 space-y-2.5'
+        }
+      >
         {stageViewport}
-        {controlsToolbar}
+        <div className="shrink-0">{controlsToolbar}</div>
       </div>
     </section>
   );

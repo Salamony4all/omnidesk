@@ -359,6 +359,43 @@ export interface CloudflareTunnelStatus {
   updatedAt: string;
 }
 
+export type ScreenAnnotationKind = 'circle' | 'box' | 'arrow' | 'callout';
+
+export interface ScreenAnnotation {
+  id: string;
+  kind: ScreenAnnotationKind;
+  /** Normalized 0..1000 horizontal anchor */
+  x: number;
+  /** Normalized 0..1000 vertical anchor */
+  y: number;
+  /** Normalized 0..1000 width (for box/circle radius) */
+  width?: number;
+  /** Normalized 0..1000 height (for box) */
+  height?: number;
+  /** Normalized 0..1000 arrow target X */
+  toX?: number;
+  /** Normalized 0..1000 arrow target Y */
+  toY?: number;
+  label?: string;
+  color?: 'indigo' | 'emerald' | 'amber' | 'rose' | 'sky';
+  durationMs: number;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export type RemoteStreamMode = 'fluid' | 'balanced' | 'saver';
+
+export interface RemoteLiveFrameMeta {
+  seq: number;
+  width: number;
+  height: number;
+  activeWindow: string;
+  timestamp: string;
+  hash: string;
+  deltaScore: number;
+  mimeType: string;
+}
+
 export interface RemotePairingPublicState {
   enabled: boolean;
   bridgePort: number;

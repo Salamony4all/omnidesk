@@ -184,6 +184,43 @@ export function createOmniDeskMcpServer(
     },
   );
 
+  // 6b. Live Screen Annotations & Guide Mode — annotate_screen
+  server.tool(
+    'annotate_screen',
+    'Draw click-through visual highlights (circles, bounding boxes, arrows, callout labels) directly on the user desktop and Phone Remote canvas without moving the mouse. Safe even in Read-Only mode for teaching or guiding the user.',
+    {
+      clear: z.boolean().optional().describe('Set true to clear active screen highlights immediately'),
+      annotations: z
+        .array(
+          z.object({
+            kind: z.enum(['circle', 'box', 'arrow', 'callout']).describe('Annotation shape'),
+            x: z.number().min(0).max(1000).describe('Normalized 0..1000 X anchor'),
+            y: z.number().min(0).max(1000).describe('Normalized 0..1000 Y anchor'),
+            width: z.number().min(16).max(1000).optional().describe('Normalized 0..1000 width for box or circle diameter'),
+            height: z.number().min(16).max(1000).optional().describe('Normalized 0..1000 height for box'),
+            to_x: z.number().min(0).max(1000).optional().describe('Normalized 0..1000 arrow target X'),
+            to_y: z.number().min(0).max(1000).optional().describe('Normalized 0..1000 arrow target Y'),
+            label: z.string().max(80).optional().describe('Short callout label shown beside the highlight'),
+            color: z.enum(['indigo', 'emerald', 'amber', 'rose', 'sky']).optional(),
+            duration_ms: z.number().min(600).max(15000).optional(),
+          }),
+        )
+        .max(8)
+        .optional(),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('annotate_screen', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
   // 7. Local Dev Server Lifecycle — Start
   server.tool(
     'start_background_server',

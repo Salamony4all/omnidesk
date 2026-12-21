@@ -1,20 +1,19 @@
-## OmniDesk MCP v1.4.14
+## OmniDesk MCP v1.6.0
 
-### Built-In Anywhere HTTPS Tunnel, Hardened Gemini Fallback & One-Click Copy Chats
+### Chat-First Phone Remote, On-Demand 30–60 FPS WebRTC Live Desktop Video & Skydive Screen Guidance
 
-- **One-Click Control From Anywhere (Built-In Cloudflare HTTPS Tunnel):** Inside **Connect → Phone Remote**, click **Start Anywhere Tunnel** to control your PC from home or 4G/5G with zero VPN, zero phone app, and $0 cost. OmniDesk automatically downloads the official `cloudflared` binary from GitHub Releases, opens an HTTPS TCP 443 tunnel (`--protocol http2`) strictly to the isolated Phone Remote bridge (`127.0.0.1:3841`), switches the QR code to the live `https://*.trycloudflare.com` URL, and shuts down cleanly whenever Phone Remote is turned off. Works even on networks where VPN websites are blocked. Optional Tailscale VPN remains available underneath.
-- **Hardened Mid-Loop Gemini Fallback & `thought_signature` Recovery:** Switching models mid-task (e.g. `gemini-2.5-flash -> gemini-3.5-flash-lite`) now compacts prior tool calls and results into a clean structured handoff summary (preserving already-created file paths and the latest screenshot) instead of forwarding unsigned `function_call` turns that triggered `400 Function call is missing a thought_signature`. Also adds automatic self-healing retry if any model returns a `thought_signature` error mid-loop, blocks variant duplicate filenames (`_v2`, `_copy`, `_2`) immediately after a file succeeds, and gives immediate PowerShell syntax & existing-file reminders on failed `run_command` steps.
-- **One-Click Copy Chat, Messages & Errors:** Added a **Copy chat** button in the session bar to copy the full formatted conversation transcript (including prompts, step results, failed commands, and stderr), a **Copy** button on every individual message, and a **Copy** button on failed step error banners with Electron-safe clipboard fallback.
-- **Faster Computer Use Loop & Pro Phone Remote UI:** Lightweight post-click screenshots, proactive auto-minimize before initial capture, fullscreen zoom/pan, precision cursor, quick shortcut keys, landscape split pane, dark mode, and binary adaptive streaming.
+- **Chat-First Phone Remote with On-Demand Live Screen Streaming:** Pairs into a lightweight, zero-capture chat-only view by default (`0%` screen capture CPU/GPU/bandwidth until needed). Tap **Stream Screen** anytime to start streaming your live Windows desktop right alongside the chat (Split / Screen / Chat in portrait, side-by-side split pane in landscape with full touch controls visible above the fold), and toggle it off anytime to stop capture immediately.
+- **30–60 FPS WebRTC Hardware-Accelerated Live Video:** Streams your real Windows desktop directly to your phone's browser using Electron's built-in Chromium WebRTC stack (zero extra downloads, $0 relay cost, zero capture popups). Automatically pauses server JPEG frame captures while WebRTC is connected, smoothly adapts bitrate and framerate across **Fluid / Balanced / Saver** modes and network latency, shows live mobile transport status (**Chat Ready**, **Live Video**, **Live Stream**, **HTTP Fallback**), and seamlessly falls back to the WebSocket GPU `<canvas>` stream on strict firewalls.
+- **Instant Bidirectional Touch, Drag-and-Drop & Cursor Gliding (`/api/remote/ws`):** Low-latency remote taps, double-clicks, right-clicks, drag gestures, scroll, typing, hotkeys, and trackpad cursor gliding stay active over WebSocket while WebRTC carries smooth video.
+- **Skydive-Style Live Screen Annotations & Guide Mode (`annotate_screen`):** MCP hosts and the local agent can draw temporary click-through circles, boxes, arrows, and callout badges directly over your Windows desktop and synced over Phone Remote's live video/canvas — safe and allowed even in **Read-Only** mode.
 
-### Included from v1.4.11 / v1.4.10
+### Included from v1.4.14
 
-- **Smart Vision Delta** frame deduplication across multi-step Gemini, Claude, OpenAI, and OpenRouter runs with live session savings under **Settings → Automation & Safety**.
-- **Isolated LAN Bridge (`port 3841`)** keeping `/mcp`, provider API keys, and admin settings strictly on `127.0.0.1:3840`.
-- **Live step progress trail**, inline error/`stderr` details, one-click **Retry / Continue**, Gemini `TypeError: unusable` fix, and UTF-16LE PowerShell `-EncodedCommand`.
+- **Built-In Anywhere Cloudflare HTTPS Tunnel:** One-click `https://*.trycloudflare.com` remote access with zero VPN, zero phone app, and isolated bridge exposure (`127.0.0.1:3841`).
+- **Hardened Mid-Loop Gemini Fallback & Copy Chat:** Compacts prior tool history cleanly across mid-loop model fallbacks, prevents duplicate file variants, and provides one-click **Copy chat**, **Copy**, and error **Copy** controls.
 
 ### Update on Windows
 
-**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.4.14.exe`.
+**Installed edition** — Open **Settings → Updates & Shell → Check Updates**, select **Download**, then choose **Restart & Install** after active tasks finish. For a manual installation, use `OmniDesk-MCP-Setup-1.6.0.exe`.
 
-**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.4.14.exe`.
+**Portable edition** — Close the running copy and replace it with `OmniDesk-MCP-Portable-1.6.0.exe`.

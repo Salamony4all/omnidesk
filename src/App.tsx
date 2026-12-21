@@ -33,6 +33,10 @@ import { SettingsView } from './components/SettingsView.tsx';
 import { PhoneRemoteView } from './components/PhoneRemoteView.tsx';
 import { ProviderStoreProvider } from './context/ProviderContext.tsx';
 import { useVoice } from './hooks/useVoice.ts';
+import {
+  useHostWebRtcBroadcaster,
+  type HostRtcSignalEvent,
+} from './hooks/useHostWebRtcBroadcaster.ts';
 
 const THEME_STORAGE_KEY = 'omnidesk_theme';
 
@@ -174,6 +178,13 @@ function DesktopConsoleApp() {
         .catch(() => {});
     },
   });
+
+  const { handleRtcSignal } = useHostWebRtcBroadcaster({
+    enabled: !capsuleMode,
+    noVision: visionDisabled,
+  });
+  const handleRtcSignalRef = useRef(handleRtcSignal);
+  handleRtcSignalRef.current = handleRtcSignal;
 
   const handleAbortAll = useCallback(async () => {
     voice.stopLiveVoice(true);
@@ -374,6 +385,15 @@ function DesktopConsoleApp() {
       ) {
         setCapsuleMode(false);
         setActiveTab(payload.tab);
+      }
+    });
+
+    sse.addEventListener('rtc_signal', (ev) => {
+      try {
+        const signal = JSON.parse((ev as MessageEvent).data) as HostRtcSignalEvent;
+        void handleRtcSignalRef.current(signal);
+      } catch {
+        // Ignore malformed rtc_signal event
       }
     });
 

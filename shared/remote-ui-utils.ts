@@ -134,3 +134,58 @@ export const QUICK_REMOTE_HOTKEYS: RemoteQuickKey[] = [
   { id: 'save', label: 'Save', keys: 'Ctrl+s', ariaLabel: 'Save (Ctrl+S)' },
   { id: 'win', label: 'Win', keys: 'Win', ariaLabel: 'Press Windows key' },
 ];
+
+export type RemotePortraitPane = 'split' | 'screen' | 'chat';
+
+export interface RemoteTransportBadge {
+  label: string;
+  tone: 'emerald' | 'amber';
+}
+
+/**
+ * Resolves a concise, mobile-visible connection/transport indicator so touch
+ * users can immediately see whether they are on WebRTC video, live WebSocket
+ * canvas, or HTTP/SSE fallback without relying on hover-only tooltips.
+ */
+export function resolveRemoteTransportBadge(input: {
+  screenStreaming: boolean;
+  rtcConnected: boolean;
+  wsConnected: boolean;
+  connectedSse: boolean;
+}): RemoteTransportBadge {
+  if (input.screenStreaming) {
+    if (input.rtcConnected) return { label: 'Live Video', tone: 'emerald' };
+    if (input.wsConnected) return { label: 'Live Stream', tone: 'emerald' };
+    if (input.connectedSse) return { label: 'HTTP Fallback', tone: 'amber' };
+    return { label: 'Reconnecting', tone: 'amber' };
+  }
+  if (input.wsConnected) return { label: 'Chat Ready', tone: 'emerald' };
+  if (input.connectedSse) return { label: 'HTTP Fallback', tone: 'amber' };
+  return { label: 'Connecting', tone: 'amber' };
+}
+
+/**
+ * Computes the next Phone Remote layout state when toggling live PC screen
+ * streaming ON (alongside chat) or OFF (returning to zero-capture chat-only mode).
+ */
+export function computeNextScreenToggleState(current: {
+  screenStreaming: boolean;
+}): {
+  screenStreaming: boolean;
+  portraitPane: RemotePortraitPane;
+  fullscreenScreen: boolean;
+} {
+  if (!current.screenStreaming) {
+    return {
+      screenStreaming: true,
+      portraitPane: 'split',
+      fullscreenScreen: false,
+    };
+  }
+  return {
+    screenStreaming: false,
+    portraitPane: 'chat',
+    fullscreenScreen: false,
+  };
+}
+

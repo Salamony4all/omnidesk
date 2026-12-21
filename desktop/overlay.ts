@@ -66,9 +66,24 @@ export interface OverlaySyncState {
   providers?: OverlayProvidersSnapshot;
 }
 
+export interface OverlayScreenAnnotation {
+  id: string;
+  kind: 'circle' | 'box' | 'arrow' | 'callout';
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+  toX?: number;
+  toY?: number;
+  label?: string;
+  color?: 'indigo' | 'emerald' | 'amber' | 'rose' | 'sky';
+  durationMs: number;
+}
+
 export interface DesktopOverlayController {
   update: (state: OverlaySyncState) => void;
   showAiCursor: (event: OverlayAiCursorEvent) => void;
+  showAnnotations: (annotations: OverlayScreenAnnotation[]) => void;
   setPillVisible: (visible: boolean) => void;
   isPillVisible: () => boolean;
   destroy: () => void;
@@ -229,10 +244,46 @@ function buildEdgeGlowHtml(): string {
     0% { opacity: 0.95; transform: translate3d(var(--rx, 0px), var(--ry, 0px), 0) scale(0.32); }
     100% { opacity: 0; transform: translate3d(var(--rx, 0px), var(--ry, 0px), 0) scale(1.75); }
   }
+  #aiAnnotations {
+    position: fixed;
+    inset: 0;
+    z-index: 18;
+    pointer-events: none;
+    overflow: hidden;
+  }
+  .ann-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .ann-label {
+    position: fixed;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    background: rgba(15, 23, 42, 0.94);
+    color: #F8FAFC;
+    font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    box-shadow: 0 8px 22px rgba(15, 23, 42, 0.45);
+    transform: translate(-50%, -115%);
+    animation: annFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes annFadeIn {
+    0% { opacity: 0; transform: translate(-50%, -95%) scale(0.92); }
+    100% { opacity: 1; transform: translate(-50%, -115%) scale(1); }
+  }
 </style>
 </head>
 <body>
   <div id="frame"></div>
+  <div id="aiAnnotations"></div>
   <div id="aiRipple"></div>
   <div id="aiCursor">
     <span class="ai-pointer-wrap">
@@ -249,9 +300,101 @@ function buildEdgeGlowHtml(): string {
   </div>
   <script>
     var cursorHideTimer = null;
+    var ANN_COLORS = {
+      indigo: { stroke: '#6366F1', fill: 'rgba(99, 102, 241, 0.14)' },
+      emerald: { stroke: '#10B981', fill: 'rgba(16, 185, 129, 0.14)' },
+      amber: { stroke: '#F59E0B', fill: 'rgba(245, 158, 11, 0.16)' },
+      rose: { stroke: '#F43F5E', fill: 'rgba(244, 63, 94, 0.14)' },
+      sky: { stroke: '#0EA5E9', fill: 'rgba(14, 165, 233, 0.14)' }
+    };
     window.__setEdgeState = function(cls) {
       var el = document.getElementById('frame');
       if (el) el.className = cls || '';
+    };
+    window.__setAnnotations = function(items) {
+      var container = document.getElementById('aiAnnotations');
+      if (!container) return;
+      while (container.firstChild) container.removeChild(container.firstChild);
+      if (!Array.isArray(items) || items.length === 0) return;
+
+      var NS = 'http://www.w3.org/2000/svg';
+      var svg = document.createElementNS(NS, 'svg');
+      svg.setAttribute('class', 'ann-svg');
+      svg.setAttribute('viewBox', '0 0 1000 1000');
+      svg.setAttribute('preserveAspectRatio', 'none');
+
+      var defs = document.createElementNS(NS, 'defs');
+      Object.keys(ANN_COLORS).forEach(function(key) {
+        var marker = document.createElementNS(NS, 'marker');
+        marker.setAttribute('id', 'ann-arrow-' + key);
+        marker.setAttribute('markerWidth', '10');
+        marker.setAttribute('markerHeight', '10');
+        marker.setAttribute('refX', '7');
+        marker.setAttribute('refY', '3.5');
+        marker.setAttribute('orient', 'auto');
+        var path = document.createElementNS(NS, 'path');
+        path.setAttribute('d', 'M0,0 L8,3.5 L0,7 Z');
+        path.setAttribute('fill', ANN_COLORS[key].stroke);
+        marker.appendChild(path);
+        defs.appendChild(marker);
+      });
+      svg.appendChild(defs);
+
+      items.forEach(function(item) {
+        var pal = ANN_COLORS[item.color] || ANN_COLORS.indigo;
+        var x = Math.max(0, Math.min(1000, Number(item.x) || 0));
+        var y = Math.max(0, Math.min(1000, Number(item.y) || 0));
+
+        if (item.kind === 'box') {
+          var w = Math.max(24, Math.min(1000, Number(item.width) || 120));
+          var h = Math.max(24, Math.min(1000, Number(item.height) || 70));
+          var rect = document.createElementNS(NS, 'rect');
+          rect.setAttribute('x', String(Math.max(0, x - w / 2)));
+          rect.setAttribute('y', String(Math.max(0, y - h / 2)));
+          rect.setAttribute('width', String(w));
+          rect.setAttribute('height', String(h));
+          rect.setAttribute('rx', '8');
+          rect.setAttribute('fill', pal.fill);
+          rect.setAttribute('stroke', pal.stroke);
+          rect.setAttribute('stroke-width', '3');
+          svg.appendChild(rect);
+        } else if (item.kind === 'arrow') {
+          var tx = Math.max(0, Math.min(1000, Number(item.toX) || x + 80));
+          var ty = Math.max(0, Math.min(1000, Number(item.toY) || y + 40));
+          var line = document.createElementNS(NS, 'line');
+          line.setAttribute('x1', String(x));
+          line.setAttribute('y1', String(y));
+          line.setAttribute('x2', String(tx));
+          line.setAttribute('y2', String(ty));
+          line.setAttribute('stroke', pal.stroke);
+          line.setAttribute('stroke-width', '4');
+          line.setAttribute('stroke-linecap', 'round');
+          line.setAttribute('marker-end', 'url(#ann-arrow-' + (ANN_COLORS[item.color] ? item.color : 'indigo') + ')');
+          svg.appendChild(line);
+        } else {
+          var r = Math.max(18, Math.min(140, (Number(item.width) || 56) / 2));
+          var circle = document.createElementNS(NS, 'circle');
+          circle.setAttribute('cx', String(x));
+          circle.setAttribute('cy', String(y));
+          circle.setAttribute('r', String(r));
+          circle.setAttribute('fill', pal.fill);
+          circle.setAttribute('stroke', pal.stroke);
+          circle.setAttribute('stroke-width', '3');
+          svg.appendChild(circle);
+        }
+
+        if (item.label) {
+          var badge = document.createElement('div');
+          badge.className = 'ann-label';
+          badge.style.left = (x / 10) + 'vw';
+          badge.style.top = (y / 10) + 'vh';
+          badge.style.border = '1.5px solid ' + pal.stroke;
+          badge.textContent = String(item.label);
+          container.appendChild(badge);
+        }
+      });
+
+      container.insertBefore(svg, container.firstChild);
     };
     window.__showAiCursor = function(ev) {
       var cur = document.getElementById('aiCursor');
@@ -704,11 +847,52 @@ export function createDesktopOverlayController(
     }, 3000);
   };
 
+  const showAnnotations = (annotations: OverlayScreenAnnotation[]) => {
+    if (!Array.isArray(annotations) || annotations.length === 0) {
+      if (edgeWindow && !edgeWindow.isDestroyed() && edgeReady) {
+        edgeWindow.webContents
+          .executeJavaScript(`window.__setAnnotations && window.__setAnnotations([]);`)
+          .catch(() => {});
+      }
+      return;
+    }
+
+    const win = ensureEdgeWindow();
+    if (win.isDestroyed()) return;
+    const maxDur = Math.max(...annotations.map((a) => Number(a.durationMs) || 4000));
+    cursorActiveUntil = Math.max(cursorActiveUntil, Date.now() + maxDur + 200);
+    if (!win.isVisible()) win.showInactive();
+
+    const dispatch = () => {
+      if (win.isDestroyed()) return;
+      win.webContents
+        .executeJavaScript(
+          `window.__setAnnotations && window.__setAnnotations(${JSON.stringify(annotations)});`,
+        )
+        .catch(() => {});
+    };
+    if (edgeReady) {
+      dispatch();
+    } else {
+      win.webContents.once('did-finish-load', dispatch);
+    }
+
+    if (edgeHideTimer) clearTimeout(edgeHideTimer);
+    edgeHideTimer = setTimeout(() => {
+      edgeHideTimer = null;
+      if (edgeWindow && !edgeWindow.isDestroyed() && !getEdgeClass(lastState) && Date.now() >= cursorActiveUntil) {
+        edgeWindow.hide();
+        scheduleEdgeIdleDestroy();
+      }
+    }, maxDur + 300);
+  };
+
   pillWindow.webContents.once('did-finish-load', () => applyToWindows(lastState));
 
   return {
     update: applyToWindows,
     showAiCursor,
+    showAnnotations,
     setPillVisible: (visible: boolean) => {
       if (pillWindow.isDestroyed()) return;
       if (visible) {

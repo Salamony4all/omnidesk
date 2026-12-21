@@ -14,6 +14,7 @@ import { createProvidersRouter } from './server/api/providers.ts';
 import { RemotePairingManager } from './server/remote/remote-pairing.ts';
 import { createRemoteControlRouter } from './server/remote/remote-router.ts';
 import { RemoteBridgeServer } from './server/remote/remote-bridge.ts';
+import { RemoteLiveStreamHub } from './server/remote/live-stream-hub.ts';
 import { CloudflareTunnelManager } from './server/remote/cloudflare-tunnel.ts';
 import {
   connectTailscaleOnHost,
@@ -23,6 +24,7 @@ import {
 import { isAllowedMcpRequest, isSameOriginRequest } from './server/core/safety.ts';
 import { buildFloatingPillHtml } from './server/core/capsule-html.ts';
 import { sanitizeChatAttachments } from './shared/composer-utils.ts';
+import { validateHostRtcSignal } from './shared/webrtc-protocol.ts';
 
 function verifyBearerToken(req: Request): boolean {
   const expected = process.env.OMNIDESK_MCP_TOKEN;
@@ -75,7 +77,13 @@ export async function startOmniDeskServer(options?: {
   const runtime = new OmniDeskRuntime(port);
   const distDir = options?.distDir ?? path.resolve(process.cwd(), 'dist');
   const isProd = process.env.NODE_ENV === 'production' || isDesktop;
-  const remoteBridgePort = Number(process.env.OMNIDESK_REMOTE_PORT) || port + 1;
+  const envRemotePort = Number(process.env.OMNIDESK_REMOTE_PORT);
+  const remoteBridgePort =
+    Number.isInteger(envRemotePort) && envRemotePort > 0
+      ? envRemotePort
+      : port === 0
+        ? 0
+        : port + 1;
   const remotePairing = new RemotePairingManager({
     bridgePort: isDesktop || isProd ? remoteBridgePort : port,
   });
@@ -83,6 +91,10 @@ export async function startOmniDeskServer(options?: {
     runtime,
     pairing: remotePairing,
     distDir,
+  });
+  const mainRemoteLiveHub = new RemoteLiveStreamHub({
+    runtime,
+    pairing: remotePairing,
   });
   const cloudflareTunnel = new CloudflareTunnelManager({
     dataDir: process.env.OMNIDESK_DATA_DIR,
@@ -135,6 +147,18 @@ export async function startOmniDeskServer(options?: {
 
   app.get('/api/bootstrap', (_req: Request, res: Response) => {
     res.json(runtime.getBootstrapState());
+  });
+
+  // Skydive-style live screen annotations (Guide Mode callouts, circles, boxes, arrows)
+  app.post('/api/annotate', (req: Request, res: Response) => {
+    const clear = req.body?.clear === true;
+    if (clear) {
+      runtime.clearScreenAnnotations();
+      res.json({ ok: true, annotations: [] });
+      return;
+    }
+    const annotations = runtime.setScreenAnnotations(req.body?.annotations);
+    res.json({ ok: true, annotations });
   });
 
   // Track open SSE streams so shutdown closes them immediately (prevents httpServer.close deadlock)
@@ -582,6 +606,17 @@ export async function startOmniDeskServer(options?: {
     res.json({ ok: true, remote: state });
   });
 
+  // Host Desktop Console -> Server WebRTC signaling relay (loopback/same-origin only)
+  app.post('/api/remote-admin/rtc-signal', (req: Request, res: Response) => {
+    const validated = validateHostRtcSignal(req.body);
+    if (!validated.ok) {
+      res.status(400).json({ ok: false, error: validated.error });
+      return;
+    }
+    runtime.emit('rtc_host_signal', validated.signal);
+    res.json({ ok: true });
+  });
+
   app.post('/api/remote-admin/tailscale/connect', async (req: Request, res: Response) => {
     const outcome = await connectTailscaleOnHost(remotePairing.getBridgePort());
     if (outcome.status.connected && outcome.status.tailscaleIp) {
@@ -739,10 +774,21 @@ export async function startOmniDeskServer(options?: {
 
   const httpServer = http.createServer(app);
 
-  // Opt-in Live Voice WebSocket Bridge (/ws/live)
+  // Opt-in Live Voice WebSocket Bridge (/ws/live) & Phone Remote Live Stream (/api/remote/ws)
   const wss = new WebSocketServer({ noServer: true });
   httpServer.on('upgrade', (request, socket, head) => {
-    const pathname = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`).pathname;
+    let pathname = '';
+    try {
+      pathname = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`).pathname;
+    } catch {
+      socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (pathname === '/api/remote/ws') {
+      mainRemoteLiveHub.handleUpgrade(request, socket, head);
+      return;
+    }
     if (pathname === '/ws/live') {
       const originCheck = isSameOriginRequest(request.headers);
       if (!originCheck.allowed) {
@@ -786,9 +832,10 @@ export async function startOmniDeskServer(options?: {
   );
 
   const close = async () => {
-    // 0) Stop background local rolling screen buffer, Cloudflare tunnel, Phone Remote bridge, and wipe RAM frames
+    // 0) Stop background local rolling screen buffer, Cloudflare tunnel, Phone Remote bridge & live WS hub, and wipe RAM frames
     await cloudflareTunnel.stop().catch(() => {});
     remotePairing.disable(true);
+    await mainRemoteLiveHub.close().catch(() => {});
     await remoteBridge.stop().catch(() => {});
     runtime.dispose();
 

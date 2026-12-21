@@ -1,0 +1,260 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import WebSocket from 'ws';
+
+test(
+  'built HTTP server: Phone Remote LAN bridge isolation, pairing, WebRTC signaling, annotations, hard stop & revoke',
+  { timeout: 25000 },
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'omni-remote-e2e-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    process.env.OMNIDESK_DATA_DIR = dir;
+    process.env.OMNIDESK_BROWSER_USER_DATA = dir;
+    process.env.NODE_ENV = 'production';
+    process.env.OMNIDESK_MCP_TOKEN = 'e2e-remote-token';
+    delete process.env.OMNIDESK_REMOTE_PORT;
+
+    const { startOmniDeskServer } = await import('../dist-server/server.cjs');
+    const srv = await startOmniDeskServer({
+      host: '127.0.0.1',
+      port: 0,
+      distDir: join(process.cwd(), 'dist'),
+    });
+    t.after(() => srv.close());
+
+    const port = srv.httpServer.address().port;
+    const base = `http://127.0.0.1:${port}`;
+
+    // 1. Bootstrap reports v1.6.0
+    const bootRes = await fetch(`${base}/api/bootstrap`);
+    const boot = await bootRes.json();
+    assert.equal(bootRes.status, 200);
+    assert.equal(boot.version, '1.6.0');
+
+    // 2. Unauthenticated remote endpoints reject with 401
+    for (const ep of ['/api/remote/bootstrap', '/api/remote/screen', '/api/remote/sse-ticket']) {
+      const r = await fetch(`${base}${ep}`, { method: ep.includes('ticket') ? 'POST' : 'GET' });
+      assert.equal(r.status, 401, `${ep} must reject unauthenticated calls with 401`);
+    }
+
+    // 3. Enable Phone Remote — ephemeral port 0 automatically binds a valid free LAN bridge port
+    const enRes = await fetch(`${base}/api/remote-admin/enable`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const en = await enRes.json();
+    assert.equal(enRes.status, 200);
+    assert.equal(en.ok, true);
+    assert.ok(en.remote.bridgePort > 1024, `expected ephemeral bridge port > 1024, got ${en.remote.bridgePort}`);
+    assert.match(en.remote.pairingCode, /^\d{6}$/);
+
+    const bridgePort = en.remote.bridgePort;
+    const bridgeBase = `http://127.0.0.1:${bridgePort}`;
+
+    // 4. Root redirect preserves ?pair=... query string
+    const redirectRes = await fetch(`${bridgeBase}/?pair=123456`, { redirect: 'manual' });
+    assert.equal(redirectRes.status, 302);
+    assert.equal(redirectRes.headers.get('location'), '/remote?pair=123456');
+
+    // 5. LAN bridge blocks all admin and MCP endpoints with 404
+    for (const blocked of [
+      '/mcp',
+      '/api/bootstrap',
+      '/api/settings',
+      '/api/providers',
+      '/api/remote-admin/state',
+      '/api/remote-admin/rtc-signal',
+    ]) {
+      const r = await fetch(`${bridgeBase}${blocked}`);
+      assert.equal(r.status, 404, `Bridge must block ${blocked} with 404`);
+    }
+
+    // 6. Exchange single-use 6-digit pairing code over LAN bridge
+    const pairRes = await fetch(`${bridgeBase}/api/remote/pair/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: en.remote.pairingCode, deviceLabel: 'E2E Phone' }),
+    });
+    const pair = await pairRes.json();
+    assert.equal(pairRes.status, 200);
+    assert.equal(pair.ok, true);
+    assert.ok(typeof pair.token === 'string' && pair.token.length >= 32);
+    const token = pair.token;
+
+    // 7. Reusing the same pairing code fails
+    const replayPair = await fetch(`${bridgeBase}/api/remote/pair/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: en.remote.pairingCode }),
+    });
+    assert.ok(!replayPair.ok);
+
+    // 8. Authenticated remote bootstrap leaks zero API keys
+    const rBootRes = await fetch(`${bridgeBase}/api/remote/bootstrap`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const rBoot = await rBootRes.json();
+    assert.equal(rBootRes.status, 200);
+    assert.equal(rBoot.device.label, 'E2E Phone');
+    assert.equal('providers' in rBoot, false);
+
+    // 9. Single-use WS ticket & live WebSocket over LAN bridge
+    const ticketRes = await fetch(`${bridgeBase}/api/remote/sse-ticket`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const { ticket } = await ticketRes.json();
+    assert.ok(ticket);
+
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${bridgePort}/api/remote/ws?ticket=${encodeURIComponent(ticket)}`,
+    );
+    const wsMsgs = [];
+    ws.on('message', (data, isBin) => {
+      if (!isBin) wsMsgs.push(JSON.parse(data.toString('utf8')));
+    });
+    await new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+
+    for (let i = 0; i < 40 && !wsMsgs.some((m) => m.type === 'stream_hello'); i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(wsMsgs.find((m) => m.type === 'stream_hello')?.webrtcSupported, true);
+
+    // Ticket replay rejected with 401
+    const wsReplay = new WebSocket(
+      `ws://127.0.0.1:${bridgePort}/api/remote/ws?ticket=${encodeURIComponent(ticket)}`,
+    );
+    const replayCode = await new Promise((resolve) => {
+      wsReplay.once('unexpected-response', (_req, res) => resolve(res.statusCode));
+      wsReplay.once('open', () => resolve(200));
+      wsReplay.once('error', () => resolve(401));
+    });
+    assert.equal(replayCode, 401);
+
+    // 10. Full WebRTC offer/answer/ICE relay across LAN bridge <-> loopback admin
+    const hostSignals = [];
+    const sseListener = (ev) => {
+      if (ev.type === 'rtc_signal') hostSignals.push(ev.data);
+    };
+    srv.runtime.on('sse', sseListener);
+    t.after(() => srv.runtime.off('sse', sseListener));
+
+    ws.send(JSON.stringify({ type: 'rtc_request', mode: 'fluid' }));
+    for (let i = 0; i < 40 && !hostSignals.some((s) => s.type === 'peer_request'); i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const reqSig = hostSignals.find((s) => s.type === 'peer_request');
+    assert.ok(reqSig?.peerId?.startsWith('rtc_'));
+
+    const offerSdp = 'v=0\r\no=- 1001 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n';
+    const offerPost = await fetch(`${base}/api/remote-admin/rtc-signal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'offer', peerId: reqSig.peerId, sdp: offerSdp }),
+    });
+    assert.equal(offerPost.status, 200);
+
+    for (let i = 0; i < 40 && !wsMsgs.some((m) => m.type === 'rtc_offer'); i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(wsMsgs.find((m) => m.type === 'rtc_offer')?.sdp, offerSdp);
+
+    const answerSdp = 'v=0\r\no=- 2002 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\n';
+    ws.send(JSON.stringify({ type: 'rtc_answer', peerId: reqSig.peerId, sdp: answerSdp }));
+    ws.send(
+      JSON.stringify({
+        type: 'rtc_ice',
+        peerId: reqSig.peerId,
+        candidate: {
+          candidate: 'candidate:1 1 udp 2122260223 127.0.0.1 50000 typ host',
+          sdpMid: '0',
+          sdpMLineIndex: 0,
+        },
+      }),
+    );
+
+    for (let i = 0; i < 40 && !hostSignals.some((s) => s.type === 'peer_ice'); i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(hostSignals.find((s) => s.type === 'peer_answer')?.sdp, answerSdp);
+    assert.ok(hostSignals.find((s) => s.type === 'peer_ice')?.candidate?.candidate?.includes('127.0.0.1'));
+
+    // 11. Skydive annotations broadcast over LAN bridge WS
+    const annRes = await fetch(`${base}/api/annotate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        annotations: [{ kind: 'circle', x: 400, y: 300, color: 'sky', label: 'E2E' }],
+      }),
+    });
+    assert.equal(annRes.status, 200);
+    for (
+      let i = 0;
+      i < 40 && !wsMsgs.some((m) => m.type === 'event' && m.event === 'screen_annotations');
+      i++
+    ) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(wsMsgs.some((m) => m.type === 'event' && m.event === 'screen_annotations'));
+
+    // 12. Phone Hard Stop blocks chat (409) & Resume restores control
+    const stopRes = await fetch(`${bridgeBase}/api/remote/abort`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hardStop: true }),
+    });
+    assert.equal((await stopRes.json()).arbiter.hardStopped, true);
+
+    const blockedChat = await fetch(`${bridgeBase}/api/remote/chat`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'blocked task' }),
+    });
+    assert.equal(blockedChat.status, 409);
+
+    const resumeRes = await fetch(`${bridgeBase}/api/remote/resume`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal((await resumeRes.json()).arbiter.hardStopped, false);
+
+    // 13. Cross-origin Origin header blocked on loopback admin endpoint
+    const csrfRes = await fetch(`${base}/api/remote-admin/rtc-signal`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' },
+      body: JSON.stringify({ type: 'closed', peerId: reqSig.peerId }),
+    });
+    assert.equal(csrfRes.status, 403);
+
+    // 14. Revoking device closes WS with 4001, emits peer_stop, and invalidates token
+    const wsClosed = new Promise((resolve) => ws.once('close', (code) => resolve(code)));
+    await fetch(`${base}/api/remote-admin/devices/${encodeURIComponent(pair.device.id)}`, {
+      method: 'DELETE',
+    });
+    assert.equal(await wsClosed, 4001);
+    assert.ok(hostSignals.some((s) => s.type === 'peer_stop' && s.peerId === reqSig.peerId));
+
+    const revokedBoot = await fetch(`${bridgeBase}/api/remote/bootstrap`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(revokedBoot.status, 401);
+
+    // 15. Disabling Phone Remote shuts down LAN bridge cleanly
+    await fetch(`${base}/api/remote-admin/disable`, { method: 'POST' });
+    let bridgeDown = false;
+    try {
+      await fetch(`${bridgeBase}/api/remote/status`);
+    } catch {
+      bridgeDown = true;
+    }
+    assert.equal(bridgeDown, true);
+  },
+);

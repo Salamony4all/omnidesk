@@ -419,6 +419,7 @@ export class WindowsDesktopDriver {
     maxWidth?: number;
     jpegQuality?: number;
     noVision?: boolean;
+    minCacheAgeMs?: number;
   }): Promise<{
     base64: string;
     mimeType: string;
@@ -434,22 +435,26 @@ export class WindowsDesktopDriver {
     }
     const maxWidth = Math.min(Math.max(Math.round(options?.maxWidth ?? 960), 480), 1440);
     const jpegQuality = Math.min(Math.max(Math.round(options?.jpegQuality ?? 58), 35), 85);
+    const cacheWindowMs = Math.min(
+      Math.max(Math.round(options?.minCacheAgeMs ?? 450), 30),
+      1500,
+    );
     const now = Date.now();
 
     if (
       this.lastRemoteFrameCache &&
-      now - this.lastRemoteFrameCache.capturedAtMs < 450 &&
+      now - this.lastRemoteFrameCache.capturedAtMs < cacheWindowMs &&
       this.lastRemoteFrameCache.maxWidth === maxWidth &&
       this.lastRemoteFrameCache.jpegQuality === jpegQuality
     ) {
       return { ...this.lastRemoteFrameCache.frame, cacheHit: true };
     }
 
-    // If an active Computer Use step just captured a JPEG desktop snapshot within 450ms,
+    // If an active Computer Use step just captured a JPEG desktop snapshot within the cache window,
     // reuse it directly instead of contending on a duplicate capture call.
     if (this.lastSnapshot?.screenshotDataUrl) {
       const snapAgeMs = now - Date.parse(this.lastSnapshot.timestamp || '');
-      if (Number.isFinite(snapAgeMs) && snapAgeMs >= 0 && snapAgeMs < 450) {
+      if (Number.isFinite(snapAgeMs) && snapAgeMs >= 0 && snapAgeMs < cacheWindowMs) {
         const snapMatch = this.lastSnapshot.screenshotDataUrl.match(
           /^data:(image\/jpeg);base64,(.+)$/i,
         );

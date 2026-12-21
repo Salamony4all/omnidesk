@@ -54,6 +54,7 @@ const READ_ONLY_SAFE_TOOLS = new Set([
   'find_element',
   'abort_active_task',
   'pause_for_user',
+  'annotate_screen',
 ]);
 
 const READ_ONLY_CDP_ACTIONS = new Set([

@@ -160,7 +160,7 @@ export interface RemotePairingManagerOptions {
  * for OmniDesk Phone Remote Control.
  */
 export class RemotePairingManager extends EventEmitter {
-  private readonly bridgePort: number;
+  private bridgePort: number;
   private readonly nowFn: () => number;
   private enabled = false;
   private bridgeListening = false;
@@ -180,6 +180,15 @@ export class RemotePairingManager extends EventEmitter {
 
   getBridgePort(): number {
     return this.bridgePort;
+  }
+
+  setBridgePort(port: number): void {
+    if (!Number.isInteger(port) || port <= 0 || port > 65535) return;
+    if (this.bridgePort !== port) {
+      this.bridgePort = port;
+      this.qrSvgCache = null;
+      this.emit('changed');
+    }
   }
 
   isEnabled(): boolean {

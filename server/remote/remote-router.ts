@@ -12,6 +12,8 @@ const ALLOWED_REMOTE_TOUCH_ACTIONS = new Set([
   'click',
   'double_click',
   'right_click',
+  'move',
+  'drag',
   'scroll',
   'type',
   'hotkey',
@@ -148,6 +150,8 @@ export function createRemoteControlRouter(
       'actions',
       'vision_stats',
       'sessions',
+      'screen_annotations',
+      'ai_cursor',
     ]);
 
     const onRuntimeEvent = ({ type, data }: { type: string; data: unknown }) => {
@@ -332,7 +336,12 @@ export function createRemoteControlRouter(
 
     const args: Record<string, unknown> = { action };
 
-    if (action === 'click' || action === 'double_click' || action === 'right_click') {
+    if (
+      action === 'click' ||
+      action === 'double_click' ||
+      action === 'right_click' ||
+      action === 'move'
+    ) {
       const x = Number(req.body?.x);
       const y = Number(req.body?.y);
       if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1000 || y < 0 || y > 1000) {
@@ -341,6 +350,33 @@ export function createRemoteControlRouter(
       }
       args.x = Math.round(x);
       args.y = Math.round(y);
+      args.coord_space = 'norm_1000';
+    } else if (action === 'drag') {
+      const x = Number(req.body?.x);
+      const y = Number(req.body?.y);
+      const toX = Number(req.body?.toX ?? req.body?.to_x);
+      const toY = Number(req.body?.toY ?? req.body?.to_y);
+      if (
+        !Number.isFinite(x) ||
+        !Number.isFinite(y) ||
+        !Number.isFinite(toX) ||
+        !Number.isFinite(toY) ||
+        x < 0 ||
+        x > 1000 ||
+        y < 0 ||
+        y > 1000 ||
+        toX < 0 ||
+        toX > 1000 ||
+        toY < 0 ||
+        toY > 1000
+      ) {
+        res.status(400).json({ ok: false, error: 'Drag coordinates must be normalized between 0 and 1000.' });
+        return;
+      }
+      args.x = Math.round(x);
+      args.y = Math.round(y);
+      args.to_x = Math.round(toX);
+      args.to_y = Math.round(toY);
       args.coord_space = 'norm_1000';
     } else if (action === 'scroll') {
       const delta = Number(req.body?.delta ?? -3);

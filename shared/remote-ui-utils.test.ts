@@ -2,9 +2,11 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   clampPanOffset,
+  computeNextScreenToggleState,
   computeRemoteScreenPollMs,
   computeZoomedTapNormCoords,
   QUICK_REMOTE_HOTKEYS,
+  resolveRemoteTransportBadge,
   shouldProactivelyMinimizeForPrompt,
 } from './remote-ui-utils.ts';
 
@@ -133,4 +135,66 @@ describe('remote-ui-utils', () => {
       assert.ok(keys.includes(expected), `Missing quick hotkey ${expected}`);
     }
   });
+
+  it('resolves visible mobile transport badges for chat-only, WebRTC, WebSocket, and HTTP fallback states', () => {
+    assert.deepEqual(
+      resolveRemoteTransportBadge({
+        screenStreaming: false,
+        rtcConnected: false,
+        wsConnected: true,
+        connectedSse: false,
+      }),
+      { label: 'Chat Ready', tone: 'emerald' },
+    );
+    assert.deepEqual(
+      resolveRemoteTransportBadge({
+        screenStreaming: false,
+        rtcConnected: false,
+        wsConnected: false,
+        connectedSse: true,
+      }),
+      { label: 'HTTP Fallback', tone: 'amber' },
+    );
+    assert.deepEqual(
+      resolveRemoteTransportBadge({
+        screenStreaming: true,
+        rtcConnected: true,
+        wsConnected: true,
+        connectedSse: false,
+      }),
+      { label: 'Live Video', tone: 'emerald' },
+    );
+    assert.deepEqual(
+      resolveRemoteTransportBadge({
+        screenStreaming: true,
+        rtcConnected: false,
+        wsConnected: true,
+        connectedSse: false,
+      }),
+      { label: 'Live Stream', tone: 'emerald' },
+    );
+    assert.deepEqual(
+      resolveRemoteTransportBadge({
+        screenStreaming: true,
+        rtcConnected: false,
+        wsConnected: false,
+        connectedSse: true,
+      }),
+      { label: 'HTTP Fallback', tone: 'amber' },
+    );
+  });
+
+  it('toggles screen streaming cleanly between chat-only default and split live-screen mode', () => {
+    assert.deepEqual(computeNextScreenToggleState({ screenStreaming: false }), {
+      screenStreaming: true,
+      portraitPane: 'split',
+      fullscreenScreen: false,
+    });
+    assert.deepEqual(computeNextScreenToggleState({ screenStreaming: true }), {
+      screenStreaming: false,
+      portraitPane: 'chat',
+      fullscreenScreen: false,
+    });
+  });
 });
+

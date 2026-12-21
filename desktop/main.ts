@@ -14,6 +14,7 @@ import {
   powerMonitor,
   safeStorage,
   screen,
+  session,
   shell,
 } from 'electron';
 import { initDesktopAutoUpdater } from './updater.js';
@@ -254,6 +255,7 @@ function createMainWindow(startMinimized = false): void {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
   mainWindow.setMenuBarVisibility(false);
@@ -309,7 +311,7 @@ function buildTrayMenu(checkForUpdates: () => void): Menu {
         : 'Status: Ready · 127.0.0.1:3840';
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '1.4.14'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '1.6.0'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -398,7 +400,7 @@ function createTray(checkForUpdates: () => void): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.4.14'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.6.0'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(checkForUpdates));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
@@ -468,6 +470,33 @@ app.whenReady().then(async () => {
     encryptString: (plain: string) => safeStorage.encryptString(plain).toString('base64'),
     decryptString: (cipherBase64: string) =>
       safeStorage.decryptString(Buffer.from(cipherBase64, 'base64')),
+  });
+
+  // Grant silent hardware-accelerated screen capture ONLY to the trusted loopback OmniDesk Console
+  // (never to external origins, and strictly blocked whenever NO_VISION privacy mode is enabled).
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    try {
+      const frameUrl = request.frame?.url || '';
+      const allowedOrigin = `http://127.0.0.1:${DESKTOP_PORT}/`;
+      const noVision = Boolean(embeddedServer?.runtime.getSettings?.().noVision);
+      if (!frameUrl.startsWith(allowedOrigin) || noVision) {
+        callback({});
+        return;
+      }
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: 0, height: 0 },
+        fetchWindowIcons: false,
+      });
+      const primary = sources[0];
+      if (primary) {
+        callback({ video: primary });
+      } else {
+        callback({});
+      }
+    } catch {
+      callback({});
+    }
   });
 
   // Register Electron's native C++ desktopCapturer so screen vision (including multi-monitor
@@ -841,6 +870,11 @@ app.whenReady().then(async () => {
     if (ev && typeof ev.x === 'number' && typeof ev.y === 'number') {
       overlayController?.showAiCursor(ev);
       syncOverlayAndTray();
+    }
+  });
+  embeddedServer?.runtime.on('screen_annotations', (payload: unknown) => {
+    if (Array.isArray(payload)) {
+      overlayController?.showAnnotations(payload as Parameters<NonNullable<typeof overlayController>['showAnnotations']>[0]);
     }
   });
   embeddedServer?.runtime.on('sse', (payload: unknown) => {

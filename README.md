@@ -1,13 +1,13 @@
-# OmniDesk MCP (v1.4.14)
+# OmniDesk MCP (v1.6.0)
 
-OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), pair your phone via QR code over Wi-Fi or Tailscale, and manage screen sharing from a minimal floating capsule.
+OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), stream your live desktop to your phone in 30–60 FPS WebRTC video over Wi-Fi, Tailscale, or Cloudflare HTTPS Tunnel, and manage screen sharing from a minimal floating capsule.
 
 ## Download for Windows 10 / 11
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.4.14.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.14/OmniDesk-MCP-Setup-1.4.14.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.4.14.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.4.14/OmniDesk-MCP-Portable-1.4.14.exe) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and auto-updates | [**`OmniDesk-MCP-Setup-1.6.0.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.6.0/OmniDesk-MCP-Setup-1.6.0.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.6.0.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.6.0/OmniDesk-MCP-Portable-1.6.0.exe) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -16,16 +16,17 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 For an installed copy, open **Settings → Updates & Shell → Check Updates**. Choose **Download**, wait for the download to finish, then select **Restart & Install** after active tasks finish. If you use the portable edition, close it and replace the executable with the new portable download.
 
-## What's New in v1.4.14
+## What's New in v1.6.0
 
-- **One-Click Control From Anywhere (Built-In Cloudflare HTTPS Tunnel).** Click **Start Anywhere Tunnel** inside **Connect → Phone Remote** to open an encrypted `https://*.trycloudflare.com` tunnel over standard HTTPS (TCP 443) with zero VPN, zero phone app, and $0 cost. Works even on networks where VPN websites are blocked, automatically switches the QR code to your live HTTPS link, and exposes only the isolated Phone Remote bridge while keeping `/mcp`, API keys, and desktop settings strictly on `127.0.0.1`. Optional Tailscale VPN remains available underneath.
-- **Hardened Mid-Loop Gemini Fallback, Copy Chat & Zero File Duplication.** Compacts tool history cleanly on mid-loop model fallback (eliminating `400 Function call is missing a thought_signature`), adds one-click **Copy chat**, per-message **Copy**, and error **Copy** controls, skips redundant post-click UI crawls, proactively auto-minimizes into the floating capsule on hands-on tasks, and blocks duplicate variant files (`_v2`, `_copy`, repeated `.xlsx`/`.ps1` outputs) before extra files touch disk.
-- **Pro Phone Remote UI & Isolated LAN Bridge (`port 3841`).** Touch-first mobile console featuring fullscreen zoom & pan, precision trackpad cursor, quick shortcut keys, landscape split pane, dark mode, non-blocking task dispatch, and binary JPEG adaptive streaming.
+- **Chat-First Phone Remote with On-Demand Live Screen Toggle.** Connects in a lightweight chat-only mode by default (zero screen capture overhead until enabled). Tap **Stream Screen** anytime to open live desktop streaming alongside the chat—with full touch controls fitting above the fold in landscape and clear mobile status badges (**Chat Ready**, **Live Video**, **Live Stream**, **HTTP Fallback**).
+- **30–60 FPS WebRTC Live Desktop Video + Automatic Fallback.** Uses Electron's built-in hardware-accelerated WebRTC encoder with zero extra downloads and $0 relay servers to stream smooth peer-to-peer live video straight to your phone (`Fluid` / `Balanced` / `Saver` adaptive bitrate & framerate). Automatically pauses server JPEG capture while WebRTC is live and falls back seamlessly to the WebSocket GPU `<canvas>` stream on strict firewalls.
+- **Instant Bidirectional Touch, Drag & Cursor Gliding (`/api/remote/ws`).** Sub-30ms remote taps, press-and-drag gestures, trackpad cursor gliding, scrolling, typing, and hotkeys over single-use ticket-authenticated WebSockets.
+- **Skydive-Style Live Screen Annotations & Guide Mode (`annotate_screen`).** Both MCP hosts and the local agent can draw temporary click-through circles, boxes, arrows, and callout badges directly on your Windows screen and synced onto Phone Remote's live video/canvas — even in Read-Only mode.
 
 ## Key Features
 
 - **Priority Control Model** — MCP hosts have first priority, followed by local chat and then voice. Passive sharing can continue during a handoff.
-- **16 MCP Tools (`stdio` & HTTP)** — UI Automation compiler (`compile_ui`, `find_element`, `smart_click`), batched `run_steps`, desktop & Chrome/Edge CDP control, clipboard, shell/filesystem, `pause_for_user`, and background dev servers.
+- **17 MCP Tools (`stdio` & HTTP)** — UI Automation compiler (`compile_ui`, `find_element`, `smart_click`), `annotate_screen`, batched `run_steps`, desktop & Chrome/Edge CDP control, clipboard, shell/filesystem, `pause_for_user`, and background dev servers.
 - **Multi-Provider Keys & Live Switcher** — Encrypted local keys for Google AI (Free/Billed auto-fallback), Anthropic, Ollama, OpenRouter, NVIDIA NIM, and OpenAI-compatible endpoints, mirrored live across Settings, Header, and Floating Capsule.
 - **Built-in Safeguards** — Cheapest-first observation (UIA → WinRT OCR → optional in-memory screenshot, never written to disk), `NO_VISION` privacy mode, 1s human-idle yield, password redaction, and `Win+L` / `Ctrl+Alt+Del` hard blocks.
 
@@ -69,4 +70,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.4.14`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.4.14.exe`.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.6.0`. The Windows release workflow publishes both executables, the installer blockmap, and `latest.yml` to GitHub Releases so existing Windows installs auto-update seamlessly. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.6.0.exe`.
