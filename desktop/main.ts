@@ -79,6 +79,8 @@ let embeddedServer: {
       hostMode: 'direct' | 'delegate';
       safetyPolicy?: 'full' | 'confirm_risky' | 'read_only';
       coSupportCursor?: boolean;
+      noVision?: boolean;
+      keyStatus?: { visionForcedDisabledByEnv?: boolean };
       updates: { channel: 'stable' | 'beta'; launchAtStartup: boolean };
     };
     getRecentMessages?: (limit?: number) => Array<{
@@ -478,7 +480,12 @@ app.whenReady().then(async () => {
     try {
       const frameUrl = request.frame?.url || '';
       const allowedOrigin = `http://127.0.0.1:${DESKTOP_PORT}/`;
-      const noVision = Boolean(embeddedServer?.runtime.getSettings?.().noVision);
+      const settings = embeddedServer?.runtime.getSettings?.();
+      const noVision = Boolean(
+        process.env.OMNIDESK_DISABLE_VISION === '1' ||
+          settings?.noVision ||
+          settings?.keyStatus?.visionForcedDisabledByEnv,
+      );
       if (!frameUrl.startsWith(allowedOrigin) || noVision) {
         callback({});
         return;
