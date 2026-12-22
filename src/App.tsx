@@ -22,6 +22,7 @@ import type {
   WorkerSettings,
 } from '../shared/types.ts';
 import { upsertLiveAction } from '../shared/action-stream.ts';
+import { DoubleEscapeDetector } from '../shared/safety-guards.ts';
 import { TopBar, type ConsoleTab, type ThemeMode } from './components/TopBar.tsx';
 import { ConsoleView } from './components/ConsoleView.tsx';
 import { ControlStrip, type LiveControls } from './components/ControlStrip.tsx';
@@ -29,7 +30,8 @@ import { MinimizedCapsule } from './components/MinimizedCapsule.tsx';
 import { InspectorDrawer } from './components/InspectorDrawer.tsx';
 import { SessionsDrawer } from './components/SessionsDrawer.tsx';
 import { ConnectModelsView } from './components/ConnectModelsView.tsx';
-import { SettingsView } from './components/SettingsView.tsx';
+import { SettingsView, type SettingsSection } from './components/SettingsView.tsx';
+import { UpdateBanner } from './components/UpdateBanner.tsx';
 import { PhoneRemoteView } from './components/PhoneRemoteView.tsx';
 import { ProviderStoreProvider } from './context/ProviderContext.tsx';
 import { useVoice } from './hooks/useVoice.ts';
@@ -85,6 +87,8 @@ function DesktopConsoleApp() {
   const [compactingSession, setCompactingSession] = useState(false);
   const [sending, setSending] = useState(false);
   const [composerValue, setComposerValue] = useState('');
+  const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string | null>(null);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('providers');
   const lastEscPressRef = useRef<number>(0);
   const chatAbortRef = useRef<AbortController | null>(null);
   const activeModelKeyRef = useRef<string>('');
@@ -489,16 +493,32 @@ function DesktopConsoleApp() {
     });
   };
 
-  const handleHardStop = async () => {
-    voice.stopLiveVoice(true);
-    await fetch('/api/arbiter/hard-stop', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        reason: 'Persisted Hard Stop triggered by double-clicking Floating Status Pill',
-      }),
-    });
-  };
+  const handleHardStop = useCallback(
+    async (reason = 'Persisted Hard Stop triggered by user') => {
+      voice.stopLiveVoice(true);
+      await fetch('/api/arbiter/hard-stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
+    },
+    [voice],
+  );
+
+  // Double-Escape instant Hard Stop anywhere in the Console or Floating Capsule
+  useEffect(() => {
+    const detector = new DoubleEscapeDetector(450);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat) return;
+      if (detector.recordKey(event.key)) {
+        event.preventDefault();
+        void handleHardStop('Double-Escape instant stop');
+        appendLocalNotice('Double-Escape detected — Hard Stop engaged.');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleHardStop, appendLocalNotice]);
 
   const handleResumeHardStop = async () => {
     await fetch('/api/arbiter/resume', { method: 'POST' });
@@ -849,6 +869,18 @@ function DesktopConsoleApp() {
             live={liveControls}
             onChangeSafetyPolicy={handleChangeSafetyPolicy}
           />
+          <UpdateBanner
+            updateState={bootstrap.updateState}
+            environment={bootstrap.environment}
+            dismissedKey={dismissedUpdateKey}
+            onDismiss={setDismissedUpdateKey}
+            onDownload={() => void handleDownloadUpdate()}
+            onInstall={() => void handleInstallUpdate()}
+            onOpenSettings={() => {
+              setSettingsSection('updates');
+              setActiveTab('settings');
+            }}
+          />
           <SessionsDrawer
             open={sessionsOpen}
             onClose={() => setSessionsOpen(false)}
@@ -953,6 +985,7 @@ function DesktopConsoleApp() {
               localAsr={bootstrap.localAsr}
               visionStats={bootstrap.visionStats}
               repoUrl={bootstrap.repoUrl}
+              initialSection={settingsSection}
               onSaveSettings={handleSaveSettings}
               onCheckUpdates={handleCheckUpdates}
               onDownloadUpdate={handleDownloadUpdate}

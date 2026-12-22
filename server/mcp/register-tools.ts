@@ -309,7 +309,7 @@ export function createOmniDeskMcpServer(
       goal: z.string().describe('High-level desktop automation goal'),
       target_app: z.string().optional(),
       max_steps: z.number().int().optional(),
-      policy: z.enum(['full', 'confirm_risky', 'read_only']).optional(),
+      policy: z.enum(['full', 'confirm_risky', 'guide', 'dry_run', 'read_only']).optional(),
       host_name: z.string().optional(),
     },
     async (args) => {

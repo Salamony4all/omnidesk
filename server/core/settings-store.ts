@@ -7,12 +7,15 @@ type PersistedSettings = Omit<WorkerSettings, 'keyStatus'>;
 const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
   provider: 'gemini',
   geminiModel: 'gemini-4-hydrogen',
+  fastVerifierModel: '',
   openaiBaseUrl: process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1',
   openaiModel: 'gpt-4.1-mini',
   ollamaBaseUrl: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434',
   ollamaModel: 'qwen3-vl',
   hostMode: 'direct',
   safetyPolicy: 'confirm_risky',
+  calmPreClickGuard: true,
+  excludeOverlayFromCapture: true,
   noVision: false,
   smartVisionDelta: true,
   autoObserveScreen: true,
@@ -40,6 +43,7 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
   updates: {
     channel: 'stable',
     launchAtStartup: false,
+    autoCheckOnStartup: true,
   },
 };
 
@@ -57,6 +61,12 @@ export class SettingsStore {
     const visionForcedDisabledByEnv = process.env.OMNIDESK_DISABLE_VISION === '1';
     return {
       ...this.persisted,
+      fastVerifierModel:
+        typeof this.persisted.fastVerifierModel === 'string'
+          ? this.persisted.fastVerifierModel.trim()
+          : '',
+      calmPreClickGuard: this.persisted.calmPreClickGuard !== false,
+      excludeOverlayFromCapture: this.persisted.excludeOverlayFromCapture !== false,
       noVision: visionForcedDisabledByEnv || Boolean(this.persisted.noVision),
       smartVisionDelta: this.persisted.smartVisionDelta !== false,
       autoObserveScreen: this.persisted.autoObserveScreen !== false,
@@ -73,7 +83,10 @@ export class SettingsStore {
       hardStopped: Boolean(this.persisted.hardStopped),
       allowedLocalhostPorts: [...this.persisted.allowedLocalhostPorts],
       voice: { ...this.persisted.voice },
-      updates: { ...this.persisted.updates },
+      updates: {
+        ...this.persisted.updates,
+        autoCheckOnStartup: this.persisted.updates.autoCheckOnStartup !== false,
+      },
       keyStatus: {
         geminiConfigured: Boolean(
           process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY',
@@ -106,6 +119,24 @@ export class SettingsStore {
         ? 0
         : Math.min(Math.max(Math.round(parsedMaxSteps) || 50, 1), 200);
     next.smartVisionDelta = next.smartVisionDelta !== false;
+    next.calmPreClickGuard = next.calmPreClickGuard !== false;
+    next.excludeOverlayFromCapture = next.excludeOverlayFromCapture !== false;
+    next.fastVerifierModel =
+      typeof next.fastVerifierModel === 'string'
+        ? next.fastVerifierModel
+            .trim()
+            .replace(/[^A-Za-z0-9._:/-]/g, '')
+            .slice(0, 120)
+        : '';
+    if (
+      next.safetyPolicy !== 'full' &&
+      next.safetyPolicy !== 'confirm_risky' &&
+      next.safetyPolicy !== 'guide' &&
+      next.safetyPolicy !== 'dry_run' &&
+      next.safetyPolicy !== 'read_only'
+    ) {
+      next.safetyPolicy = 'confirm_risky';
+    }
     next.localScreenBufferEnabled = !next.noVision && Boolean(next.localScreenBufferEnabled);
     const parsedBufFrames = Number(next.localScreenBufferMaxFrames);
     next.localScreenBufferMaxFrames = Number.isFinite(parsedBufFrames)
@@ -138,6 +169,10 @@ export class SettingsStore {
         .map((p) => Number(p))
         .filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535);
     }
+
+    next.updates.autoCheckOnStartup = next.updates.autoCheckOnStartup !== false;
+    next.updates.launchAtStartup = Boolean(next.updates.launchAtStartup);
+    next.updates.channel = next.updates.channel === 'beta' ? 'beta' : 'stable';
 
     this.persisted = next;
     this.save();

@@ -4,7 +4,7 @@ export type ControllerSource = 'mcp_host' | 'text_chat' | 'live_voice' | 'idle';
 
 export type HostOperatingMode = 'direct' | 'delegate';
 
-export type SafetyPolicy = 'full' | 'confirm_risky' | 'read_only';
+export type SafetyPolicy = 'full' | 'confirm_risky' | 'guide' | 'dry_run' | 'read_only';
 
 export type WorkerProvider = 'gemini' | 'openai-compatible' | 'ollama';
 
@@ -467,17 +467,21 @@ export interface VoiceSettings {
 export interface UpdatePreferences {
   channel: 'stable' | 'beta';
   launchAtStartup: boolean;
+  autoCheckOnStartup?: boolean;
 }
 
 export interface WorkerSettings {
   provider: WorkerProvider;
   geminiModel: string;
+  fastVerifierModel: string;
   openaiBaseUrl: string;
   openaiModel: string;
   ollamaBaseUrl: string;
   ollamaModel: string;
   hostMode: HostOperatingMode;
   safetyPolicy: SafetyPolicy;
+  calmPreClickGuard: boolean;
+  excludeOverlayFromCapture: boolean;
   noVision: boolean;
   smartVisionDelta: boolean;
   autoObserveScreen: boolean;
@@ -562,4 +566,36 @@ export interface ConsoleBootstrapState {
   updateState: UpdateState;
   localAsr: LocalAsrState;
   visionStats: VisionSavingsStats;
+}
+
+export type McpHostId = 'codex' | 'claude' | 'antigravity' | 'cursor';
+
+export interface McpHostInstallStatus {
+  host: McpHostId;
+  label: string;
+  format: 'toml' | 'json';
+  configPath: string;
+  fileExists: boolean;
+  directoryExists: boolean;
+  installed: boolean;
+  backupExists: boolean;
+  previewSnippet: string;
+  error?: string;
+}
+
+export interface SystemDoctorCheck {
+  id: string;
+  name: string;
+  status: 'ok' | 'warn' | 'fail';
+  detail: string;
+  fix?: string;
+}
+
+export interface SystemDoctorReport {
+  ok: boolean;
+  version: string;
+  environment: RuntimeMode;
+  platform: string;
+  generatedAt: string;
+  checks: SystemDoctorCheck[];
 }

@@ -39,15 +39,17 @@ let embeddedServer: {
         activeController: string;
         activeHostName: string | null;
         overlayState: 'idle' | 'background' | 'foreground' | 'waiting_for_user';
-        safetyPolicy?: 'full' | 'confirm_risky' | 'read_only';
+        safetyPolicy?: 'full' | 'confirm_risky' | 'guide' | 'dry_run' | 'read_only';
         hardStopped: boolean;
         hostPausedByUser: boolean;
         humanIdleYielding: boolean;
+        pendingConfirmation?: { id: string } | null;
         pauseForUser: { message: string } | null;
       };
       abortActive: (reason?: string) => void;
       on: (ev: string, fn: () => void) => void;
     };
+    triggerHardStop?: (reason?: string) => void;
     resumeFromHardStop?: () => void;
     providerStore?: {
       setNativeSecretProtector?: (protector: {
@@ -77,11 +79,13 @@ let embeddedServer: {
     };
     getSettings: () => {
       hostMode: 'direct' | 'delegate';
-      safetyPolicy?: 'full' | 'confirm_risky' | 'read_only';
+      safetyPolicy?: 'full' | 'confirm_risky' | 'guide' | 'dry_run' | 'read_only';
+      calmPreClickGuard?: boolean;
+      excludeOverlayFromCapture?: boolean;
       coSupportCursor?: boolean;
       noVision?: boolean;
       keyStatus?: { visionForcedDisabledByEnv?: boolean };
-      updates: { channel: 'stable' | 'beta'; launchAtStartup: boolean };
+      updates: { channel: 'stable' | 'beta'; launchAtStartup: boolean; autoCheckOnStartup?: boolean };
     };
     getRecentMessages?: (limit?: number) => Array<{
       id: string;
@@ -145,6 +149,11 @@ let embeddedServer: {
         | (() => { idleSeconds: number; screenLocked: boolean; systemSuspended: boolean })
         | null,
     ) => void;
+    setProtectedUiBoundsProvider?: (
+      provider:
+        | (() => Array<{ x: number; y: number; width: number; height: number; label?: string }>)
+        | null,
+    ) => void;
     clearScreenRingBuffer?: () => void;
     requestOpenTab?: (tab: 'console' | 'connect' | 'settings') => void;
     registerDesktopUpdateHandlers?: (handlers: {
@@ -153,6 +162,11 @@ let embeddedServer: {
       installNow: () => Promise<void>;
       syncChannel?: () => void;
     }) => void;
+    getUpdateState?: () => {
+      status: string;
+      latestVersion: string | null;
+      currentVersion: string;
+    };
     setUpdateState: (patch: Record<string, unknown>) => void;
     on: (ev: string, fn: (...args: unknown[]) => void) => void;
   };
@@ -262,6 +276,19 @@ function createMainWindow(startMinimized = false): void {
   });
   mainWindow.setMenuBarVisibility(false);
 
+  let lastMainEscAt = 0;
+  mainWindow.webContents.on('before-input-event', (_event, input) => {
+    if (input.type === 'keyDown' && input.key === 'Escape') {
+      const now = Date.now();
+      if (lastMainEscAt > 0 && now - lastMainEscAt <= 450) {
+        lastMainEscAt = 0;
+        embeddedServer?.runtime.triggerHardStop?.('Double-Escape instant stop');
+      } else {
+        lastMainEscAt = now;
+      }
+    }
+  });
+
   mainWindow.loadURL(`http://127.0.0.1:${DESKTOP_PORT}/?desktopConsole=1`);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -301,8 +328,15 @@ function createMainWindow(startMinimized = false): void {
   });
 }
 
-function buildTrayMenu(checkForUpdates: () => void): Menu {
+interface TrayUpdateActions {
+  checkNow: () => void;
+  installNow: () => void;
+  openUpdates: () => void;
+}
+
+function buildTrayMenu(updateActions: TrayUpdateActions): Menu {
   const state = embeddedServer?.runtime.arbiter.getState();
+  const updateState = embeddedServer?.runtime.getUpdateState?.();
   const pillVisible = overlayController?.isPillVisible() ?? true;
   const statusLabel = state?.hardStopped
     ? 'Status: Hard Stopped'
@@ -312,8 +346,24 @@ function buildTrayMenu(checkForUpdates: () => void): Menu {
         ? `Status: MCP Host Active (${state.activeHostName ?? 'Host'})`
         : 'Status: Ready · 127.0.0.1:3840';
 
+  const updateMenuItem =
+    updateState?.status === 'downloaded' || updateState?.status === 'deferred_busy'
+      ? {
+          label: `Restart & Install v${updateState.latestVersion || 'Update'}`,
+          click: () => updateActions.installNow(),
+        }
+      : updateState?.status === 'available'
+        ? {
+            label: `Update Available (v${updateState.latestVersion || 'New'})`,
+            click: () => updateActions.openUpdates(),
+          }
+        : {
+            label: 'Check for Updates',
+            click: () => updateActions.checkNow(),
+          };
+
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '1.6.0'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '1.7.0'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -336,10 +386,7 @@ function buildTrayMenu(checkForUpdates: () => void): Menu {
           },
         ]
       : []),
-    {
-      label: 'Check for Updates',
-      click: () => checkForUpdates(),
-    },
+    updateMenuItem,
     {
       label: 'Stop All Automation',
       click: () => {
@@ -398,12 +445,12 @@ async function quitApplication(): Promise<void> {
   app.exit(0);
 }
 
-function createTray(checkForUpdates: () => void): void {
+function createTray(updateActions: TrayUpdateActions): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.6.0'} — Click to open Console`);
-  tray.setContextMenu(buildTrayMenu(checkForUpdates));
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '1.7.0'} — Click to open Console`);
+  tray.setContextMenu(buildTrayMenu(updateActions));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
 }
@@ -668,6 +715,7 @@ app.whenReady().then(async () => {
   // completely when the laptop sleeps, locks, or sits unattended (0 idle CPU/RAM churn).
   let systemScreenLocked = false;
   let systemSuspended = false;
+  let updaterRef: ReturnType<typeof initDesktopAutoUpdater> | null = null;
   powerMonitor.on('lock-screen', () => {
     systemScreenLocked = true;
     embeddedServer?.runtime.clearScreenRingBuffer?.();
@@ -681,6 +729,7 @@ app.whenReady().then(async () => {
   });
   powerMonitor.on('resume', () => {
     systemSuspended = false;
+    updaterRef?.checkOnResumeIfStale();
   });
   embeddedServer?.runtime.setSystemActivityProvider?.(() => ({
     idleSeconds: powerMonitor.getSystemIdleTime(),
@@ -768,7 +817,23 @@ app.whenReady().then(async () => {
       embeddedServer?.runtime.on('install_update_requested', handler);
     },
     getChannel: () => embeddedServer?.runtime.getSettings().updates.channel ?? 'stable',
+    shouldAutoCheckOnStartup: () =>
+      embeddedServer?.runtime.getSettings().updates.autoCheckOnStartup !== false,
   });
+  updaterRef = updater;
+
+  const trayUpdateActions: TrayUpdateActions = {
+    checkNow: () => {
+      updater.checkNow().catch(() => {});
+    },
+    installNow: () => {
+      updater.installNow().catch(() => {});
+    },
+    openUpdates: () => {
+      showMainConsole();
+      embeddedServer?.runtime.requestOpenTab?.('settings');
+    },
+  };
 
   embeddedServer?.runtime.registerDesktopUpdateHandlers?.(updater);
 
@@ -784,13 +849,36 @@ app.whenReady().then(async () => {
     },
     onPillVisibilityChanged: () => {
       if (tray) {
-        tray.setContextMenu(buildTrayMenu(() => updater.checkNow().catch(() => {})));
+        tray.setContextMenu(buildTrayMenu(trayUpdateActions));
       }
     },
+    onDoubleEscape: () => {
+      embeddedServer?.runtime.triggerHardStop?.('Double-Escape instant stop');
+    },
   });
-  createTray(() => {
-    updater.checkNow().catch(() => {});
+
+  // Register Self-Click Proof protected UI bounds so synthetic clicks can never click
+  // OmniDesk's own Confirm Card, Pause-for-User Card, or Floating Capsule.
+  embeddedServer?.runtime.setProtectedUiBoundsProvider?.(() => {
+    const rects: Array<{ x: number; y: number; width: number; height: number; label?: string }> = [];
+    const pillBounds = overlayController?.getPillBounds();
+    if (pillBounds) {
+      rects.push({ ...pillBounds, label: 'OmniDesk Floating Capsule' });
+    }
+    const state = embeddedServer?.runtime.arbiter.getState();
+    if (
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mainWindow.isVisible() &&
+      !mainWindow.isMinimized() &&
+      (state?.pendingConfirmation || state?.pauseForUser)
+    ) {
+      rects.push({ ...mainWindow.getBounds(), label: 'OmniDesk Confirm / Control Card' });
+    }
+    return rects;
   });
+
+  createTray(trayUpdateActions);
   // Console was created before the overlay existed, so its 'show' event was missed.
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
     overlayController.setPillVisible(false);
@@ -801,6 +889,12 @@ app.whenReady().then(async () => {
     const settings = embeddedServer?.runtime.getSettings();
     const publicProviders = embeddedServer?.runtime.providerStore?.getPublicState();
     const providerOrder = ['google', 'anthropic', 'ollama', 'openrouter', 'nvidia', 'openai'];
+
+    const excludeHud = settings?.excludeOverlayFromCapture !== false;
+    overlayController?.setContentProtection(excludeHud);
+    if (mainWindow && !mainWindow.isDestroyed() && typeof mainWindow.setContentProtection === 'function') {
+      mainWindow.setContentProtection(excludeHud && Boolean(state?.pendingConfirmation));
+    }
 
     if (state && overlayController) {
       overlayController.update({
@@ -857,7 +951,20 @@ app.whenReady().then(async () => {
       });
     }
     if (tray) {
-      tray.setContextMenu(buildTrayMenu(() => updater.checkNow().catch(() => {})));
+      const upd = embeddedServer?.runtime.getUpdateState?.();
+      const baseVer = app.getVersion() || '1.7.0';
+      if (upd?.status === 'downloaded') {
+        tray.setToolTip(
+          `OmniDesk MCP v${baseVer} — Update v${upd.latestVersion || ''} ready to install`,
+        );
+      } else if (upd?.status === 'available') {
+        tray.setToolTip(
+          `OmniDesk MCP v${baseVer} — Update v${upd.latestVersion || ''} available`,
+        );
+      } else {
+        tray.setToolTip(`OmniDesk MCP v${baseVer} — Click to open Console`);
+      }
+      tray.setContextMenu(buildTrayMenu(trayUpdateActions));
     }
   };
 
@@ -886,7 +993,12 @@ app.whenReady().then(async () => {
   });
   embeddedServer?.runtime.on('sse', (payload: unknown) => {
     const ev = payload as { type?: string } | null;
-    if (ev?.type === 'message' || ev?.type === 'action_event' || ev?.type === 'actions') {
+    if (
+      ev?.type === 'message' ||
+      ev?.type === 'action_event' ||
+      ev?.type === 'actions' ||
+      ev?.type === 'update'
+    ) {
       syncOverlayAndTray();
     }
   });

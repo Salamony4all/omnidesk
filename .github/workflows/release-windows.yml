@@ -48,13 +48,22 @@ jobs:
           GH_REPO: ${{ github.event.repository.name }}
         run: npm run dist:publish
 
-      - name: Publish GitHub Release notes from RELEASE_NOTES.md
+      - name: Generate SHA256SUMS.txt and publish GitHub Release notes
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = (Get-Content -Raw desktop/package.json | ConvertFrom-Json).version
           $tag = "v$version"
+          $exeFiles = Get-ChildItem -Path release -Filter *.exe | Sort-Object Name
+          if ($exeFiles.Count -gt 0) {
+            $lines = foreach ($file in $exeFiles) {
+              $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$hash  $($file.Name)"
+            }
+            $lines | Set-Content -Path release/SHA256SUMS.txt -Encoding utf8NoBOM
+            gh release upload $tag release/SHA256SUMS.txt --clobber
+          }
           if (Test-Path RELEASE_NOTES.md) {
             gh release edit $tag --title "OmniDesk MCP $tag" --notes-file RELEASE_NOTES.md
           }
@@ -66,4 +75,5 @@ jobs:
           path: |
             release/*.exe
             release/latest.yml
+            release/SHA256SUMS.txt
           if-no-files-found: error

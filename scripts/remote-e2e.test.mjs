@@ -29,11 +29,11 @@ test(
     const port = srv.httpServer.address().port;
     const base = `http://127.0.0.1:${port}`;
 
-    // 1. Bootstrap reports v1.6.0
+    // 1. Bootstrap reports v1.7.0
     const bootRes = await fetch(`${base}/api/bootstrap`);
     const boot = await bootRes.json();
     assert.equal(bootRes.status, 200);
-    assert.equal(boot.version, '1.6.0');
+    assert.equal(boot.version, '1.7.0');
 
     // 2. Unauthenticated remote endpoints reject with 401
     for (const ep of ['/api/remote/bootstrap', '/api/remote/screen', '/api/remote/sse-ticket']) {

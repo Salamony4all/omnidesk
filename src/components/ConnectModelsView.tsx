@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -13,16 +16,24 @@ import {
   Smartphone,
   Trash2,
   Wifi,
+  Wrench,
+  XCircle,
 } from 'lucide-react';
 import type { GeneratedMcpConfigs, InstallTargetMode } from '../../server/core/config-generator.ts';
-import type { RemotePairingPublicState, RuntimeMode } from '../../shared/types.ts';
+import type {
+  McpHostId,
+  McpHostInstallStatus,
+  RemotePairingPublicState,
+  RuntimeMode,
+  SystemDoctorReport,
+} from '../../shared/types.ts';
 
 interface ConnectModelsViewProps {
   environment: RuntimeMode;
   httpPort: number;
 }
 
-type ClientTab = 'phone' | 'codex' | 'claude' | 'antigravity' | 'hermes' | 'verify';
+type ClientTab = 'phone' | 'codex' | 'claude' | 'antigravity' | 'hermes' | 'verify' | 'doctor';
 
 const CLIENT_TABS: Array<{ id: ClientTab; label: string }> = [
   { id: 'phone', label: 'Phone Remote' },
@@ -31,6 +42,7 @@ const CLIENT_TABS: Array<{ id: ClientTab; label: string }> = [
   { id: 'antigravity', label: 'Antigravity' },
   { id: 'hermes', label: 'Hermes Agent' },
   { id: 'verify', label: 'CLI Verify' },
+  { id: 'doctor', label: 'Doctor' },
 ];
 
 export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewProps) {
@@ -49,19 +61,131 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
   );
   const [configs, setConfigs] = useState<GeneratedMcpConfigs | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [hostStatuses, setHostStatuses] = useState<McpHostInstallStatus[]>([]);
+  const [installBusyHost, setInstallBusyHost] = useState<McpHostId | null>(null);
+  const [installConfirmHost, setInstallConfirmHost] = useState<McpHostId | null>(null);
+  const [installNotice, setInstallNotice] = useState<{
+    host: McpHostId;
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [doctorReport, setDoctorReport] = useState<SystemDoctorReport | null>(null);
+  const [doctorBusy, setDoctorBusy] = useState(false);
+
+  const fetchHostStatuses = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/connect/status?mode=${targetMode}&port=${httpPort}`);
+      const data = await res.json();
+      if (data.ok && Array.isArray(data.hosts)) {
+        setHostStatuses(data.hosts as McpHostInstallStatus[]);
+      }
+    } catch {
+      // Ignore transient status fetch failure
+    }
+  }, [targetMode, httpPort]);
+
+  const fetchDoctorReport = useCallback(async () => {
+    setDoctorBusy(true);
+    try {
+      const res = await fetch('/api/doctor');
+      const data = (await res.json()) as SystemDoctorReport;
+      if (data && Array.isArray(data.checks)) {
+        setDoctorReport(data);
+      }
+    } catch {
+      // Ignore transient doctor failure
+    } finally {
+      setDoctorBusy(false);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/mcp-configs?mode=${targetMode}&port=3840`)
+    fetch(`/api/mcp-configs?mode=${targetMode}&port=${httpPort}`)
       .then((r) => r.json())
       .then((data: GeneratedMcpConfigs) => {
         if (!cancelled) setConfigs(data);
       })
       .catch(() => {});
+    void fetchHostStatuses();
     return () => {
       cancelled = true;
     };
-  }, [targetMode]);
+  }, [targetMode, httpPort, fetchHostStatuses]);
+
+  useEffect(() => {
+    if (clientTab === 'doctor') {
+      void fetchDoctorReport();
+    }
+  }, [clientTab, fetchDoctorReport]);
+
+  const handleInstallHost = async (host: McpHostId) => {
+    setInstallBusyHost(host);
+    setInstallNotice(null);
+    try {
+      const res = await fetch('/api/connect/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host, mode: targetMode, transport: 'stdio', port: httpPort }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setInstallNotice({
+          host,
+          ok: false,
+          message: data.error || 'Could not update host config.',
+        });
+      } else {
+        setInstallConfirmHost(null);
+        setInstallNotice({
+          host,
+          ok: true,
+          message: data.backupPath
+            ? 'Installed OmniDesk non-destructively (backup saved to .bak). Restart the host app to connect.'
+            : 'Installed OmniDesk config cleanly. Restart the host app to connect.',
+        });
+        await fetchHostStatuses();
+      }
+    } catch {
+      setInstallNotice({ host, ok: false, message: 'Unable to reach local OmniDesk server.' });
+    } finally {
+      setInstallBusyHost(null);
+    }
+  };
+
+  const handleUninstallHost = async (host: McpHostId) => {
+    setInstallBusyHost(host);
+    setInstallNotice(null);
+    try {
+      const res = await fetch('/api/connect/uninstall', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ host, mode: targetMode, port: httpPort }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setInstallNotice({
+          host,
+          ok: false,
+          message: data.error || 'Could not remove OmniDesk entry.',
+        });
+      } else {
+        setInstallConfirmHost(null);
+        setInstallNotice({
+          host,
+          ok: true,
+          message: data.changed
+            ? 'Removed OmniDesk from config (all other MCP servers preserved; backup saved to .bak).'
+            : 'OmniDesk was not present in this config.',
+        });
+        await fetchHostStatuses();
+      }
+    } catch {
+      setInstallNotice({ host, ok: false, message: 'Unable to reach local OmniDesk server.' });
+    } finally {
+      setInstallBusyHost(null);
+    }
+  };
 
   const fetchRemoteState = useCallback(async (forceRefresh = false) => {
     try {
@@ -968,10 +1092,21 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
         )}
 
         {/* Focused Client Configuration */}
-        {configs && clientTab !== 'phone' && (
+        {configs && clientTab !== 'phone' && clientTab !== 'doctor' && (
           <div className="space-y-5">
             {clientTab === 'codex' && (
               <>
+                <HostAutoConnectCard
+                  status={hostStatuses.find((h) => h.host === 'codex') ?? null}
+                  busy={installBusyHost === 'codex'}
+                  confirmOpen={installConfirmHost === 'codex'}
+                  notice={installNotice?.host === 'codex' ? installNotice : null}
+                  onToggleConfirm={() =>
+                    setInstallConfirmHost((cur) => (cur === 'codex' ? null : 'codex'))
+                  }
+                  onInstall={() => void handleInstallHost('codex')}
+                  onUninstall={() => void handleUninstallHost('codex')}
+                />
                 <p className="text-xs text-zinc-500">
                   Target:{' '}
                   <span className="font-mono text-zinc-700 dark:text-zinc-300">
@@ -1003,6 +1138,17 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
 
             {clientTab === 'claude' && (
               <>
+                <HostAutoConnectCard
+                  status={hostStatuses.find((h) => h.host === 'claude') ?? null}
+                  busy={installBusyHost === 'claude'}
+                  confirmOpen={installConfirmHost === 'claude'}
+                  notice={installNotice?.host === 'claude' ? installNotice : null}
+                  onToggleConfirm={() =>
+                    setInstallConfirmHost((cur) => (cur === 'claude' ? null : 'claude'))
+                  }
+                  onInstall={() => void handleInstallHost('claude')}
+                  onUninstall={() => void handleUninstallHost('claude')}
+                />
                 <p className="text-xs text-zinc-500">
                   Target:{' '}
                   <span className="font-mono text-zinc-700 dark:text-zinc-300">
@@ -1020,6 +1166,17 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
 
             {clientTab === 'antigravity' && (
               <>
+                <HostAutoConnectCard
+                  status={hostStatuses.find((h) => h.host === 'antigravity') ?? null}
+                  busy={installBusyHost === 'antigravity'}
+                  confirmOpen={installConfirmHost === 'antigravity'}
+                  notice={installNotice?.host === 'antigravity' ? installNotice : null}
+                  onToggleConfirm={() =>
+                    setInstallConfirmHost((cur) => (cur === 'antigravity' ? null : 'antigravity'))
+                  }
+                  onInstall={() => void handleInstallHost('antigravity')}
+                  onUninstall={() => void handleUninstallHost('antigravity')}
+                />
                 <p className="text-xs text-zinc-500">
                   Global:{' '}
                   <span className="font-mono text-zinc-700 dark:text-zinc-300">
@@ -1116,7 +1273,233 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
             )}
           </div>
         )}
+
+        {/* System Doctor Self-Check Tab */}
+        {clientTab === 'doctor' && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-white/[0.02] flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="p-2 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 shrink-0">
+                  <Activity className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
+                    System Doctor
+                  </div>
+                  <p className="text-xs text-zinc-500 mt-0.5">
+                    Checks capture, AI provider, safety gate, loopback MCP, Phone Remote, and offline Whisper — with zero secrets exposed.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                {doctorReport && (
+                  <button
+                    type="button"
+                    onClick={() => copyText('doctor-json', JSON.stringify(doctorReport, null, 2))}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-xs font-medium text-zinc-700 dark:text-zinc-200 hover:bg-white dark:hover:bg-white/[0.05] transition-colors"
+                  >
+                    {copiedId === 'doctor-json' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        Copied JSON
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copy JSON
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={doctorBusy}
+                  onClick={() => void fetchDoctorReport()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white text-xs font-medium disabled:opacity-50 transition-colors"
+                >
+                  {doctorBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  Run Doctor
+                </button>
+              </div>
+            </div>
+
+            {doctorReport ? (
+              <div className="divide-y divide-zinc-200/70 dark:divide-white/[0.06] rounded-xl border border-zinc-200/80 dark:border-white/[0.08] overflow-hidden">
+                {doctorReport.checks.map((check) => (
+                  <div
+                    key={check.id}
+                    className="p-4 flex items-start justify-between gap-4 bg-white dark:bg-[#111114]"
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      {check.status === 'ok' ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                      ) : check.status === 'warn' ? (
+                        <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                      ) : (
+                        <XCircle className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0 space-y-1">
+                        <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                          {check.name}
+                        </div>
+                        <p className="text-xs text-zinc-600 dark:text-zinc-400 break-words">
+                          {check.detail}
+                        </p>
+                        {check.fix && (
+                          <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                            Fix: {check.fix}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[11px] font-mono uppercase shrink-0 ${
+                        check.status === 'ok'
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : check.status === 'warn'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {check.status}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-6 rounded-xl border border-dashed border-zinc-200 dark:border-white/[0.1] text-xs text-zinc-500 text-center">
+                {doctorBusy ? 'Running system diagnostics...' : 'Click Run Doctor to inspect local health.'}
+              </div>
+            )}
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+function HostAutoConnectCard({
+  status,
+  busy,
+  confirmOpen,
+  notice,
+  onToggleConfirm,
+  onInstall,
+  onUninstall,
+}: {
+  status: McpHostInstallStatus | null;
+  busy: boolean;
+  confirmOpen: boolean;
+  notice: { ok: boolean; message: string } | null;
+  onToggleConfirm: () => void;
+  onInstall: () => void;
+  onUninstall: () => void;
+}) {
+  if (!status) return null;
+  return (
+    <div className="p-4 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-white/[0.02] space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-start gap-2.5 min-w-0">
+          <Wrench className="w-4 h-4 text-zinc-500 shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                1-Click Non-Destructive Auto-Install ({status.label})
+              </span>
+              <span
+                className={`text-[11px] font-medium ${
+                  status.installed
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-zinc-500'
+                }`}
+              >
+                {status.installed ? '· Installed' : '· Not configured'}
+              </span>
+            </div>
+            <p className="text-[11px] font-mono text-zinc-500 truncate mt-0.5">
+              {status.configPath}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onToggleConfirm}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white text-xs font-medium disabled:opacity-50 transition-colors"
+          >
+            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+            {confirmOpen
+              ? 'Cancel Preview'
+              : status.installed
+                ? 'Update Config'
+                : 'Auto-Install'}
+          </button>
+          {status.installed && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onUninstall}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 disabled:opacity-50 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Remove
+            </button>
+          )}
+        </div>
+      </div>
+
+      {confirmOpen && (
+        <div className="pt-2 border-t border-zinc-200/70 dark:border-white/[0.06] space-y-2.5">
+          <p className="text-xs text-zinc-600 dark:text-zinc-300">
+            Creates a <span className="font-mono">.bak</span> backup first and merges only the{' '}
+            <span className="font-mono">omnidesk</span> entry without overwriting your other MCP servers:
+          </p>
+          <pre className="p-3 rounded-lg bg-white dark:bg-[#111114] border border-zinc-200/80 dark:border-white/[0.07] text-[11px] font-mono text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap break-words overflow-x-auto">
+            {status.previewSnippet}
+          </pre>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={onToggleConfirm}
+              className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-xs font-medium text-zinc-600 dark:text-zinc-300"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onInstall}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 text-xs font-medium disabled:opacity-50 transition-colors"
+            >
+              {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+              Confirm &amp; Write Config
+            </button>
+          </div>
+        </div>
+      )}
+
+      {status.error && (
+        <p className="text-xs text-amber-600 dark:text-amber-400">
+          Existing config warning: {status.error}
+        </p>
+      )}
+      {notice && (
+        <p
+          className={`text-xs ${
+            notice.ok
+              ? 'text-emerald-600 dark:text-emerald-400'
+              : 'text-red-600 dark:text-red-400'
+          }`}
+        >
+          {notice.message}
+        </p>
+      )}
     </div>
   );
 }

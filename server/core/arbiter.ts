@@ -31,6 +31,7 @@ export interface LockHandle {
 export interface SafetyEvaluation {
   allowed: boolean;
   requiresConfirmation: boolean;
+  modeAction?: 'guide' | 'dry_run';
   reason?: string;
 }
 
@@ -490,34 +491,48 @@ export class PriorityArbiter extends EventEmitter {
 
     const policy = policyOverride ?? this.state.safetyPolicy;
 
+    const isReadOnlyAction =
+      READ_ONLY_SAFE_TOOLS.has(toolName) ||
+      (toolName === 'browser_cdp_control' &&
+        typeof args.action === 'string' &&
+        READ_ONLY_CDP_ACTIONS.has(args.action)) ||
+      (toolName === 'clipboard_control' && args.action === 'read') ||
+      (toolName === 'file_system' &&
+        typeof args.action === 'string' &&
+        READ_ONLY_FS_ACTIONS.has(args.action));
+
     if (policy === 'read_only') {
-      if (READ_ONLY_SAFE_TOOLS.has(toolName)) {
-        return { allowed: true, requiresConfirmation: false };
-      }
-      if (
-        toolName === 'browser_cdp_control' &&
-        typeof args.action === 'string' &&
-        READ_ONLY_CDP_ACTIONS.has(args.action)
-      ) {
-        return { allowed: true, requiresConfirmation: false };
-      }
-      if (
-        toolName === 'clipboard_control' &&
-        args.action === 'read'
-      ) {
-        return { allowed: true, requiresConfirmation: false };
-      }
-      if (
-        toolName === 'file_system' &&
-        typeof args.action === 'string' &&
-        READ_ONLY_FS_ACTIONS.has(args.action)
-      ) {
+      if (isReadOnlyAction) {
         return { allowed: true, requiresConfirmation: false };
       }
       return {
         allowed: false,
         requiresConfirmation: false,
         reason: `Blocked by Read-Only safety policy (tool: ${toolName}).`,
+      };
+    }
+
+    if (policy === 'guide') {
+      if (isReadOnlyAction || toolName === 'delegate_desktop_task' || toolName === 'delegate_browser_task') {
+        return { allowed: true, requiresConfirmation: false };
+      }
+      return {
+        allowed: true,
+        requiresConfirmation: false,
+        modeAction: 'guide',
+        reason: `Guide Mode: highlight target on screen without touching mouse or keyboard (${toolName}).`,
+      };
+    }
+
+    if (policy === 'dry_run') {
+      if (isReadOnlyAction || toolName === 'delegate_desktop_task' || toolName === 'delegate_browser_task') {
+        return { allowed: true, requiresConfirmation: false };
+      }
+      return {
+        allowed: true,
+        requiresConfirmation: false,
+        modeAction: 'dry_run',
+        reason: `Dry Run Mode: simulate and annotate without executing OS, file, or shell mutations (${toolName}).`,
       };
     }
 

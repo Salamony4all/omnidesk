@@ -87,24 +87,75 @@ export function selectReleaseForChannel(
   );
 }
 
+function cleanReleaseText(text: string): string {
+  const cleaned = text
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length <= 320) return cleaned;
+  return `${cleaned.slice(0, 317).trimEnd()}...`;
+}
+
 export function formatReleaseNotes(
   rawNotes: string | Array<{ version?: string; note?: string | null }> | null | undefined,
   fallback: string,
 ): string {
   if (typeof rawNotes === 'string') {
-    const cleaned = rawNotes.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const cleaned = cleanReleaseText(rawNotes);
     return cleaned || fallback;
   }
   if (Array.isArray(rawNotes)) {
     const joined = rawNotes
       .map((entry) => {
-        const noteText = (entry?.note ?? '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+        const noteText = cleanReleaseText(entry?.note ?? '');
         if (!noteText) return '';
         return entry?.version ? `v${normalizeVersionTag(entry.version)}: ${noteText}` : noteText;
       })
       .filter(Boolean)
       .join(' · ');
-    return joined || fallback;
+    return cleanReleaseText(joined) || fallback;
   }
   return fallback;
 }
+
+export const DEFAULT_UPDATE_RECHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+
+export interface StartupUpdateCheckOptions {
+  autoCheckOnStartup: boolean;
+  isTestEnv?: boolean;
+  lastCheckedAt?: string | number | null;
+  nowMs?: number;
+  minIntervalMs?: number;
+}
+
+/**
+ * Pure gating decision for automatic update detection on startup or OS wake/resume.
+ * Suppresses outbound GitHub checks when disabled by user preference, inside automated
+ * test suites, or when a recent check already ran inside the cooldown window.
+ */
+export function shouldTriggerStartupUpdateCheck(options: StartupUpdateCheckOptions): boolean {
+  if (!options.autoCheckOnStartup) return false;
+  if (options.isTestEnv) return false;
+
+  const minInterval = options.minIntervalMs ?? DEFAULT_UPDATE_RECHECK_INTERVAL_MS;
+  if (options.lastCheckedAt != null) {
+    const parsedLast =
+      typeof options.lastCheckedAt === 'number'
+        ? options.lastCheckedAt
+        : Date.parse(options.lastCheckedAt);
+    if (Number.isFinite(parsedLast) && parsedLast > 0) {
+      const now = options.nowMs ?? Date.now();
+      if (now - parsedLast < minInterval) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+

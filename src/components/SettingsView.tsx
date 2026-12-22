@@ -24,9 +24,10 @@ interface SettingsViewProps {
   onCancelLocalAsr: () => Promise<void>;
   onDeleteLocalAsr: (modelId: LocalAsrModelId) => Promise<void>;
   onSelectLocalAsr: (modelId: LocalAsrModelId) => Promise<void>;
+  initialSection?: SettingsSection;
 }
 
-type SettingsSection = 'providers' | 'automation' | 'voice' | 'updates';
+export type SettingsSection = 'providers' | 'automation' | 'voice' | 'updates';
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'providers', label: 'Providers & Models' },
@@ -49,8 +50,13 @@ export function SettingsView({
   onCancelLocalAsr,
   onDeleteLocalAsr,
   onSelectLocalAsr,
+  initialSection = 'providers',
 }: SettingsViewProps) {
-  const [section, setSection] = useState<SettingsSection>('providers');
+  const [section, setSection] = useState<SettingsSection>(initialSection);
+
+  useEffect(() => {
+    setSection(initialSection);
+  }, [initialSection]);
   const [hostMode, setHostMode] = useState(settings.hostMode);
   const [maxSteps, setMaxSteps] = useState(String(settings.maxSteps));
   const [portsText, setPortsText] = useState(settings.allowedLocalhostPorts.join(', '));
@@ -78,6 +84,9 @@ export function SettingsView({
   );
   const [channel, setChannel] = useState(settings.updates.channel);
   const [launchAtStartup, setLaunchAtStartup] = useState(settings.updates.launchAtStartup);
+  const [autoCheckOnStartup, setAutoCheckOnStartup] = useState(
+    settings.updates.autoCheckOnStartup !== false,
+  );
   const [autoObserveScreen, setAutoObserveScreen] = useState(settings.autoObserveScreen !== false);
   const [smartVisionDelta, setSmartVisionDelta] = useState(settings.smartVisionDelta !== false);
   const [localScreenBufferEnabled, setLocalScreenBufferEnabled] = useState(
@@ -88,6 +97,11 @@ export function SettingsView({
     null,
   );
   const [coSupportCursor, setCoSupportCursor] = useState(settings.coSupportCursor !== false);
+  const [calmPreClickGuard, setCalmPreClickGuard] = useState(settings.calmPreClickGuard !== false);
+  const [excludeOverlayFromCapture, setExcludeOverlayFromCapture] = useState(
+    settings.excludeOverlayFromCapture !== false,
+  );
+  const [fastVerifierModel, setFastVerifierModel] = useState(settings.fastVerifierModel || '');
   const [autoCompactSessions, setAutoCompactSessions] = useState(
     settings.autoCompactSessions !== false,
   );
@@ -112,10 +126,14 @@ export function SettingsView({
     setLocalAsrModelId(settings.voice.localAsrModelId ?? 'whisper-tiny-en');
     setChannel(settings.updates.channel);
     setLaunchAtStartup(settings.updates.launchAtStartup);
+    setAutoCheckOnStartup(settings.updates.autoCheckOnStartup !== false);
     setAutoObserveScreen(settings.autoObserveScreen !== false);
     setSmartVisionDelta(settings.smartVisionDelta !== false);
     setLocalScreenBufferEnabled(Boolean(settings.localScreenBufferEnabled));
     setCoSupportCursor(settings.coSupportCursor !== false);
+    setCalmPreClickGuard(settings.calmPreClickGuard !== false);
+    setExcludeOverlayFromCapture(settings.excludeOverlayFromCapture !== false);
+    setFastVerifierModel(settings.fastVerifierModel || '');
     setAutoCompactSessions(settings.autoCompactSessions !== false);
     setNoVision(settings.noVision);
   }, [settings]);
@@ -157,6 +175,9 @@ export function SettingsView({
       smartVisionDelta,
       localScreenBufferEnabled: noVision ? false : localScreenBufferEnabled,
       coSupportCursor,
+      calmPreClickGuard,
+      excludeOverlayFromCapture,
+      fastVerifierModel: fastVerifierModel.trim(),
       autoCompactSessions,
       noVision,
       maxSteps:
@@ -181,6 +202,7 @@ export function SettingsView({
       updates: {
         channel,
         launchAtStartup,
+        autoCheckOnStartup,
       },
     });
     setSavedNotice('Settings saved and applied live.');
@@ -427,6 +449,70 @@ export function SettingsView({
                         className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
                       />
                     </label>
+
+                    <label
+                      htmlFor="calm-pre-click-guard-toggle"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Calm 300ms Pre-Click Guard &amp; Physical Takeover
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Settles for 300ms before desktop clicks and immediately aborts automation if you physically move your mouse or press a key. Tap <span className="font-mono text-zinc-700 dark:text-zinc-300">Esc</span> twice anytime for instant Hard Stop.
+                        </p>
+                      </div>
+                      <input
+                        id="calm-pre-click-guard-toggle"
+                        type="checkbox"
+                        checked={calmPreClickGuard}
+                        onChange={(e) => setCalmPreClickGuard(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+
+                    <label
+                      htmlFor="exclude-overlay-capture-toggle"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Exclude HUD &amp; Confirm Cards from Screenshots
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Hides OmniDesk&apos;s Floating Capsule, Edge Glow, and active Confirm dialogs from screen capture while blocking synthetic clicks inside protected UI bounds.
+                        </p>
+                      </div>
+                      <input
+                        id="exclude-overlay-capture-toggle"
+                        type="checkbox"
+                        checked={excludeOverlayFromCapture}
+                        onChange={(e) => setExcludeOverlayFromCapture(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <label
+                          htmlFor="fast-verifier-model"
+                          className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                        >
+                          Fast Verifier Model (Optional)
+                        </label>
+                        <p className="text-xs text-zinc-500 mt-0.5">
+                          Lightweight model ID for fast browser &amp; verification checks while your primary Brain model plans. Leave blank to inherit the active model.
+                        </p>
+                      </div>
+                      <input
+                        id="fast-verifier-model"
+                        type="text"
+                        placeholder="Inherit active Brain model"
+                        value={fastVerifierModel}
+                        onChange={(e) => setFastVerifierModel(e.target.value)}
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-56"
+                      />
+                    </div>
 
                     <label
                       htmlFor="auto-compact-sessions-toggle"
@@ -1016,6 +1102,23 @@ export function SettingsView({
                         </option>
                       </select>
                     </div>
+
+                    <label className="py-4 flex items-center justify-between gap-4 cursor-pointer">
+                      <div>
+                        <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200 block">
+                          Check for Updates Automatically on Startup
+                        </span>
+                        <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          Detects new GitHub Releases at launch and notifies you in the console and tray without interrupting active tasks.
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={autoCheckOnStartup}
+                        onChange={(e) => setAutoCheckOnStartup(e.target.checked)}
+                        className="w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
 
                     <label className="py-4 flex items-center justify-between gap-4 cursor-pointer">
                       <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">

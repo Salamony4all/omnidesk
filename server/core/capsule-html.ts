@@ -1032,6 +1032,8 @@ export function buildFloatingPillHtml(): string {
       <select id="policySelect" class="policy-select" aria-label="Automation safety policy" title="Automation safety policy">
         <option value="full">Full access</option>
         <option value="confirm_risky">Confirm risky</option>
+        <option value="guide">Guide only</option>
+        <option value="dry_run">Dry run</option>
         <option value="read_only">Read only</option>
       </select>
       <button id="screenToggle" type="button" class="ctrl" disabled>Screen off</button>

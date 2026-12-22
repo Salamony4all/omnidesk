@@ -253,3 +253,22 @@ test('an unrelated MCP request cannot steal a lock or restart an aborted child',
   assert.throws(() => arbiter.acquire({...req,parentTaskId:parent.taskId}), /no longer active/);
   assert.equal(arbiter.getState().activeController, 'idle');
 });
+
+test('guide and dry_run safety policies allow observation and tag mutating tools with modeAction', () => {
+  const arbiter = new PriorityArbiter('guide', 'direct');
+  assert.equal(arbiter.evaluateSafety('get_desktop_state', {}).modeAction, undefined);
+  const guideClick = arbiter.evaluateSafety('desktop_action', { action: 'click', x: 100, y: 200 });
+  assert.equal(guideClick.allowed, true);
+  assert.equal(guideClick.requiresConfirmation, false);
+  assert.equal(guideClick.modeAction, 'guide');
+
+  arbiter.setSafetyPolicy('dry_run');
+  assert.equal(arbiter.evaluateSafety('file_system', { action: 'read', path: 'README.md' }).modeAction, undefined);
+  const dryWrite = arbiter.evaluateSafety('file_system', { action: 'write', path: 'a.txt', content: 'hi' });
+  assert.equal(dryWrite.allowed, true);
+  assert.equal(dryWrite.modeAction, 'dry_run');
+  const dryShell = arbiter.evaluateSafety('run_command', { command: 'rm -rf /tmp/foo' });
+  assert.equal(dryShell.allowed, true);
+  assert.equal(dryShell.modeAction, 'dry_run');
+});
+

@@ -9,6 +9,12 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { OmniDeskRuntime, OMNIDESK_VERSION } from './server/core/runtime.ts';
 import { createOmniDeskMcpServer } from './server/mcp/register-tools.ts';
 import { generateMcpConfigs, type InstallTargetMode } from './server/core/config-generator.ts';
+import {
+  getMcpHostStatuses,
+  installMcpHost,
+  isAllowedMcpHostId,
+  uninstallMcpHost,
+} from './server/core/mcp-host-installer.ts';
 import { attachLiveVoiceSession } from './server/voice/live-voice-bridge.ts';
 import { createProvidersRouter } from './server/api/providers.ts';
 import { RemotePairingManager } from './server/remote/remote-pairing.ts';
@@ -419,6 +425,73 @@ export async function startOmniDeskServer(options?: {
       includeBearerHeader: runtime.getSettings().keyStatus.mcpTokenConfigured,
     });
     res.json(configs);
+  });
+
+  // Loopback-only 1-Click Non-Destructive MCP Host Auto-Installer (strict host allowlist)
+  app.get('/api/connect/status', (req: Request, res: Response) => {
+    const mode: InstallTargetMode = req.query.mode === 'local-dev' ? 'local-dev' : 'installed-exe';
+    const transport = req.query.transport === 'http' ? 'http' : 'stdio';
+    const targetPort = req.query.port ? Number(req.query.port) : port;
+    const hosts = getMcpHostStatuses({
+      mode,
+      transport,
+      httpPort: Number.isInteger(targetPort) && targetPort > 0 ? targetPort : port,
+    });
+    res.json({ ok: true, hosts });
+  });
+
+  app.post('/api/connect/install', (req: Request, res: Response) => {
+    try {
+      const host = req.body?.host;
+      if (!isAllowedMcpHostId(host)) {
+        res.status(400).json({ ok: false, error: 'Unsupported MCP host target.' });
+        return;
+      }
+      const mode: InstallTargetMode = req.body?.mode === 'local-dev' ? 'local-dev' : 'installed-exe';
+      const transport = req.body?.transport === 'http' ? 'http' : 'stdio';
+      const targetPort = req.body?.port ? Number(req.body.port) : port;
+      const result = installMcpHost(host, {
+        mode,
+        transport,
+        httpPort: Number.isInteger(targetPort) && targetPort > 0 ? targetPort : port,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/connect/uninstall', (req: Request, res: Response) => {
+    try {
+      const host = req.body?.host;
+      if (!isAllowedMcpHostId(host)) {
+        res.status(400).json({ ok: false, error: 'Unsupported MCP host target.' });
+        return;
+      }
+      const mode: InstallTargetMode = req.body?.mode === 'local-dev' ? 'local-dev' : 'installed-exe';
+      const transport = req.body?.transport === 'http' ? 'http' : 'stdio';
+      const targetPort = req.body?.port ? Number(req.body.port) : port;
+      const result = uninstallMcpHost(host, {
+        mode,
+        transport,
+        httpPort: Number.isInteger(targetPort) && targetPort > 0 ? targetPort : port,
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  // Loopback-only Structured System Doctor Diagnostics (never exposes secrets)
+  app.get('/api/doctor', async (req: Request, res: Response) => {
+    try {
+      const remoteState = await getRemoteAdminState(req, false);
+      const report = runtime.runSystemDoctor(remoteState);
+      res.json(report);
+    } catch {
+      const report = runtime.runSystemDoctor(null);
+      res.json(report);
+    }
   });
 
   // App Updates (GitHub Releases / electron-updater bridge)

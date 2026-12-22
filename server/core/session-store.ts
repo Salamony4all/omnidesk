@@ -6,6 +6,7 @@ import type {
   SessionContextStats,
 } from '../../shared/types.ts';
 import { ensureDataDir, safeResolveInside } from './env-sanitizer.ts';
+import { redactSecretsFromSummary } from '../../shared/safety-guards.ts';
 
 export interface StoredChatSession {
   id: string;
@@ -124,7 +125,7 @@ export function buildRollingMemorySummary(
     charTotal += line.length + 1;
   }
 
-  return kept.join('\n').trim();
+  return redactSecretsFromSummary(kept.join('\n').trim());
 }
 
 export function computeSessionContextStats(session: StoredChatSession): SessionContextStats {

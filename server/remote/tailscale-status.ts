@@ -277,7 +277,7 @@ async function downloadOfficialTailscaleInstaller(destPath: string): Promise<voi
       redirect: 'manual',
       signal: AbortSignal.timeout(30_000),
       headers: {
-        'User-Agent': 'OmniDesk-MCP/1.6.0',
+        'User-Agent': 'OmniDesk-MCP/1.7.0',
       },
     });
     if (res.status >= 300 && res.status < 400) {

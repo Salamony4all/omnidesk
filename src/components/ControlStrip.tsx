@@ -31,9 +31,13 @@ export function ControlStrip({
   compact?: boolean;
   onChangeSafetyPolicy?: (policy: SafetyPolicy) => void;
 }) {
-  const policy = { full: 'Full', confirm_risky: 'Confirm risky', read_only: 'Read only' }[
-    arbiter.safetyPolicy
-  ];
+  const policy = {
+    full: 'Full',
+    confirm_risky: 'Confirm risky',
+    guide: 'Guide only',
+    dry_run: 'Dry run',
+    read_only: 'Read only',
+  }[arbiter.safetyPolicy];
   const busy = arbiter.activeController !== 'idle';
   const blocked = arbiter.hardStopped || arbiter.activeController === 'mcp_host';
   const observing = live.screen && (!live.voice || !live.tools || blocked);
@@ -121,6 +125,12 @@ export function ControlStrip({
             </option>
             <option value="confirm_risky" className="bg-white text-zinc-900 dark:bg-[#111114] dark:text-zinc-100">
               Confirm risky
+            </option>
+            <option value="guide" className="bg-white text-zinc-900 dark:bg-[#111114] dark:text-zinc-100">
+              Guide only
+            </option>
+            <option value="dry_run" className="bg-white text-zinc-900 dark:bg-[#111114] dark:text-zinc-100">
+              Dry run
             </option>
             <option value="read_only" className="bg-white text-zinc-900 dark:bg-[#111114] dark:text-zinc-100">
               Read only

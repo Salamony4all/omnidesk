@@ -9,6 +9,7 @@ export interface UpdaterRuntimeBridge {
   onDownloadRequested?: (handler: () => void) => void;
   onInstallRequested: (handler: () => void) => void;
   getChannel: () => 'stable' | 'beta';
+  shouldAutoCheckOnStartup?: () => boolean;
 }
 
 function normalizeReleaseNotes(
@@ -38,6 +39,7 @@ export function initDesktopAutoUpdater(bridge: UpdaterRuntimeBridge): {
   downloadNow: () => Promise<void>;
   installNow: () => Promise<void>;
   syncChannel: () => void;
+  checkOnResumeIfStale: () => void;
 } {
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
@@ -45,10 +47,12 @@ export function initDesktopAutoUpdater(bridge: UpdaterRuntimeBridge): {
   const owner = process.env.GH_OWNER || 'Salamony4all';
   const repo = process.env.GH_REPO || 'omnidesk';
   const releaseUrl = `https://github.com/${owner}/${repo}/releases`;
+  const RECHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 
   let checking = false;
   let downloading = false;
   let hasUpdateMetadata = false;
+  let lastCheckedAtMs = 0;
 
   const syncChannel = () => {
     const isBeta = bridge.getChannel() === 'beta';
@@ -136,6 +140,7 @@ export function initDesktopAutoUpdater(bridge: UpdaterRuntimeBridge): {
   const checkNow = async () => {
     if (checking) return;
     checking = true;
+    lastCheckedAtMs = Date.now();
     syncChannel();
     try {
       await autoUpdater.checkForUpdates();
@@ -210,16 +215,31 @@ export function initDesktopAutoUpdater(bridge: UpdaterRuntimeBridge): {
     installNow().catch(() => {});
   });
 
-  // Auto-check 10s after launch and every 4 hours (packaged builds only)
-  if (app.isPackaged) {
-    setTimeout(() => {
-      checkNow().catch(() => {});
-    }, 10_000);
+  const isAutoCheckEnabled = () => bridge.shouldAutoCheckOnStartup?.() !== false;
 
-    setInterval(() => {
+  const checkOnResumeIfStale = () => {
+    if (!app.isPackaged || !isAutoCheckEnabled()) return;
+    if (Date.now() - lastCheckedAtMs >= RECHECK_INTERVAL_MS) {
       checkNow().catch(() => {});
-    }, 4 * 60 * 60 * 1000);
+    }
+  };
+
+  // Auto-check 3.5s after launch and every 4 hours (packaged builds only, when enabled)
+  if (app.isPackaged) {
+    const startupTimer = setTimeout(() => {
+      if (isAutoCheckEnabled()) {
+        checkNow().catch(() => {});
+      }
+    }, 3_500);
+    startupTimer.unref?.();
+
+    const periodicTimer = setInterval(() => {
+      if (isAutoCheckEnabled()) {
+        checkNow().catch(() => {});
+      }
+    }, RECHECK_INTERVAL_MS);
+    periodicTimer.unref?.();
   }
 
-  return { checkNow, downloadNow, installNow, syncChannel };
+  return { checkNow, downloadNow, installNow, syncChannel, checkOnResumeIfStale };
 }

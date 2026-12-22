@@ -55,7 +55,7 @@ export interface OverlaySyncState {
   hostPausedByUser: boolean;
   humanIdleYielding: boolean;
   waitingMessage: string | null;
-  safetyPolicy?: 'full' | 'confirm_risky' | 'read_only';
+  safetyPolicy?: 'full' | 'confirm_risky' | 'guide' | 'dry_run' | 'read_only';
   hostMode?: 'direct' | 'delegate';
   chatBusy?: boolean;
   isInAction?: boolean;
@@ -86,6 +86,8 @@ export interface DesktopOverlayController {
   showAnnotations: (annotations: OverlayScreenAnnotation[]) => void;
   setPillVisible: (visible: boolean) => void;
   isPillVisible: () => boolean;
+  setContentProtection: (enabled: boolean) => void;
+  getPillBounds: () => { x: number; y: number; width: number; height: number } | null;
   destroy: () => void;
 }
 
@@ -93,6 +95,7 @@ export interface DesktopOverlayOptions {
   onOpenProviderSettings?: () => void;
   onOpenConsole?: () => void;
   onPillVisibilityChanged?: (visible: boolean) => void;
+  onDoubleEscape?: () => void;
 }
 
 function buildEdgeGlowHtml(): string {
@@ -466,6 +469,8 @@ export function createDesktopOverlayController(
     win.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height }, false);
   };
 
+  let contentProtectionEnabled = true;
+
   const ensureEdgeWindow = (): BrowserWindow => {
     if (edgeDestroyTimer) {
       clearTimeout(edgeDestroyTimer);
@@ -506,7 +511,7 @@ export function createDesktopOverlayController(
     win.setAlwaysOnTop(true, 'screen-saver');
     win.setIgnoreMouseEvents(true, { forward: true });
     if (typeof win.setContentProtection === 'function') {
-      win.setContentProtection(true);
+      win.setContentProtection(contentProtectionEnabled);
     }
     fitEdgeToScreen(win);
     win.on('show', () => fitEdgeToScreen(win));
@@ -580,11 +585,23 @@ export function createDesktopOverlayController(
       sandbox: true,
     },
   });
+  let lastPillEscAt = 0;
   pillWindow.setMenu(null);
   pillWindow.setAlwaysOnTop(true, 'screen-saver');
   if (typeof pillWindow.setContentProtection === 'function') {
-    pillWindow.setContentProtection(true);
+    pillWindow.setContentProtection(contentProtectionEnabled);
   }
+  pillWindow.webContents.on('before-input-event', (_event, input) => {
+    if (input.type === 'keyDown' && input.key === 'Escape') {
+      const now = Date.now();
+      if (lastPillEscAt > 0 && now - lastPillEscAt <= 450) {
+        lastPillEscAt = 0;
+        options.onDoubleEscape?.();
+      } else {
+        lastPillEscAt = now;
+      }
+    }
+  });
   pillWindow.loadURL(`http://127.0.0.1:${port}/capsule-overlay`).catch(() => {});
 
   // Resize frameless transparent capsule cleanly upward (or downward near top screen edge)
@@ -906,6 +923,19 @@ export function createDesktopOverlayController(
       options.onPillVisibilityChanged?.(visible);
     },
     isPillVisible: () => !pillWindow.isDestroyed() && pillWindow.isVisible(),
+    setContentProtection: (enabled: boolean) => {
+      contentProtectionEnabled = Boolean(enabled);
+      if (!pillWindow.isDestroyed() && typeof pillWindow.setContentProtection === 'function') {
+        pillWindow.setContentProtection(contentProtectionEnabled);
+      }
+      if (edgeWindow && !edgeWindow.isDestroyed() && typeof edgeWindow.setContentProtection === 'function') {
+        edgeWindow.setContentProtection(contentProtectionEnabled);
+      }
+    },
+    getPillBounds: () => {
+      if (pillWindow.isDestroyed() || !pillWindow.isVisible()) return null;
+      return pillWindow.getBounds();
+    },
     destroy: () => {
       stopCompactAnimation();
       if (edgeHideTimer) clearTimeout(edgeHideTimer);

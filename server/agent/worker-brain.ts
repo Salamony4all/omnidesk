@@ -75,6 +75,7 @@ export interface WorkerPromptInput {
   onVisionStatsUpdated?: () => void;
   signal?: AbortSignal;
   maxSteps?: number;
+  modelOverride?: string;
 }
 
 export interface WorkerResponse {
@@ -573,7 +574,7 @@ export class WorkerBrain {
         new GoogleGenAI({
           apiKey,
           httpOptions: {
-            headers: { 'User-Agent': 'OmniDesk-MCP/1.6.0' },
+            headers: { 'User-Agent': 'OmniDesk-MCP/1.7.0' },
             timeout: CLOUD_STEP_TIMEOUT_MS,
           },
         }));
@@ -584,12 +585,13 @@ export class WorkerBrain {
   }
 
   async generateText(input: WorkerPromptInput): Promise<WorkerResponse> {
+    const modelOverride = input.modelOverride?.trim() || '';
     if (input.providerStore) {
       const pub = input.providerStore.getPublicState();
       const activeProvider = pub.activeProvider;
       const entry = pub.providers[activeProvider];
       const activeModel =
-        entry.selectedModel || input.settings.geminiModel || 'gemini-3.5-flash-lite';
+        modelOverride || entry.selectedModel || input.settings.geminiModel || 'gemini-3.5-flash-lite';
 
       switch (activeProvider) {
         case 'google':
@@ -613,7 +615,7 @@ export class WorkerBrain {
     if (input.settings.provider === 'gemini') {
       return this.callGoogleWithTierFallback(
         input,
-        input.settings.geminiModel || 'gemini-3.5-flash-lite',
+        modelOverride || input.settings.geminiModel || 'gemini-3.5-flash-lite',
       );
     }
     if (input.settings.provider === 'openai-compatible') {
@@ -621,13 +623,13 @@ export class WorkerBrain {
         input,
         'openai',
         input.settings.openaiBaseUrl,
-        input.settings.openaiModel || 'gpt-4.1-mini',
+        modelOverride || input.settings.openaiModel || 'gpt-4.1-mini',
       );
     }
     return this.callOllama(
       input,
       input.settings.ollamaBaseUrl,
-      input.settings.ollamaModel || 'qwen3-vl',
+      modelOverride || input.settings.ollamaModel || 'qwen3-vl',
     );
   }
 

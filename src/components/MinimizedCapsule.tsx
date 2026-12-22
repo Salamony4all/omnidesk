@@ -710,6 +710,8 @@ export function MinimizedCapsule({
               >
                 <option value="full" className="bg-white dark:bg-[#111114]">Full</option>
                 <option value="confirm_risky" className="bg-white dark:bg-[#111114]">Confirm</option>
+                <option value="guide" className="bg-white dark:bg-[#111114]">Guide</option>
+                <option value="dry_run" className="bg-white dark:bg-[#111114]">Dry Run</option>
                 <option value="read_only" className="bg-white dark:bg-[#111114]">Read-Only</option>
               </select>
 
