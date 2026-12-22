@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, RefreshCw, Search, Settings2 } from 'lucide-react';
-import type { ProviderId } from '../../shared/types.ts';
+import { Check, ChevronDown, Monitor, Radio, RefreshCw, Search, Settings2 } from 'lucide-react';
+import type { DiscoveredModel, ProviderId } from '../../shared/types.ts';
+import { partitionGoogleModels } from '../../shared/google-models.ts';
 import { useProviders } from '../context/ProviderContext.tsx';
 
 const BADGE_TEXT_TONES: Record<ProviderId, string> = {
@@ -16,23 +17,37 @@ interface HeaderModelDropdownProps {
   onOpenProviderSettings: () => void;
 }
 
+function matchesQuery(m: DiscoveredModel, rawQuery: string): boolean {
+  if (!rawQuery.trim()) return true;
+  const q = rawQuery.toLowerCase();
+  return (
+    m.id.toLowerCase().includes(q) ||
+    m.label.toLowerCase().includes(q) ||
+    m.tags.some((t) => t.toLowerCase().includes(q))
+  );
+}
+
 export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropdownProps) {
-  const { state, busyKey, selectModel, refreshActiveModels } = useProviders();
+  const { state, busyKey, liveModel, selectModel, selectLiveModel, refreshActiveModels } =
+    useProviders();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const activeProvider = state.providers[state.activeProvider];
-  const models = activeProvider.models;
-  const filtered = models.filter((m) => {
-    if (!query.trim()) return true;
-    const q = query.toLowerCase();
-    return (
-      m.id.toLowerCase().includes(q) ||
-      m.label.toLowerCase().includes(q) ||
-      m.tags.some((t) => t.toLowerCase().includes(q))
-    );
-  });
+  const isGoogle = activeProvider.id === 'google';
+  const googlePartition = isGoogle
+    ? partitionGoogleModels(activeProvider.models, { includeSpecializedDefaults: true })
+    : null;
+
+  const agentModels = (googlePartition ? googlePartition.agentModels : activeProvider.models).filter(
+    (m) => matchesQuery(m, query),
+  );
+  const liveModels = (googlePartition ? googlePartition.liveModels : []).filter((m) =>
+    matchesQuery(m, query),
+  );
+
+  const totalMatches = agentModels.length + liveModels.length;
 
   useEffect(() => {
     if (!open) return;
@@ -77,7 +92,7 @@ export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropd
       {open && (
         <div
           data-testid="header-model-dropdown-menu"
-          className="absolute right-0 mt-2 w-76 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#111114] shadow-xl z-50 overflow-hidden"
+          className="absolute right-0 mt-2 w-[23rem] max-w-[calc(100vw-2rem)] rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#111114] shadow-xl z-50 overflow-hidden"
         >
           <div className="px-3 py-2.5 border-b border-zinc-100 dark:border-white/[0.07] flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-zinc-900 dark:text-zinc-200 truncate">
@@ -95,15 +110,15 @@ export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropd
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filter models..."
+                placeholder={isGoogle ? 'Filter chat, computer-use, live...' : 'Filter models...'}
                 aria-label="Search active provider models"
                 className="w-full bg-zinc-50 dark:bg-white/[0.04] rounded-md pl-8 pr-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:ring-1 focus:ring-zinc-300 dark:focus:ring-white/20"
               />
             </div>
           </div>
 
-          <div className="max-h-56 overflow-y-auto divide-y divide-zinc-100 dark:divide-white/[0.05]">
-            {filtered.length === 0 ? (
+          <div className="max-h-72 overflow-y-auto">
+            {totalMatches === 0 ? (
               <div className="p-4 text-center space-y-2">
                 <p className="text-xs text-zinc-500">
                   {query.trim()
@@ -128,36 +143,126 @@ export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropd
                 )}
               </div>
             ) : (
-              filtered.map((model) => {
-                const isSelected = model.id === state.activeModel;
-                return (
-                  <button
-                    key={model.id}
-                    type="button"
-                    onClick={async () => {
-                      await selectModel(model.id, activeProvider.id);
-                      setOpen(false);
-                    }}
-                    className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
-                      isSelected
-                        ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.08] dark:text-white'
-                        : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
-                    }`}
-                  >
-                    <div className="min-w-0 flex items-center gap-2">
-                      <span className="w-3.5 shrink-0 text-zinc-900 dark:text-zinc-100">
-                        {isSelected && <Check className="w-3.5 h-3.5" />}
-                      </span>
-                      <span className="font-mono text-[11px] truncate">{model.id}</span>
-                    </div>
-                    {model.tags.length > 0 && (
-                      <span className="text-[10px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0">
-                        {model.tags.slice(0, 2).join(' · ')}
-                      </span>
+              <>
+                {agentModels.length > 0 && (
+                  <div>
+                    {isGoogle && (
+                      <div className="px-3 py-1.5 bg-zinc-50/80 dark:bg-white/[0.02] border-b border-zinc-100 dark:border-white/[0.05] flex items-center justify-between gap-2 text-[10px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                        <span className="inline-flex items-center gap-1">
+                          <Monitor className="w-3 h-3" />
+                          Chat &amp; Computer Use
+                        </span>
+                        {activeProvider.models.length === 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpen(false);
+                              onOpenProviderSettings();
+                            }}
+                            className="normal-case tracking-normal text-sky-600 dark:text-sky-400 hover:underline"
+                          >
+                            Test key for full list
+                          </button>
+                        )}
+                      </div>
                     )}
-                  </button>
-                );
-              })
+                    <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]">
+                      {agentModels.map((model) => {
+                        const isSelected = model.id === state.activeModel;
+                        const isCU = model.tags.includes('Computer Use');
+                        return (
+                          <button
+                            key={model.id}
+                            type="button"
+                            onClick={async () => {
+                              await selectModel(model.id, activeProvider.id);
+                              setOpen(false);
+                            }}
+                            className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                              isSelected
+                                ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.08] dark:text-white'
+                                : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            <div className="min-w-0 flex items-center gap-2">
+                              <span className="w-3.5 shrink-0 text-zinc-900 dark:text-zinc-100">
+                                {isSelected && <Check className="w-3.5 h-3.5" />}
+                              </span>
+                              <span className="font-mono text-[11px] truncate">{model.id}</span>
+                            </div>
+                            {model.tags.length > 0 && (
+                              <span
+                                className={`text-[10px] font-mono shrink-0 ${
+                                  isCU
+                                    ? 'text-sky-600 dark:text-sky-400'
+                                    : 'text-zinc-400 dark:text-zinc-500'
+                                }`}
+                              >
+                                {isCU
+                                  ? [
+                                      'Computer Use',
+                                      ...model.tags.filter((t) => t !== 'Computer Use' && t !== 'Vision'),
+                                    ]
+                                      .slice(0, 2)
+                                      .join(' · ')
+                                  : model.tags.slice(0, 2).join(' · ')}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {isGoogle && liveModels.length > 0 && (
+                  <div
+                    data-testid="header-live-models-section"
+                    className="border-t border-zinc-200/80 dark:border-white/[0.08]"
+                  >
+                    <div className="px-3 py-1.5 bg-zinc-50/80 dark:bg-white/[0.02] border-b border-zinc-100 dark:border-white/[0.05] flex items-center justify-between gap-2 text-[10px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                      <span className="inline-flex items-center gap-1">
+                        <Radio className="w-3 h-3 text-emerald-500" />
+                        Live API · Voice &amp; Screen
+                      </span>
+                      <span className="normal-case tracking-normal font-mono text-[10px] text-emerald-600 dark:text-emerald-400 truncate">
+                        {liveModel}
+                      </span>
+                    </div>
+                    <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]">
+                      {liveModels.map((model) => {
+                        const isActiveLive = model.id === liveModel;
+                        return (
+                          <button
+                            key={model.id}
+                            type="button"
+                            data-testid={`header-live-model-${model.id}`}
+                            onClick={async () => {
+                              await selectLiveModel(model.id);
+                              setOpen(false);
+                            }}
+                            className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                              isActiveLive
+                                ? 'bg-emerald-50/70 text-zinc-950 dark:bg-emerald-500/[0.08] dark:text-white'
+                                : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            <div className="min-w-0 flex items-center gap-2">
+                              <span className="w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400">
+                                {isActiveLive && <Check className="w-3.5 h-3.5" />}
+                              </span>
+                              <span className="font-mono text-[11px] truncate">{model.id}</span>
+                            </div>
+                            <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 shrink-0">
+                              Live API
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
 

@@ -142,6 +142,15 @@ export class SettingsStore {
     next.localScreenBufferMaxFrames = Number.isFinite(parsedBufFrames)
       ? Math.min(Math.max(Math.round(parsedBufFrames), 2), 8)
       : 4;
+    const rawLiveModel =
+      typeof next.voice.liveModel === 'string'
+        ? next.voice.liveModel
+            .trim()
+            .replace(/[^A-Za-z0-9._:/-]/g, '')
+            .slice(0, 120)
+        : '';
+    next.voice.liveModel =
+      !rawLiveModel || rawLiveModel === 'gemini-3.8-live' ? 'gemini-4-live' : rawLiveModel;
     next.voice.idleTimeoutSec = Math.min(
       Math.max(Number(next.voice.idleTimeoutSec) || 60, 15),
       600,

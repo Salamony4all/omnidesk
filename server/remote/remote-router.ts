@@ -3,6 +3,8 @@ import type { Request, Response, NextFunction } from 'express';
 import type { OmniDeskRuntime } from '../core/runtime.ts';
 import type { RemotePairingManager } from './remote-pairing.ts';
 import type { PairedRemoteDevice } from '../../shared/types.ts';
+import { normalizeControlTarget, swapControlTarget } from '../../shared/phone-control-guard.ts';
+import { resolveAndroidAppPackage } from '../drivers/android-adb-driver.ts';
 
 interface AuthenticatedRemoteRequest extends Request {
   remoteDevice?: PairedRemoteDevice;
@@ -212,6 +214,8 @@ export function createRemoteControlRouter(
       'sessions',
       'screen_annotations',
       'ai_cursor',
+      'control_target',
+      'android_bridge',
     ]);
 
     const onRuntimeEvent = ({ type, data }: { type: string; data: unknown }) => {
@@ -274,6 +278,8 @@ export function createRemoteControlRouter(
       messages: boot.messages.slice(-60),
       recentActions: boot.recentActions.slice(-12),
       visionStats: boot.visionStats,
+      controlTarget: boot.controlTarget,
+      androidBridge: boot.androidBridge,
     });
   });
 
@@ -532,6 +538,117 @@ export function createRemoteControlRouter(
   router.post('/resume', requireRemoteAuth, (_req, res) => {
     runtime.resumeFromHardStop();
     res.json({ ok: true, arbiter: runtime.arbiter.getState() });
+  });
+
+  // Swap active control target between PC and Android Phone (live-synced across PC & Phone)
+  router.post('/target', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    const current = runtime.getControlTargetState().activeTarget;
+    const next = req.body?.toggle
+      ? swapControlTarget(current)
+      : normalizeControlTarget(req.body?.target);
+    if (!next) {
+      res.status(400).json({ ok: false, error: 'Target must be "pc" or "phone".' });
+      return;
+    }
+    const controlTarget = runtime.setControlTarget(next, 'phone');
+    res.json({ ok: true, controlTarget });
+  });
+
+  // Hold-to-Talk voice command from phone (dead-man PTT release protected on client)
+  router.post('/voice-command', requireRemoteAuth, async (req: AuthenticatedRemoteRequest, res) => {
+    const transcript = typeof req.body?.transcript === 'string' ? req.body.transcript.trim() : '';
+    if (!transcript) {
+      res.status(400).json({ ok: false, error: 'Voice transcript is empty.' });
+      return;
+    }
+    if (transcript.length > 4000) {
+      res.status(400).json({ ok: false, error: 'Voice transcript exceeds 4,000 characters.' });
+      return;
+    }
+
+    const arbiter = runtime.arbiter.getState();
+    if (arbiter.hardStopped) {
+      res.status(409).json({
+        ok: false,
+        error: 'Automation is hard-stopped. Tap Resume to re-enable.',
+      });
+      return;
+    }
+
+    const targetState = runtime.getControlTargetState();
+    const lower = transcript.toLowerCase();
+
+    // Support direct voice target swapping from anywhere
+    if (/^(switch|swap)\s+to\s+phone\b/.test(lower)) {
+      const updated = runtime.setControlTarget('phone', 'phone');
+      res.json({ ok: true, handledLocally: true, summary: 'Swapped control to Phone.', controlTarget: updated });
+      return;
+    }
+    if (/^(switch|swap)\s+to\s+(pc|computer|desktop)\b/.test(lower)) {
+      const updated = runtime.setControlTarget('pc', 'phone');
+      res.json({ ok: true, handledLocally: true, summary: 'Swapped control to PC.', controlTarget: updated });
+      return;
+    }
+
+    // If targeting the Android phone via ADB, execute direct quick phone voice commands immediately
+    if (targetState.activeTarget === 'phone' && targetState.androidConnected) {
+      if (/^(go\s+)?home$/.test(lower)) {
+        const result = await runtime.executeAndroidPhoneAction({ action: 'key', key: 'HOME' }, `Phone Voice (${req.remoteDevice!.label})`);
+        res.json({ ok: result.ok, handledLocally: true, summary: result.summary, error: result.error });
+        return;
+      }
+      if (/^(go\s+)?back$/.test(lower)) {
+        const result = await runtime.executeAndroidPhoneAction({ action: 'key', key: 'BACK' }, `Phone Voice (${req.remoteDevice!.label})`);
+        res.json({ ok: result.ok, handledLocally: true, summary: result.summary, error: result.error });
+        return;
+      }
+      if (/^(recent|recents|app\s*switch)/.test(lower)) {
+        const result = await runtime.executeAndroidPhoneAction({ action: 'key', key: 'APP_SWITCH' }, `Phone Voice (${req.remoteDevice!.label})`);
+        res.json({ ok: result.ok, handledLocally: true, summary: result.summary, error: result.error });
+        return;
+      }
+      if (/^wake(\s+up)?$/.test(lower)) {
+        const result = await runtime.executeAndroidPhoneAction({ action: 'key', key: 'WAKEUP' }, `Phone Voice (${req.remoteDevice!.label})`);
+        res.json({ ok: result.ok, handledLocally: true, summary: result.summary, error: result.error });
+        return;
+      }
+      if (/^type\s+/.test(lower)) {
+        const textToType = transcript.replace(/^type\s+/i, '').trim();
+        const result = await runtime.executeAndroidPhoneAction({ action: 'type', text: textToType }, `Phone Voice (${req.remoteDevice!.label})`);
+        res.json({ ok: result.ok, handledLocally: true, summary: result.summary, error: result.error });
+        return;
+      }
+      const openMatch = /^(?:open|launch)\s+([a-z0-9 ._-]{2,48})$/i.exec(transcript);
+      if (openMatch) {
+        const resolved = resolveAndroidAppPackage(openMatch[1]);
+        if (resolved.ok) {
+          const result = await runtime.executeAndroidPhoneAction(
+            { action: 'launch_app', packageName: resolved.value },
+            `Phone Voice (${req.remoteDevice!.label})`,
+          );
+          res.json({ ok: result.ok, handledLocally: true, summary: result.summary, error: result.error });
+          return;
+        }
+      }
+    }
+
+    if (arbiter.activeController === 'mcp_host' || arbiter.activeController === 'text_chat') {
+      res.status(409).json({
+        ok: false,
+        error: 'A task is already running. Wait for it to finish or tap Stop first.',
+      });
+      return;
+    }
+
+    void runtime.handleConsoleChat(transcript, []).catch(() => {});
+    res.status(202).json({
+      ok: true,
+      accepted: true,
+      summary:
+        targetState.activeTarget === 'phone'
+          ? 'Voice command dispatched to Phone AI.'
+          : 'Voice command dispatched to PC.',
+    });
   });
 
   // Let the phone disconnect itself cleanly

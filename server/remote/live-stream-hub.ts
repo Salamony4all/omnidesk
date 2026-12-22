@@ -24,6 +24,11 @@ import {
   type RtcHostToServerMessage,
 } from '../../shared/webrtc-protocol.ts';
 
+import {
+  RemotePointerGuard,
+  normalizeControlTarget,
+} from '../../shared/phone-control-guard.ts';
+
 interface LiveRemoteClient {
   ws: WebSocket;
   device: PairedRemoteDevice;
@@ -39,6 +44,7 @@ interface LiveRemoteClient {
   inputTimestamps: number[];
   pendingMove: { x: number; y: number } | null;
   moveRunning: boolean;
+  pointerGuard: RemotePointerGuard;
 }
 
 const MAX_WS_PAYLOAD_BYTES = 65_536;
@@ -126,6 +132,8 @@ export class RemoteLiveStreamHub {
       'vision_stats',
       'screen_annotations',
       'ai_cursor',
+      'control_target',
+      'android_bridge',
     ]);
 
     this.onRuntimeSse = ({ type, data }) => {
@@ -280,6 +288,7 @@ export class RemoteLiveStreamHub {
       inputTimestamps: [],
       pendingMove: null,
       moveRunning: false,
+      pointerGuard: new RemotePointerGuard(),
     };
 
     this.clients.add(client);
@@ -295,6 +304,7 @@ export class RemoteLiveStreamHub {
       paused: client.paused,
       environment: this.runtime.windowsDriver.getRuntimeMode(),
       annotations: this.runtime.getActiveAnnotations(),
+      controlTarget: this.runtime.getControlTargetState(),
       serverTimeMs: Date.now(),
     });
 
@@ -303,17 +313,17 @@ export class RemoteLiveStreamHub {
       void this.handleClientMessage(client, raw.toString('utf8'));
     });
 
-    ws.on('close', () => {
-      this.stopClientRtcPeer(client, 'ws_closed');
+    const cleanupClient = (reason: string) => {
+      if (client.pointerGuard.endDrag()) {
+        void this.runtime.windowsDriver.releaseModifierKeys();
+      }
+      this.stopClientRtcPeer(client, reason);
       this.clients.delete(client);
       this.syncLoopState();
-    });
+    };
 
-    ws.on('error', () => {
-      this.stopClientRtcPeer(client, 'ws_error');
-      this.clients.delete(client);
-      this.syncLoopState();
-    });
+    ws.on('close', () => cleanupClient('ws_closed'));
+    ws.on('error', () => cleanupClient('ws_error'));
 
     this.syncLoopState();
   }
@@ -370,10 +380,17 @@ export class RemoteLiveStreamHub {
         }
       }
       if (typeof msg.fullscreen === 'boolean') {
+        if (msg.fullscreen !== client.fullscreen) {
+          client.pointerGuard.markViewportChanged(Date.now());
+        }
         client.fullscreen = msg.fullscreen;
       }
       if (typeof msg.zoom === 'number' && Number.isFinite(msg.zoom)) {
-        client.zoom = Math.max(1, Math.min(msg.zoom, 4));
+        const clampedZoom = Math.max(1, Math.min(msg.zoom, 4));
+        if (Math.abs(clampedZoom - client.zoom) > 0.05) {
+          client.pointerGuard.markViewportChanged(Date.now());
+        }
+        client.zoom = clampedZoom;
       }
       if (msg.forceFrame === true) {
         client.forceNextFrame = true;
@@ -381,6 +398,22 @@ export class RemoteLiveStreamHub {
         this.boostImpulse();
       }
       this.syncLoopState();
+      return;
+    }
+
+    if (type === 'cancel_drag') {
+      client.pointerGuard.endDrag();
+      await this.runtime.windowsDriver.releaseModifierKeys();
+      this.sendJson(client.ws, { type: 'drag_canceled', ok: true });
+      return;
+    }
+
+    if (type === 'swap_target') {
+      const target = normalizeControlTarget(msg.target);
+      if (target) {
+        const state = this.runtime.setControlTarget(target, 'phone');
+        this.sendJson(client.ws, { type: 'control_target', data: state });
+      }
       return;
     }
 
@@ -502,6 +535,24 @@ export class RemoteLiveStreamHub {
         return;
       }
 
+      if (
+        validated.input.action === 'click' ||
+        validated.input.action === 'double_click' ||
+        validated.input.action === 'right_click'
+      ) {
+        const tapCheck = client.pointerGuard.shouldAcceptTap(Date.now());
+        if (!tapCheck.allowed) {
+          this.sendJson(client.ws, {
+            type: 'input_ack',
+            seq,
+            ok: false,
+            action: validated.input.action,
+            error: tapCheck.reason,
+          });
+          return;
+        }
+      }
+
       if (!this.checkInputRateLimit(client)) {
         this.sendJson(client.ws, {
           type: 'input_ack',
@@ -512,12 +563,20 @@ export class RemoteLiveStreamHub {
         return;
       }
 
+      const isDrag = validated.input.action === 'drag';
+      if (isDrag) {
+        client.pointerGuard.startDrag(Date.now());
+      }
+
       this.boostImpulse();
       try {
         await this.runtime.executeTool('desktop_action', validated.input.args, {
           source: 'text_chat',
           hostName: `Phone Remote (${client.device.label})`,
         });
+        if (isDrag) {
+          client.pointerGuard.endDrag();
+        }
         this.boostImpulse();
         this.sendJson(client.ws, {
           type: 'input_ack',
@@ -526,6 +585,10 @@ export class RemoteLiveStreamHub {
           action: validated.input.action,
         });
       } catch (err) {
+        if (isDrag) {
+          client.pointerGuard.endDrag();
+          void this.runtime.windowsDriver.releaseModifierKeys();
+        }
         this.sendJson(client.ws, {
           type: 'input_ack',
           seq,

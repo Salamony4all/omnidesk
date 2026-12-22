@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Check,
   Copy,
   KeyRound,
   Lock,
   LogOut,
   MessageSquare,
+  Mic,
+  MicOff,
   Monitor,
   MonitorOff,
   Moon,
@@ -22,8 +25,11 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AndroidAdbStatus,
   ArbiterState,
   ChatStreamItem,
+  ControlTarget,
+  ControlTargetState,
   LiveActionStep,
   PairedRemoteDevice,
   RemoteStreamMode,
@@ -31,6 +37,12 @@ import type {
   ScreenAnnotation,
   VisionSavingsStats,
 } from '../../shared/types.ts';
+import {
+  TalkPressGuard,
+  swapControlTarget,
+} from '../../shared/phone-control-guard.ts';
+import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { OfflineIndicator } from './OfflineIndicator.tsx';
 import { decodeLiveFramePacket } from '../../shared/live-stream-protocol.ts';
 import {
   buildDefaultRtcIceServers,
@@ -67,6 +79,8 @@ interface RemoteBootstrapPayload {
   messages: ChatStreamItem[];
   recentActions: LiveActionStep[];
   visionStats: VisionSavingsStats;
+  controlTarget?: ControlTargetState;
+  androidBridge?: AndroidAdbStatus;
 }
 
 type RemoteTheme = 'light' | 'dark';
@@ -78,6 +92,13 @@ const QUICK_PROMPTS = [
   "What's on my screen right now?",
   'Check active windows and summarize progress',
   'Pause and wait for my next instruction',
+];
+
+const PHONE_QUICK_PROMPTS = [
+  'Open WhatsApp',
+  'Open YouTube',
+  "What's on my phone screen right now?",
+  'Go home',
 ];
 
 function detectInitialRemoteTheme(): RemoteTheme {
@@ -147,6 +168,23 @@ export function PhoneRemoteView() {
   const [sendingPrompt, setSendingPrompt] = useState(false);
   const [pauseReplyInput, setPauseReplyInput] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
+  const [swappingTarget, setSwappingTarget] = useState(false);
+  const [voiceMode, setVoiceMode] = useState<'ptt' | 'live'>('ptt');
+  const [pttActive, setPttActive] = useState(false);
+  const [liveMicActive, setLiveMicActive] = useState(false);
+  const [pttTranscript, setPttTranscript] = useState('');
+  const [pttStatus, setPttStatus] = useState<string | null>(null);
+  const [micTesting, setMicTesting] = useState(false);
+  const [micTestLevel, setMicTestLevel] = useState(0);
+  const [micTestNote, setMicTestNote] = useState<string | null>(null);
+
+  const pttGuardRef = useRef(new TalkPressGuard(350));
+  const pttHeartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const pttTranscriptRef = useRef<string>('');
+  const pttRecognitionRef = useRef<{ stop: () => void } | null>(null);
+  const liveMicActiveRef = useRef<boolean>(false);
+  const micTestCleanupRef = useRef<(() => void) | null>(null);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   const tokenRef = useRef<string | null>(authToken);
   const sessionCodeRef = useRef<string | null>(null);
@@ -556,6 +594,12 @@ export function PhoneRemoteView() {
       setBoot((prev) => (prev ? { ...prev, visionStats } : prev));
     } else if (eventName === 'screen_annotations') {
       setAnnotations(Array.isArray(data) ? (data as ScreenAnnotation[]) : []);
+    } else if (eventName === 'control_target' && data && typeof data === 'object') {
+      const controlTarget = data as ControlTargetState;
+      setBoot((prev) => (prev ? { ...prev, controlTarget } : prev));
+    } else if (eventName === 'android_bridge' && data && typeof data === 'object') {
+      const androidBridge = data as AndroidAdbStatus;
+      setBoot((prev) => (prev ? { ...prev, androidBridge } : prev));
     } else if (eventName === 'ai_cursor' && data && typeof data === 'object') {
       const cursorObj = data as { x?: number; y?: number; action?: string };
       if (typeof cursorObj.x === 'number' && typeof cursorObj.y === 'number') {
@@ -776,9 +820,16 @@ export function PhoneRemoteView() {
               if (Array.isArray(msg.annotations)) {
                 setAnnotations(msg.annotations as ScreenAnnotation[]);
               }
+              if (msg.controlTarget && typeof msg.controlTarget === 'object') {
+                const ct = msg.controlTarget as ControlTargetState;
+                setBoot((prev) => (prev ? { ...prev, controlTarget: ct } : prev));
+              }
               if (msg.webrtcSupported === true && !streamConfigRef.current.paused) {
                 requestWebRtc(socket);
               }
+            } else if (msg.type === 'control_target' && msg.data && typeof msg.data === 'object') {
+              const ct = msg.data as ControlTargetState;
+              setBoot((prev) => (prev ? { ...prev, controlTarget: ct } : prev));
             } else if (msg.type === 'rtc_offer' && typeof msg.sdp === 'string' && typeof msg.peerId === 'string') {
               const peerId = msg.peerId;
               const offerSdp = msg.sdp;
@@ -1084,6 +1135,8 @@ export function PhoneRemoteView() {
           'vision_stats',
           'screen_annotations',
           'ai_cursor',
+          'control_target',
+          'android_bridge',
         ]) {
           es.addEventListener(evName, (ev) => {
             try {
@@ -1175,6 +1228,13 @@ export function PhoneRemoteView() {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'input', action: 'move', x, y }));
+    }
+  }, []);
+
+  const sendCancelDrag = useCallback(() => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'cancel_drag' }));
     }
   }, []);
 
@@ -1327,6 +1387,381 @@ export function PhoneRemoteView() {
     setTimeout(() => setCopiedSessionCode(false), 1800);
   };
 
+  // Screen Wake Lock while streaming so Android/iOS doesn't dim or sleep mid-control
+  useEffect(() => {
+    if (!authToken || !screenStreaming) {
+      if (wakeLockRef.current) {
+        void wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+      return;
+    }
+    let active = true;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+    };
+    const acquire = async () => {
+      if (!active || document.hidden || !nav.wakeLock) return;
+      try {
+        wakeLockRef.current = await nav.wakeLock.request('screen');
+      } catch {
+        // Ignore browser wake lock denial
+      }
+    };
+    void acquire();
+    const onVis = () => {
+      if (!document.hidden && active) void acquire();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', onVis);
+      if (wakeLockRef.current) {
+        void wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+  }, [authToken, screenStreaming]);
+
+  const activeControlTarget: ControlTarget = boot?.controlTarget?.activeTarget ?? 'pc';
+
+  const handleSwapTarget = async () => {
+    if (swappingTarget || !tokenRef.current) return;
+    const next = swapControlTarget(activeControlTarget);
+    setSwappingTarget(true);
+    setActionError(null);
+    try {
+      const res = await remoteFetch('/api/remote/target', {
+        method: 'POST',
+        body: JSON.stringify({ target: next }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.controlTarget) {
+        setBoot((prev) => (prev ? { ...prev, controlTarget: data.controlTarget } : prev));
+      } else {
+        setActionError(data?.error || 'Could not swap PC / Phone control target.');
+      }
+    } catch {
+      setActionError('Unable to reach PC to swap target.');
+    } finally {
+      setSwappingTarget(false);
+    }
+  };
+
+  const dispatchVoiceTranscript = useCallback(
+    async (spokenRaw: string) => {
+      const spoken = spokenRaw.trim();
+      if (!spoken) return;
+      setPttStatus('Sending voice command...');
+      try {
+        const res = await remoteFetch('/api/remote/voice-command', {
+          method: 'POST',
+          body: JSON.stringify({ transcript: spoken }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          setActionError(data?.error || 'Voice command failed.');
+          setPttStatus(null);
+        } else {
+          if (data?.controlTarget) {
+            setBoot((prev) => (prev ? { ...prev, controlTarget: data.controlTarget } : prev));
+          }
+          setPttStatus(data?.summary || 'Voice command sent.');
+          setTimeout(() => {
+            setPttStatus((prev) =>
+              prev === (data?.summary || 'Voice command sent.') ? null : prev,
+            );
+          }, 2200);
+        }
+      } catch {
+        setActionError('Unable to send voice command.');
+        setPttStatus(null);
+      }
+    },
+    [remoteFetch],
+  );
+
+  const stopLiveMic = useCallback(() => {
+    liveMicActiveRef.current = false;
+    setLiveMicActive(false);
+    if (pttRecognitionRef.current) {
+      try {
+        pttRecognitionRef.current.stop();
+      } catch {
+        // Ignore
+      }
+      pttRecognitionRef.current = null;
+    }
+    setPttTranscript('');
+    setPttStatus(null);
+  }, []);
+
+  const stopPttAndDispatch = useCallback(
+    async (dispatchTranscript: boolean) => {
+      if (pttHeartbeatTimerRef.current) {
+        clearInterval(pttHeartbeatTimerRef.current);
+        pttHeartbeatTimerRef.current = null;
+      }
+      const wasActive = pttGuardRef.current.release();
+      setPttActive(false);
+      if (pttRecognitionRef.current) {
+        try {
+          pttRecognitionRef.current.stop();
+        } catch {
+          // Ignore
+        }
+        pttRecognitionRef.current = null;
+      }
+      const spoken = pttTranscriptRef.current.trim();
+      pttTranscriptRef.current = '';
+      setPttTranscript('');
+      if (!wasActive || !dispatchTranscript || !spoken) return;
+      await dispatchVoiceTranscript(spoken);
+    },
+    [dispatchVoiceTranscript],
+  );
+
+  const startHoldToTalk = () => {
+    if (pttActive || liveMicActive || !tokenRef.current) return;
+    setActionError(null);
+    const SpeechRecCtor =
+      (window as unknown as Record<string, unknown>).SpeechRecognition ||
+      (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
+
+    if (typeof SpeechRecCtor !== 'function') {
+      setActionError(
+        'Voice speech recognition requires HTTPS (use Start Anywhere Tunnel QR) or Chrome on Android.',
+      );
+      return;
+    }
+
+    pttGuardRef.current.press(Date.now());
+    setPttActive(true);
+    pttTranscriptRef.current = '';
+    setPttTranscript('');
+    setPttStatus('Listening... release to send');
+
+    try {
+      const rec = new (SpeechRecCtor as new () => {
+        continuous: boolean;
+        interimResults: boolean;
+        lang: string;
+        onresult: ((ev: { results: ArrayLike<{ isFinal?: boolean; 0: { transcript: string } }> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+      })();
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = 'en-US';
+      rec.onresult = (ev) => {
+        const parts: string[] = [];
+        for (let i = 0; i < ev.results.length; i += 1) {
+          parts.push(ev.results[i][0]?.transcript || '');
+        }
+        const combined = parts.join(' ').trim();
+        pttTranscriptRef.current = combined;
+        setPttTranscript(combined);
+      };
+      rec.onerror = () => {
+        void stopPttAndDispatch(false);
+      };
+      rec.start();
+      pttRecognitionRef.current = rec;
+    } catch {
+      void stopPttAndDispatch(false);
+      setActionError('Could not start microphone speech recognition.');
+      return;
+    }
+
+    // Dead-man heartbeat (Skydive-Mobile TalkPress pattern): auto-releases if finger/tab stalls
+    if (pttHeartbeatTimerRef.current) clearInterval(pttHeartbeatTimerRef.current);
+    pttHeartbeatTimerRef.current = setInterval(() => {
+      if (document.hidden || !pttGuardRef.current.heartbeat(Date.now())) {
+        void stopPttAndDispatch(true);
+      }
+    }, 150);
+  };
+
+  const toggleLiveMic = () => {
+    if (liveMicActiveRef.current) {
+      stopLiveMic();
+      return;
+    }
+    if (!tokenRef.current) return;
+    setActionError(null);
+    const SpeechRecCtor =
+      (window as unknown as Record<string, unknown>).SpeechRecognition ||
+      (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
+
+    if (typeof SpeechRecCtor !== 'function') {
+      setActionError(
+        'Live Mic speech recognition requires HTTPS (use Start Anywhere Tunnel QR) or Chrome on Android.',
+      );
+      return;
+    }
+
+    liveMicActiveRef.current = true;
+    setLiveMicActive(true);
+    setPttTranscript('');
+    setPttStatus('Live Mic active — speak naturally, tap mic to mute');
+
+    const startContinuousSession = () => {
+      if (!liveMicActiveRef.current || document.hidden) return;
+      try {
+        const rec = new (SpeechRecCtor as new () => {
+          continuous: boolean;
+          interimResults: boolean;
+          lang: string;
+          onresult: ((ev: { resultIndex?: number; results: ArrayLike<{ isFinal?: boolean; 0: { transcript: string } }> }) => void) | null;
+          onerror: (() => void) | null;
+          onend: (() => void) | null;
+          start: () => void;
+          stop: () => void;
+        })();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = 'en-US';
+        rec.onresult = (ev) => {
+          const startIdx = typeof ev.resultIndex === 'number' ? ev.resultIndex : 0;
+          let interim = '';
+          for (let i = startIdx; i < ev.results.length; i += 1) {
+            const res = ev.results[i];
+            const text = res[0]?.transcript?.trim() || '';
+            if (!text) continue;
+            if (res.isFinal) {
+              setPttTranscript('');
+              void dispatchVoiceTranscript(text);
+            } else {
+              interim += (interim ? ' ' : '') + text;
+            }
+          }
+          if (interim) setPttTranscript(interim);
+        };
+        rec.onerror = () => {
+          stopLiveMic();
+        };
+        rec.onend = () => {
+          if (liveMicActiveRef.current && !document.hidden) {
+            setTimeout(startContinuousSession, 250);
+          }
+        };
+        rec.start();
+        pttRecognitionRef.current = rec;
+      } catch {
+        stopLiveMic();
+        setActionError('Could not start Live Mic speech recognition.');
+      }
+    };
+
+    startContinuousSession();
+  };
+
+  const handleTestMic = async () => {
+    if (micTesting) {
+      micTestCleanupRef.current?.();
+      return;
+    }
+    setActionError(null);
+    setMicTestNote(null);
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      setMicTestNote('Mic check needs HTTPS (Start Anywhere Tunnel QR) or localhost.');
+      setTimeout(() => setMicTestNote(null), 3500);
+      return;
+    }
+    setMicTesting(true);
+    setMicTestLevel(0);
+    let stream: MediaStream | null = null;
+    let audioCtx: AudioContext | null = null;
+    let rafId = 0;
+    let stopTimer: ReturnType<typeof setTimeout> | null = null;
+    let peak = 0;
+
+    const cleanup = (finishNote?: string) => {
+      if (rafId) cancelAnimationFrame(rafId);
+      if (stopTimer) clearTimeout(stopTimer);
+      if (stream) {
+        stream.getTracks().forEach((t) => t.stop());
+        stream = null;
+      }
+      if (audioCtx) {
+        void audioCtx.close().catch(() => {});
+        audioCtx = null;
+      }
+      micTestCleanupRef.current = null;
+      setMicTesting(false);
+      setMicTestLevel(0);
+      if (finishNote) {
+        setMicTestNote(finishNote);
+        setTimeout(() => setMicTestNote((prev) => (prev === finishNote ? null : prev)), 3000);
+      }
+    };
+    micTestCleanupRef.current = () => cleanup();
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const AudioCtxCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (typeof AudioCtxCtor === 'function') {
+        audioCtx = new AudioCtxCtor();
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        const buf = new Uint8Array(analyser.frequencyBinCount);
+        const sample = () => {
+          analyser.getByteTimeDomainData(buf);
+          let sum = 0;
+          for (let i = 0; i < buf.length; i += 1) {
+            const v = (buf[i] - 128) / 128;
+            sum += v * v;
+          }
+          const rms = Math.sqrt(sum / buf.length);
+          const pct = Math.min(100, Math.round(rms * 320));
+          if (pct > peak) peak = pct;
+          setMicTestLevel(pct);
+          rafId = requestAnimationFrame(sample);
+        };
+        rafId = requestAnimationFrame(sample);
+      }
+      stopTimer = setTimeout(() => {
+        cleanup(peak >= 8 ? 'Mic looks good' : 'Mic active (speak louder to test)');
+      }, 2400);
+    } catch {
+      cleanup('Mic permission blocked or unavailable.');
+    }
+  };
+
+  // Auto-mute Live Mic when tab hides or session is hard-stopped/disconnected
+  useEffect(() => {
+    const onVis = () => {
+      if (document.hidden && liveMicActiveRef.current) {
+        stopLiveMic();
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      micTestCleanupRef.current?.();
+      if (pttHeartbeatTimerRef.current) clearInterval(pttHeartbeatTimerRef.current);
+      if (pttRecognitionRef.current) {
+        try {
+          pttRecognitionRef.current.stop();
+        } catch {
+          // Ignore
+        }
+      }
+    };
+  }, [stopLiveMic]);
+
+  useEffect(() => {
+    if (boot?.arbiter?.hardStopped && liveMicActiveRef.current) {
+      stopLiveMic();
+    }
+  }, [boot?.arbiter?.hardStopped, stopLiveMic]);
+
   const activeSessionCode = device?.sessionCode
     ? formatRemoteSessionCode(device.sessionCode)
     : lastSessionCode
@@ -1336,7 +1771,9 @@ export function PhoneRemoteView() {
   // Unpaired state: clean mobile pairing & session reconnect screen with 16px non-zooming inputs
   if (!authToken) {
     return (
-      <div className="min-h-[100dvh] bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 flex flex-col items-center justify-center p-5">
+      <div className="min-h-[100dvh] bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 flex flex-col">
+        <OfflineIndicator />
+        <div className="flex-1 flex flex-col items-center justify-center p-5">
         <div className="w-full max-w-sm bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.08] rounded-2xl p-6 shadow-xs space-y-5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -1457,9 +1894,13 @@ export function PhoneRemoteView() {
             </button>
           </form>
 
-          <p className="text-[11px] text-zinc-500 text-center leading-relaxed">
-            Use a 6-digit code from your PC, or reconnect anytime with your Session Code — even if your PC screen is off or locked.
-          </p>
+          <div className="flex flex-col items-center gap-2 pt-1">
+            <PWAInstallButton className="w-full min-h-[42px] rounded-xl" />
+            <p className="text-[11px] text-zinc-500 text-center leading-relaxed">
+              Install as an Android/iPhone app for full-screen control, Hold-to-Talk voice, and 1-tap PC ⇄ Phone swap.
+            </p>
+          </div>
+        </div>
         </div>
       </div>
     );
@@ -1496,6 +1937,7 @@ export function PhoneRemoteView() {
       rtcStream={rtcStream}
       screenNotice={screenNotice}
       screenStreaming={screenStreaming}
+      disconnected={!wsConnected && !connectedSse}
       streamMode={streamMode}
       streamTransport={streamTransport}
       transportBadge={transportBadge}
@@ -1514,6 +1956,8 @@ export function PhoneRemoteView() {
         }
         handleRefreshFrame();
       }}
+      onReconnect={() => void reviveConnection({ silent: false })}
+      onCancelDrag={sendCancelDrag}
       onZoomChange={setScreenZoom}
       onSendPointerMove={sendPointerMove}
       onSendTouchAction={sendTouchAction}
@@ -1627,17 +2071,44 @@ export function PhoneRemoteView() {
         </div>
       )}
 
+      {/* Phone Self-Control Status Strip when Target = Phone */}
+      {activeControlTarget === 'phone' && (
+        <div
+          data-testid="phone-self-control-banner"
+          className="rounded-xl border border-teal-200/80 dark:border-teal-500/30 bg-teal-50/70 dark:bg-teal-500/10 px-3.5 py-2.5 text-xs space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-semibold text-teal-900 dark:text-teal-200">
+              <Smartphone className="w-3.5 h-3.5 shrink-0" />
+              <span>Phone Self-Control Active</span>
+            </div>
+            <span className="text-[11px] font-mono text-teal-700 dark:text-teal-300">
+              {boot?.androidBridge?.connected
+                ? boot.androidBridge.deviceModel || 'Bridge ready'
+                : 'ADB bridge offline'}
+            </span>
+          </div>
+          {!boot?.androidBridge?.connected && (
+            <p className="text-[11px] text-teal-800/90 dark:text-teal-200/80 leading-snug">
+              Pair Android Wireless Debugging once under PC Connect → Phone Remote so AI &amp; voice can open apps and tap on this phone.
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Chat Stream */}
       <div className="space-y-2.5 pb-2">
         {visibleMessages.length === 0 ? (
           <div className="py-4 text-center space-y-2.5">
             <p className="text-xs text-zinc-500">
-              {screenStreaming
-                ? 'Send a task to your PC or control it directly on the live screen.'
-                : 'Send a task to your PC, or tap Stream Screen to view and control your desktop live.'}
+              {activeControlTarget === 'phone'
+                ? 'Tell OmniDesk what to do on this phone, or use voice below.'
+                : screenStreaming
+                  ? 'Send a task to your PC or control it directly on the live screen.'
+                  : 'Send a task to your PC, or tap Stream Screen to view and control your desktop live.'}
             </p>
             <div className="flex flex-col gap-2">
-              {QUICK_PROMPTS.map((q) => (
+              {(activeControlTarget === 'phone' ? PHONE_QUICK_PROMPTS : QUICK_PROMPTS).map((q) => (
                 <button
                   key={q}
                   type="button"
@@ -1712,31 +2183,164 @@ export function PhoneRemoteView() {
   );
 
   const composerForm = (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        void handleSendPrompt();
-      }}
-      className="shrink-0 bg-white dark:bg-[#111114] border-t border-zinc-200/80 dark:border-white/[0.08] px-3 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center gap-2"
-    >
-      <input
-        type="text"
-        value={promptInput}
-        onChange={(e) => setPromptInput(e.target.value)}
-        placeholder="Tell your PC what to do..."
-        aria-label="Send a task to your PC"
-        disabled={sendingPrompt || hardStopped}
-        className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 text-base rounded-xl border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-white/[0.04] focus:outline-none focus:border-zinc-900 dark:focus:border-white/30 disabled:opacity-50"
-      />
-      <button
-        type="submit"
-        disabled={sendingPrompt || hardStopped || !promptInput.trim()}
-        aria-label="Send task"
-        className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-40 transition-colors shrink-0"
+    <div className="shrink-0 bg-white dark:bg-[#111114] border-t border-zinc-200/80 dark:border-white/[0.08]">
+      {/* Voice Mode Bar: Hold-to-Talk vs. Continuous Live Mic (always starts muted) + Test Mic */}
+      <div className="px-3 pt-2 flex items-center justify-between gap-2 text-[11px]">
+        <div className="inline-flex items-center rounded-lg bg-zinc-100 dark:bg-white/[0.06] p-0.5 shrink-0">
+          <button
+            type="button"
+            data-testid="voice-mode-ptt-btn"
+            aria-pressed={voiceMode === 'ptt'}
+            onClick={() => {
+              if (liveMicActiveRef.current) stopLiveMic();
+              setVoiceMode('ptt');
+            }}
+            className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
+              voiceMode === 'ptt'
+                ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
+                : 'text-zinc-500 dark:text-zinc-400'
+            }`}
+          >
+            Hold to Talk
+          </button>
+          <button
+            type="button"
+            data-testid="voice-mode-live-btn"
+            aria-pressed={voiceMode === 'live'}
+            onClick={() => {
+              if (pttActive) void stopPttAndDispatch(false);
+              setVoiceMode('live');
+            }}
+            className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
+              voiceMode === 'live'
+                ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
+                : 'text-zinc-500 dark:text-zinc-400'
+            }`}
+          >
+            Live Mic
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 min-w-0">
+          {micTesting ? (
+            <div className="flex items-center gap-1.5 min-w-0">
+              <div className="w-16 h-1.5 rounded-full bg-zinc-200 dark:bg-white/10 overflow-hidden">
+                <div
+                  className="h-full bg-emerald-500 transition-all duration-75"
+                  style={{ width: `${Math.max(8, micTestLevel)}%` }}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleTestMic()}
+                className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 shrink-0"
+              >
+                Stop
+              </button>
+            </div>
+          ) : micTestNote ? (
+            <span className="text-[11px] text-emerald-700 dark:text-emerald-300 truncate">
+              {micTestNote}
+            </span>
+          ) : (
+            <button
+              type="button"
+              data-testid="phone-test-mic-btn"
+              onClick={() => void handleTestMic()}
+              className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 shrink-0"
+            >
+              Test Mic
+            </button>
+          )}
+        </div>
+      </div>
+
+      {(pttActive || liveMicActive || pttStatus) && (
+        <div className="px-3.5 pt-1.5 flex items-center justify-between gap-2 text-[11px] text-teal-700 dark:text-teal-300">
+          <span className="truncate font-medium">
+            {pttTranscript ? `"${pttTranscript}"` : pttStatus}
+          </span>
+          {(pttActive || liveMicActive) && (
+            <span className="shrink-0 font-mono text-[10px] uppercase tracking-wider text-rose-500 animate-pulse">
+              {liveMicActive ? 'Mic Live' : 'PTT Live'}
+            </span>
+          )}
+        </div>
+      )}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void handleSendPrompt();
+        }}
+        className="px-3 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center gap-2"
       >
-        <Send className="w-4 h-4" />
-      </button>
-    </form>
+        {voiceMode === 'ptt' ? (
+          <button
+            type="button"
+            data-testid="phone-ptt-btn"
+            disabled={hardStopped}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              startHoldToTalk();
+            }}
+            onPointerUp={() => void stopPttAndDispatch(true)}
+            onPointerCancel={() => void stopPttAndDispatch(false)}
+            onPointerLeave={() => {
+              if (pttActive) void stopPttAndDispatch(true);
+            }}
+            aria-label="Hold to talk voice command"
+            title="Hold to Talk (dead-man auto-release when finger lifts)"
+            className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors shrink-0 select-none touch-none ${
+              pttActive
+                ? 'bg-rose-600 text-white border-rose-500 scale-95'
+                : 'bg-zinc-100 dark:bg-white/[0.06] text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-white/[0.12] hover:bg-zinc-200/80 dark:hover:bg-white/[0.12]'
+            } disabled:opacity-40`}
+          >
+            <Mic className="w-4 h-4" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-testid="phone-live-mic-btn"
+            disabled={hardStopped}
+            aria-pressed={liveMicActive}
+            onClick={toggleLiveMic}
+            aria-label={liveMicActive ? 'Mute live microphone' : 'Start live microphone'}
+            title={liveMicActive ? 'Tap to mute live mic' : 'Tap to start live voice commands'}
+            className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors shrink-0 ${
+              liveMicActive
+                ? 'bg-rose-600 text-white border-rose-500'
+                : 'bg-zinc-100 dark:bg-white/[0.06] text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-white/[0.12] hover:bg-zinc-200/80 dark:hover:bg-white/[0.12]'
+            } disabled:opacity-40`}
+          >
+            {liveMicActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+          </button>
+        )}
+        <input
+          type="text"
+          value={promptInput}
+          onChange={(e) => setPromptInput(e.target.value)}
+          placeholder={
+            activeControlTarget === 'phone'
+              ? 'Tell your phone what to do...'
+              : 'Tell your PC what to do...'
+          }
+          aria-label={
+            activeControlTarget === 'phone' ? 'Send a task to your phone' : 'Send a task to your PC'
+          }
+          disabled={sendingPrompt || hardStopped}
+          className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 text-base rounded-xl border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-white/[0.04] focus:outline-none focus:border-zinc-900 dark:focus:border-white/30 disabled:opacity-50"
+        />
+        <button
+          type="submit"
+          disabled={sendingPrompt || hardStopped || !promptInput.trim()}
+          aria-label="Send task"
+          className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-40 transition-colors shrink-0"
+        >
+          <Send className="w-4 h-4" />
+        </button>
+      </form>
+    </div>
   );
 
   return (
@@ -1746,6 +2350,7 @@ export function PhoneRemoteView() {
       data-screen-streaming={screenStreaming ? 'on' : 'off'}
       className="h-[100dvh] flex flex-col bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 overflow-hidden"
     >
+      <OfflineIndicator />
       {/* Compact Sticky Mobile Header */}
       <header className="shrink-0 bg-white dark:bg-[#111114] border-b border-zinc-200/80 dark:border-white/[0.08] px-3.5 py-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -1782,6 +2387,7 @@ export function PhoneRemoteView() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <PWAInstallButton compact />
           {isWideLayout && (
             <button
               type="button"
@@ -1893,24 +2499,43 @@ export function PhoneRemoteView() {
           )}
         </div>
 
-        <button
-          type="button"
-          data-testid="phone-revive-btn"
-          disabled={reviving}
-          onClick={() => void reviveConnection({ silent: false })}
-          aria-label="Revoke stale socket and revive connection"
-          title="Revoke stale connection & revive immediately (works even when screen is off or locked)"
-          className={`min-h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg text-[11px] font-semibold transition-colors shrink-0 ${
-            reviveFeedback
-              ? 'bg-emerald-600 text-white'
-              : !wsConnected && !connectedSse
-                ? 'bg-amber-600 text-white hover:bg-amber-700'
-                : 'border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.1]'
-          } disabled:opacity-50`}
-        >
-          <RefreshCw className={`w-3 h-3 ${reviving ? 'animate-spin' : ''}`} />
-          {reviving ? 'Reviving...' : reviveFeedback || 'Revive'}
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            data-testid="phone-target-swap-btn"
+            disabled={swappingTarget}
+            onClick={() => void handleSwapTarget()}
+            aria-label={`Swap control target (currently ${activeControlTarget === 'pc' ? 'PC' : 'Phone'})`}
+            title="Tap to swap control between Windows PC and Android Phone"
+            className={`min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg text-[11px] font-semibold transition-colors shrink-0 ${
+              activeControlTarget === 'phone'
+                ? 'bg-teal-600 text-white hover:bg-teal-500'
+                : 'border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.06] text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.1]'
+            }`}
+          >
+            <ArrowLeftRight className="w-3 h-3" />
+            <span>{activeControlTarget === 'phone' ? 'Phone' : 'PC'}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="phone-revive-btn"
+            disabled={reviving}
+            onClick={() => void reviveConnection({ silent: false })}
+            aria-label="Revoke stale socket and revive connection"
+            title="Revoke stale connection & revive immediately (works even when screen is off or locked)"
+            className={`min-h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg text-[11px] font-semibold transition-colors shrink-0 ${
+              reviveFeedback
+                ? 'bg-emerald-600 text-white'
+                : !wsConnected && !connectedSse
+                  ? 'bg-amber-600 text-white hover:bg-amber-700'
+                  : 'border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.1]'
+            } disabled:opacity-50`}
+          >
+            <RefreshCw className={`w-3 h-3 ${reviving ? 'animate-spin' : ''}`} />
+            {reviving ? 'Reviving...' : reviveFeedback || 'Revive'}
+          </button>
+        </div>
       </div>
 
       {/* Subtle PC-Locked Notice on Narrow Portrait Screens */}

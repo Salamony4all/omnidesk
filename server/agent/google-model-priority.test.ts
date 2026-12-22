@@ -621,3 +621,45 @@ test('WorkerBrain disables SDK internal retries and recovers from "Unexpected HT
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Google Live API models classify as live_realtime, stay out of REST fallback chains, and computer-use-preview gets Computer Use tag & high billed priority', () => {
+  const live4 = classifyGoogleModel('gemini-4-live');
+  const live1 = classifyGoogleModel('gemini-live-1');
+  const cu = classifyGoogleModel('computer-use-preview');
+
+  assert.equal(live4.bucket, 'live_realtime');
+  assert.equal(live4.agentEligible, false);
+  assert.ok(live4.tierTags.includes('Live'));
+
+  assert.equal(live1.bucket, 'live_realtime');
+  assert.equal(live1.agentEligible, false);
+  assert.ok(live1.tierTags.includes('Live'));
+
+  assert.equal(cu.bucket, 'billed_only_cu');
+  assert.equal(cu.billedPriority, 92);
+  assert.ok(cu.tierTags.includes('Computer Use'));
+
+  const discovered: DiscoveredModel[] = [
+    { id: 'gemini-4-live', label: 'Gemini 4 Live', provider: 'google', tags: ['Live', 'Vision'] },
+    { id: 'gemini-live-1', label: 'Gemini Live 1', provider: 'google', tags: ['Live', 'Vision'] },
+    { id: 'computer-use-preview', label: 'Computer Use Preview', provider: 'google', tags: ['Computer Use', 'Vision'] },
+    { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', provider: 'google', tags: ['Vision'] },
+    { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', provider: 'google', tags: ['Vision'] },
+  ];
+
+  // Even if a Live model ID is accidentally passed as selectedModel, REST fallback skips it cleanly
+  const chainFromLive = buildGoogleFallbackChain({
+    selectedModel: 'gemini-live-1',
+    availableModels: discovered,
+    keySlot: 'free',
+  });
+  assert.ok(!chainFromLive.includes('gemini-live-1'));
+  assert.ok(!chainFromLive.includes('gemini-4-live'));
+  assert.equal(chainFromLive[0], 'gemini-3.5-flash-lite');
+
+  // On Billed tier, computer-use-preview ranks directly below flagship Gemini 4 Hydrogen
+  const billedRanked = rankGoogleModelsByTier(discovered, 'billed').map((m) => m.id);
+  assert.equal(billedRanked[0], 'gemini-4-hydrogen');
+  assert.equal(billedRanked[1], 'computer-use-preview');
+});
+

@@ -14,8 +14,16 @@ import {
   PROVIDER_CATALOG,
   type ProviderStore,
 } from '../core/provider-store.ts';
-import { isDedicatedComputerUseModel, rankGoogleModels } from '../agent/computer-use.ts';
+import {
+  isDedicatedComputerUseModel,
+  rankGoogleModels,
+  supportsNativeComputerUse,
+} from '../agent/computer-use.ts';
 import { classifyGoogleModel } from '../agent/google-model-priority.ts';
+import {
+  isGoogleLiveModelId,
+  mergeGoogleSpecializedModels,
+} from '../../shared/google-models.ts';
 
 export interface LiveVerificationResponse {
   ok: boolean;
@@ -190,10 +198,10 @@ export function parseGoogleModels(
     for (const tierTag of profile.tierTags) {
       addTag(tierTag);
     }
-    if (isDedicatedComputerUseModel(lower)) {
+    if (isDedicatedComputerUseModel(lower) || supportsNativeComputerUse(lower)) {
       addTag('Computer Use');
     }
-    if (methods.includes('bidiGenerateContent') || lower.includes('live')) {
+    if (methods.includes('bidiGenerateContent') || isGoogleLiveModelId(lower)) {
       addTag('Live');
     }
     if (lower.includes('gemma')) {
@@ -351,6 +359,7 @@ export async function verifyAndDiscoverProvider(params: {
   provider: ProviderId;
   apiKey?: string | null;
   baseUrl?: string;
+  slot?: KeySlotId;
 }): Promise<LiveVerificationResponse> {
   const startedAt = Date.now();
 
@@ -361,6 +370,7 @@ export async function verifyAndDiscoverProvider(params: {
     let url: string;
     const headers: Record<string, string> = { Accept: 'application/json' };
     let parser: (payload: unknown) => DiscoveredModel[];
+    const googleTier: 'free' | 'billed' = params.slot === 'billed' ? 'billed' : 'free';
 
     switch (params.provider) {
       case 'google': {
@@ -374,9 +384,13 @@ export async function verifyAndDiscoverProvider(params: {
             error: 'No Google AI API key configured in this tier slot.',
           };
         }
-        url = 'https://generativelanguage.googleapis.com/v1beta/models';
+        url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000';
         headers['x-goog-api-key'] = params.apiKey;
-        parser = parseGoogleModels;
+        parser = (payload) =>
+          rankGoogleModels(
+            mergeGoogleSpecializedModels(parseGoogleModels(payload, googleTier)),
+            googleTier,
+          );
         break;
       }
       case 'anthropic': {
@@ -473,6 +487,40 @@ export async function verifyAndDiscoverProvider(params: {
     }
 
     const payload = await res.json();
+    // Google's /v1beta/models endpoint is paginated; follow nextPageToken so preview
+    // Live API and Computer Use models on subsequent pages are never truncated.
+    if (
+      params.provider === 'google' &&
+      payload &&
+      typeof payload === 'object' &&
+      Array.isArray((payload as { models?: unknown[] }).models)
+    ) {
+      const combinedModels = [...(payload as { models: unknown[] }).models];
+      let nextPageToken =
+        typeof (payload as { nextPageToken?: unknown }).nextPageToken === 'string'
+          ? (payload as { nextPageToken: string }).nextPageToken
+          : '';
+      let pagesFetched = 1;
+      while (nextPageToken && pagesFetched < 5) {
+        const nextUrl = `https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&pageToken=${encodeURIComponent(nextPageToken)}`;
+        const pageRes = await fetch(nextUrl, { headers, signal: controller.signal }).catch(
+          () => null,
+        );
+        if (!pageRes || !pageRes.ok) break;
+        const pagePayload = (await pageRes.json().catch(() => null)) as {
+          models?: unknown[];
+          nextPageToken?: unknown;
+        } | null;
+        if (Array.isArray(pagePayload?.models)) {
+          combinedModels.push(...pagePayload.models);
+        }
+        nextPageToken =
+          typeof pagePayload?.nextPageToken === 'string' ? pagePayload.nextPageToken : '';
+        pagesFetched += 1;
+      }
+      (payload as { models: unknown[] }).models = combinedModels;
+    }
+
     const models = parser(payload);
 
     return {
@@ -601,6 +649,7 @@ export function createProvidersRouter(params: {
         provider,
         apiKey: keyToUse,
         baseUrl: customBaseUrl,
+        slot,
       });
 
       const telemetry: ProviderVerificationTelemetry = {
@@ -671,6 +720,7 @@ export function createProvidersRouter(params: {
         provider,
         apiKey: keyToUse,
         baseUrl: publicState.providers[provider].baseUrl,
+        slot,
       });
 
       const nextState = providerStore.recordVerification({

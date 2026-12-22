@@ -31,6 +31,8 @@ import { isAllowedMcpRequest, isSameOriginRequest } from './server/core/safety.t
 import { buildFloatingPillHtml } from './server/core/capsule-html.ts';
 import { sanitizeChatAttachments } from './shared/composer-utils.ts';
 import { validateHostRtcSignal } from './shared/webrtc-protocol.ts';
+import { normalizeControlTarget, swapControlTarget } from './shared/phone-control-guard.ts';
+import type { AndroidPhoneActionInput } from './shared/types.ts';
 
 function verifyBearerToken(req: Request): boolean {
   const expected = process.env.OMNIDESK_MCP_TOKEN;
@@ -605,11 +607,16 @@ export async function startOmniDeskServer(options?: {
       remotePairing.getBridgePort(),
       forceTailscaleRefresh,
     );
-    return remotePairing.getPublicState(
+    const pub = await remotePairing.getPublicState(
       getRequestOrigin(req),
       tailscale,
       cloudflareTunnel.getStatus(),
     );
+    return {
+      ...pub,
+      controlTarget: runtime.getControlTargetState(),
+      androidBridge: runtime.androidDriver.getCachedStatus(),
+    };
   };
 
   app.get('/api/remote-admin/state', async (req: Request, res: Response) => {
@@ -777,6 +784,115 @@ export async function startOmniDeskServer(options?: {
     res.json({ ok: true, message: 'Cloudflare HTTPS Tunnel stopped.', remote: state });
   });
 
+  // PC <-> Phone Control Target Swap (loopback-only desktop console admin)
+  app.get('/api/remote-admin/target', (_req: Request, res: Response) => {
+    res.json({ ok: true, controlTarget: runtime.getControlTargetState() });
+  });
+
+  app.post('/api/remote-admin/target', (req: Request, res: Response) => {
+    const current = runtime.getControlTargetState().activeTarget;
+    const next = req.body?.toggle
+      ? swapControlTarget(current)
+      : normalizeControlTarget(req.body?.target);
+    if (!next) {
+      res.status(400).json({ ok: false, error: 'Target must be "pc" or "phone".' });
+      return;
+    }
+    const controlTarget = runtime.setControlTarget(next, 'pc');
+    res.json({ ok: true, controlTarget });
+  });
+
+  // Android Phone Control Bridge (USB + Android 11+ Wireless Debugging via safe execFile adb)
+  app.get('/api/remote-admin/phone-bridge/status', async (_req: Request, res: Response) => {
+    const status = await runtime.refreshAndroidBridgeStatus();
+    res.json({ ok: true, androidBridge: status, controlTarget: runtime.getControlTargetState() });
+  });
+
+  app.post('/api/remote-admin/phone-bridge/pair', async (req: Request, res: Response) => {
+    const hostPort = typeof req.body?.hostPort === 'string' ? req.body.hostPort : '';
+    const pairCode = typeof req.body?.pairCode === 'string' ? req.body.pairCode : '';
+    const outcome = await runtime.androidDriver.pairWireless(hostPort, pairCode);
+    runtime.emit('sse', { type: 'android_bridge', data: outcome.status });
+    runtime.emit('sse', { type: 'control_target', data: runtime.getControlTargetState() });
+    res.status(outcome.ok ? 200 : 400).json({
+      ok: outcome.ok,
+      message: outcome.message,
+      androidBridge: outcome.status,
+      controlTarget: runtime.getControlTargetState(),
+    });
+  });
+
+  app.post('/api/remote-admin/phone-bridge/connect', async (req: Request, res: Response) => {
+    const hostPort = typeof req.body?.hostPort === 'string' ? req.body.hostPort : '';
+    const outcome = await runtime.androidDriver.connectWireless(hostPort);
+    runtime.emit('sse', { type: 'android_bridge', data: outcome.status });
+    runtime.emit('sse', { type: 'control_target', data: runtime.getControlTargetState() });
+    res.status(outcome.ok ? 200 : 400).json({
+      ok: outcome.ok,
+      message: outcome.message,
+      androidBridge: outcome.status,
+      controlTarget: runtime.getControlTargetState(),
+    });
+  });
+
+  app.post('/api/remote-admin/phone-bridge/disconnect', async (req: Request, res: Response) => {
+    const hostPort = typeof req.body?.hostPort === 'string' ? req.body.hostPort : undefined;
+    const outcome = await runtime.androidDriver.disconnect(hostPort);
+    runtime.emit('sse', { type: 'android_bridge', data: outcome.status });
+    runtime.emit('sse', { type: 'control_target', data: runtime.getControlTargetState() });
+    res.json({
+      ok: outcome.ok,
+      message: outcome.message,
+      androidBridge: outcome.status,
+      controlTarget: runtime.getControlTargetState(),
+    });
+  });
+
+  app.get('/api/remote-admin/phone-bridge/screen', async (_req: Request, res: Response) => {
+    if (runtime.getSettings().noVision) {
+      res.status(403).json({ ok: false, error: 'Screen capture is disabled (No Vision mode).' });
+      return;
+    }
+    const frame = await runtime.androidDriver.captureScreenPng();
+    if (!frame.ok) {
+      res.status(503).json({ ok: false, error: frame.error });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('X-Android-Width', String(frame.width));
+    res.setHeader('X-Android-Height', String(frame.height));
+    res.send(frame.png);
+  });
+
+  app.post('/api/remote-admin/phone-bridge/action', async (req: Request, res: Response) => {
+    const body = req.body as Partial<AndroidPhoneActionInput> | undefined;
+    const action = body?.action;
+    if (
+      action !== 'tap' &&
+      action !== 'long_press' &&
+      action !== 'swipe' &&
+      action !== 'type' &&
+      action !== 'key' &&
+      action !== 'launch_app'
+    ) {
+      res.status(400).json({ ok: false, error: 'Unsupported Android phone action.' });
+      return;
+    }
+    const result = await runtime.executeAndroidPhoneAction({
+      action,
+      x: typeof body?.x === 'number' ? body.x : undefined,
+      y: typeof body?.y === 'number' ? body.y : undefined,
+      toX: typeof body?.toX === 'number' ? body.toX : undefined,
+      toY: typeof body?.toY === 'number' ? body.toY : undefined,
+      durationMs: typeof body?.durationMs === 'number' ? body.durationMs : undefined,
+      text: typeof body?.text === 'string' ? body.text : undefined,
+      key: body?.key,
+      packageName: typeof body?.packageName === 'string' ? body.packageName : undefined,
+    });
+    res.status(result.ok ? 200 : 409).json(result);
+  });
+
   // Universal Streamable HTTP MCP Endpoint (/mcp)
   app.post('/mcp', async (req: Request, res: Response) => {
     const mcpCheck = isAllowedMcpRequest(req.headers, {
@@ -837,11 +953,19 @@ export async function startOmniDeskServer(options?: {
     });
   });
 
+  const httpServer = http.createServer(app);
+  const hmrDisabled = process.env.DISABLE_HMR === 'true';
+
   // Serve Vite in dev or built static React bundle in production / Electron
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: !hmrDisabled,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -852,11 +976,14 @@ export async function startOmniDeskServer(options?: {
     });
   }
 
-  const httpServer = http.createServer(app);
-
   // Opt-in Live Voice WebSocket Bridge (/ws/live) & Phone Remote Live Stream (/api/remote/ws)
   const wss = new WebSocketServer({ noServer: true });
   httpServer.on('upgrade', (request, socket, head) => {
+    // Let Vite's attached WebSocket server handle vite-hmr / vite-ping upgrades in dev mode
+    const wsProtocol = String(request.headers['sec-websocket-protocol'] || '');
+    if (!isProd && (wsProtocol === 'vite-hmr' || wsProtocol === 'vite-ping')) {
+      return;
+    }
     let pathname = '';
     try {
       pathname = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`).pathname;

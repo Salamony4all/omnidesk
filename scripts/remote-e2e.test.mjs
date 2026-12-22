@@ -29,11 +29,12 @@ test(
     const port = srv.httpServer.address().port;
     const base = `http://127.0.0.1:${port}`;
 
-    // 1. Bootstrap reports v1.7.0
+    // 1. Bootstrap reports v1.8.0
     const bootRes = await fetch(`${base}/api/bootstrap`);
     const boot = await bootRes.json();
     assert.equal(bootRes.status, 200);
-    assert.equal(boot.version, '1.7.0');
+    assert.equal(boot.version, '1.8.0');
+    assert.equal(boot.controlTarget?.activeTarget, 'pc');
 
     // 2. Unauthenticated remote endpoints reject with 401
     for (const ep of ['/api/remote/bootstrap', '/api/remote/screen', '/api/remote/sse-ticket']) {
@@ -69,6 +70,8 @@ test(
       '/api/providers',
       '/api/remote-admin/state',
       '/api/remote-admin/rtc-signal',
+      '/api/remote-admin/target',
+      '/api/remote-admin/phone-bridge/status',
     ]) {
       const r = await fetch(`${bridgeBase}${blocked}`);
       assert.equal(r.status, 404, `Bridge must block ${blocked} with 404`);
@@ -102,6 +105,29 @@ test(
     assert.equal(rBootRes.status, 200);
     assert.equal(rBoot.device.label, 'E2E Phone');
     assert.equal('providers' in rBoot, false);
+    assert.equal(rBoot.controlTarget?.activeTarget, 'pc');
+
+    // 8b. Bidirectional PC <-> Phone target swap from authenticated Phone Remote
+    const swapToPhoneRes = await fetch(`${bridgeBase}/api/remote/target`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ target: 'phone' }),
+    });
+    const swapToPhone = await swapToPhoneRes.json();
+    assert.equal(swapToPhoneRes.status, 200);
+    assert.equal(swapToPhone.controlTarget?.activeTarget, 'phone');
+
+    const swapBackRes = await fetch(`${base}/api/remote-admin/target`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: 'pc' }),
+    });
+    const swapBack = await swapBackRes.json();
+    assert.equal(swapBackRes.status, 200);
+    assert.equal(swapBack.controlTarget?.activeTarget, 'pc');
 
     // 9. Single-use WS ticket & live WebSocket over LAN bridge
     const ticketRes = await fetch(`${bridgeBase}/api/remote/sse-ticket`, {

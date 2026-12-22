@@ -574,7 +574,7 @@ export class WorkerBrain {
         new GoogleGenAI({
           apiKey,
           httpOptions: {
-            headers: { 'User-Agent': 'OmniDesk-MCP/1.7.0' },
+            headers: { 'User-Agent': 'OmniDesk-MCP/1.8.0' },
             timeout: CLOUD_STEP_TIMEOUT_MS,
           },
         }));
@@ -1349,6 +1349,11 @@ export class WorkerBrain {
         stepsExecuted += 1;
         const callArgs = fc.args && typeof fc.args === 'object' ? fc.args : {};
         const resolution = latestSnapshot?.resolution ?? { width: 1920, height: 1080 };
+        const sd = (callArgs as { safety_decision?: { decision?: string; explanation?: string } })
+          .safety_decision;
+        const decision = String(sd?.decision ?? '').toLowerCase();
+        let safetyAck = false;
+
         const mapped = mapComputerUseCallToOmniDeskAction(
           fc.name,
           callArgs,
@@ -1358,6 +1363,21 @@ export class WorkerBrain {
 
         let execRes: AgentToolExecutionResult;
         try {
+          if (decision === 'block' || decision === 'blocked') {
+            throw new Error(
+              `Blocked by Gemini Computer Use safety system: ${sd?.explanation ?? 'action not allowed'}`,
+            );
+          }
+          if (decision === 'require_confirmation') {
+            if (input.settings.safetyPolicy !== 'full') {
+              const ask = await input.onExecuteTool('pause_for_user', {
+                message: `Gemini Computer Use asks you to confirm: ${sd?.explanation ?? fc.name}`,
+              });
+              if (!ask.ok) throw new Error('User did not confirm the flagged Computer Use action.');
+            }
+            safetyAck = true;
+          }
+
           if (mapped) {
             execRes = await input.onExecuteTool(mapped.toolName, mapped.args);
             if (execRes.ok && mapped.followUpActions?.length) {
@@ -1434,6 +1454,7 @@ export class WorkerBrain {
             execRes,
             verdict.action === 'warn' ? `${verdict.reason} ${verdict.hint ?? ''}`.trim() : undefined,
           ),
+          ...(safetyAck && execRes.ok ? { safety_acknowledgement: true } : {}),
           ...(screenshotFallback ? { screenshotUnavailable: true } : {}),
         };
 

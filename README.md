@@ -1,14 +1,14 @@
-# OmniDesk MCP (v1.7.0)
+# OmniDesk MCP (v1.8.0)
 
-OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers, switch models, run voice commands (cloud or optional local ASR), stream your live desktop to your phone in 30–60 FPS WebRTC video over Wi-Fi, Tailscale, or Cloudflare HTTPS Tunnel, and manage screen sharing from a minimal floating capsule.
+OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers from your PC or from the installable Phone Remote app (via QR code on Android/iPhone); toggle live between controlling your PC from your phone and autonomous Phone Self-Control; run voice commands (cloud, Hold-to-Talk, Live Mic, or optional local ASR); and stream your live desktop in 30–60 FPS WebRTC video over Wi-Fi, Tailscale, or Cloudflare HTTPS Tunnel.
 
 ## Download for Windows 10 / 11
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and automatic updates | [**`OmniDesk-MCP-Setup-1.7.0.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.7.0/OmniDesk-MCP-Setup-1.7.0.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.7.0.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.7.0/OmniDesk-MCP-Portable-1.7.0.exe) |
-| **Checksums** | SHA-256 verification for Windows executables | [**`SHA256SUMS.txt`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.7.0/SHA256SUMS.txt) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and automatic updates | [**`OmniDesk-MCP-Setup-1.8.0.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.8.0/OmniDesk-MCP-Setup-1.8.0.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-1.8.0.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.8.0/OmniDesk-MCP-Portable-1.8.0.exe) |
+| **Checksums** | SHA-256 verification for Windows executables | [**`SHA256SUMS.txt`**](https://github.com/Salamony4all/omnidesk/releases/download/v1.8.0/SHA256SUMS.txt) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -22,22 +22,21 @@ OmniDesk automatically checks GitHub Releases shortly after startup (plus every 
 - **Safe Installed Updates (NSIS):** Click **Download Update** directly from the banner or **Settings → Updates & Shell**, then select **Restart & Install**. If an external MCP host task is mid-flight, installation is safely deferred until idle. All configuration, sessions, and DPAPI-encrypted provider keys under `%APPDATA%\OmniDesk MCP\` are preserved.
 - **Portable Edition:** Startup detection alerts you when a new version is published; close the running copy and replace it with the new `OmniDesk-MCP-Portable-*.exe`.
 
-## What's New in v1.7.0
+## What's New in v1.8.0
 
-- **Startup Auto-Update Detection & In-Console Update Banner.** Automatically detects new GitHub Releases at launch, surfaces a clean 1-click Download / Restart & Install banner in the Console and System Tray, and lets you toggle startup checking anytime in **Settings → Updates & Shell**.
-- **1-Click Phone Remote Revive & Reconnect Codes.** Revive phone-to-PC connectivity with a single click even while the PC screen is locked or off, see live lock/sleep telemetry on your phone, and use a 6-digit session code to reconnect when needed.
-- **Double-`Esc` Hard Stop, 300ms Calm Pre-Click Guard & Physical Takeover.** Instant double-`Esc` emergency stop across the Console and Floating Capsule, a calm 300ms pre-click pause before desktop clicks, and automatic yield whenever you physically move the mouse or type.
-- **`Guide` & `Dry Run` Safety Modes + Screenshot-Excluded HUD & Self-Click Proof Confirm Cards.** Switch safety policy between `Full`, `Confirm Risky`, `Guide` (visual overlays only), `Dry Run` (simulated actions), and `Read Only`. Floating HUD overlays and Confirm Cards stay excluded from captures and protected against synthetic self-clicks.
-- **1-Click Non-Destructive MCP Host Auto-Install & System Doctor.** Configure Claude Desktop, Codex, Cursor, Windsurf, and Antigravity in one click with timestamped backups, and run **System Doctor** in **Connect & Doctor** to diagnose runtime, provider, capture, safety, and remote health.
-- **Optional Fast Verifier Model, Secret-Redacted Session Memory & `SHA256SUMS.txt`.** Optional fast verification model for quick post-action checks, automatic secret redaction in rolling session memory, and SHA-256 release checksums.
+- **Installable Android & iPhone App via QR Code (PWA).** Scan the QR code in **Connect → Phone Remote** and tap **Install on Phone** (or Safari **Share → Add to Home Screen**) to install **OmniDesk Remote** full-screen onto your Home Screen with offline detection and Screen Wake Lock while streaming.
+- **Control PC from Phone with Pinch-to-Zoom & Safety Guards.** Two-finger pinch-to-zoom (`1×–3×`) + `Fit` reset, 300ms post-zoom/fullscreen stale-tap guard, automatic `cancel_drag` release on cancel/disconnect, and a last-frame freeze overlay with 1-tap Reconnect.
+- **Autonomous Phone Self-Control (`PC ⇄ Phone` Swap + AI/MCP/Voice Tools).** Toggle between **PC** and **Phone** mode from your phone or Console Control Strip. Pair Android 11+ Wireless Debugging once under **Connect → Phone Remote** to give AI chat, Gemini Live, and MCP hosts (`android_phone_screen`, `android_phone_action`) full phone inspection, tap/swipe/type control, and natural app launching (*"Open WhatsApp"*, *"Open YouTube"*).
+- **Hold-to-Talk (350ms Dead-Man Guard) & Continuous Live Mic Toggle.** Choose between Hold-to-Talk and Continuous Live Mic (always starting muted, auto-muting on hide or hard stop), with a built-in **Test Mic** audio check right in the Phone Remote composer.
+- **Google Live API & Computer Use Models Built-In.** Paginated Google AI model discovery now surfaces **Computer Use Preview** (`computer-use-preview`, with `safety_decision` confirmation support), native **Computer Use** badges on Gemini 3/4 models, and **Live API · Voice & Screen** models (`gemini-4-live`, `gemini-live-1`) directly in the Header switcher, Providers & Models filters, Floating Capsule, and **Settings → Voice**.
 
 ## Key Features
 
 - **Priority Control Model** — MCP hosts have first priority, followed by local chat and then voice. Passive sharing can continue during a handoff.
-- **17 MCP Tools (`stdio` & HTTP)** — UI Automation compiler (`compile_ui`, `find_element`, `smart_click`), `annotate_screen`, batched `run_steps`, desktop & Chrome/Edge CDP control, clipboard, shell/filesystem, `pause_for_user`, and background dev servers.
-- **Chat-First Phone Remote & 30–60 FPS WebRTC Video** — Lightweight chat-only mode by default with on-demand hardware-accelerated WebRTC live streaming (`Fluid` / `Balanced` / `Saver`), WebSocket GPU `<canvas>` fallback, and sub-30ms touch/drag/cursor gliding over LAN, Tailscale, or built-in Cloudflare HTTPS Tunnel.
+- **19 MCP Tools (`stdio` & HTTP)** — UI Automation compiler (`compile_ui`, `find_element`, `smart_click`), `annotate_screen`, batched `run_steps`, desktop & Chrome/Edge CDP control, Android phone self-control (`android_phone_screen`, `android_phone_action`), clipboard, shell/filesystem, `pause_for_user`, and background dev servers.
+- **Installable Phone Remote, 30–60 FPS WebRTC & `PC ⇄ Phone` Swap** — Install via QR code on Android/iOS, control your PC from your phone with pinch-to-zoom, Hold-to-Talk / Live Mic voice, and swap seamlessly to autonomous Android phone self-control via Wireless Debugging.
 - **Multi-Provider Keys & Live Switcher** — Encrypted local keys for Google AI (Free/Billed auto-fallback), Anthropic, Ollama, OpenRouter, NVIDIA NIM, and OpenAI-compatible endpoints, mirrored live across Settings, Header, and Floating Capsule.
-- **Built-in Safeguards** — Cheapest-first observation (UIA → WinRT OCR → optional in-memory screenshot, never written to disk), `NO_VISION` privacy mode, 1s human-idle yield, password redaction, and `Win+L` / `Ctrl+Alt+Del` hard blocks.
+- **Built-in Safeguards** — Cheapest-first observation (UIA → WinRT OCR → optional in-memory screenshot, never written to disk), `NO_VISION` privacy mode, 1s human-idle yield, double-`Esc` hard stop, 300ms pre-click guard, password redaction, and `Win+L` / `Ctrl+Alt+Del` hard blocks.
 
 ## Quick Setup
 
@@ -55,7 +54,7 @@ The end-to-end test runs the built server on loopback with a temporary profile a
 ### Live controls, voice & handoffs
 
 The console and floating capsule show who has control, the active safety policy dropdown, and the state of screen sharing, voice, and AI voice output mute.
-- **Gemini Live Voice / Screen** uses a Google AI key. Starting **Screen** alone sends changed frames to Gemini without opening the microphone, playing audio, or accepting live tool calls. Muting **AI voice** silences spoken output while keeping voice commands and tool execution active.
+- **Gemini Live Voice / Screen** uses a Google AI key and supports switching between **Gemini 4 Live** (`gemini-4-live`, default) and **Gemini Live 1** (`gemini-live-1`) or any discovered Live API model directly from the model picker or **Settings → Voice**. Starting **Screen** alone sends changed frames to Gemini without opening the microphone, playing audio, or accepting live tool calls. Muting **AI voice** silences spoken output while keeping voice commands and tool execution active.
 - **Local ASR (optional)** can be downloaded after install in **Settings → Voice** (Whisper Tiny / Base / Small) to transcribe spoken commands locally and route them through your currently selected text/agent provider.
 
 When an MCP host takes control, voice stops and an existing screen stream continues in view-only mode. Restart voice explicitly after the host releases control. **Pause host** only pauses external MCP actions. **Stop** ends automation and the live session.
@@ -79,4 +78,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.7.0`. The Windows release workflow publishes both executables, the installer blockmap, `latest.yml`, and `SHA256SUMS.txt` to GitHub Releases so existing Windows installs auto-detect and auto-update seamlessly on startup. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.7.0.exe`.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v1.8.0`. The Windows release workflow publishes both executables, the installer blockmap, `latest.yml`, and `SHA256SUMS.txt` to GitHub Releases so existing Windows installs auto-detect and auto-update seamlessly on startup. Verify that `latest.yml` names `OmniDesk-MCP-Setup-1.8.0.exe`.

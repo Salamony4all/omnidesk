@@ -64,9 +64,22 @@ export class RemoteBridgeServer {
     // Mount ONLY the strictly authenticated remote API router
     app.use('/api/remote', createRemoteControlRouter(this.runtime, this.pairing));
 
-    // Serve static frontend bundle (JS/CSS/icons) when built dist exists
+    // Serve static frontend bundle (JS/CSS/icons/PWA manifest/service worker) when built dist exists
     if (fs.existsSync(this.distDir)) {
-      app.use(express.static(this.distDir, { index: false }));
+      app.use(
+        express.static(this.distDir, {
+          index: false,
+          setHeaders: (res, filePath) => {
+            if (filePath.endsWith('.webmanifest')) {
+              res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            }
+            if (filePath.endsWith('sw.js')) {
+              res.setHeader('Service-Worker-Allowed', '/');
+              res.setHeader('Cache-Control', 'no-cache');
+            }
+          },
+        }),
+      );
     }
 
     // Redirect root of the LAN bridge directly to `/remote` (preserving ?pair=... query params)

@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  Monitor,
+  Radio,
   RefreshCw,
   RotateCcw,
   Search,
@@ -9,11 +11,13 @@ import {
   XCircle,
 } from 'lucide-react';
 import type {
+  DiscoveredModel,
   GoogleTierPreference,
   KeySlotId,
   ProviderId,
   ProviderKeySlotPublic,
 } from '../../shared/types.ts';
+import { partitionGoogleModels } from '../../shared/google-models.ts';
 import { useProviders } from '../context/ProviderContext.tsx';
 
 const PROVIDER_ORDER: ProviderId[] = [
@@ -208,8 +212,10 @@ export function ProviderSettings() {
     state,
     busyKey,
     lastError,
+    liveModel,
     selectProvider,
     selectModel,
+    selectLiveModel,
     setGoogleTier,
     updateBaseUrl,
     testProvider,
@@ -220,14 +226,21 @@ export function ProviderSettings() {
   const activeConfig = state.providers[activeProvider];
   const [urlDraft, setUrlDraft] = useState(activeConfig.baseUrl);
   const [modelSearch, setModelSearch] = useState('');
+  const [googleModelFilter, setGoogleModelFilter] = useState<'all' | 'computer_use' | 'live'>('all');
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setUrlDraft(activeConfig.baseUrl);
     setModelSearch('');
+    setGoogleModelFilter('all');
   }, [activeProvider, activeConfig.baseUrl]);
 
-  const filteredModels = activeConfig.models.filter((m) => {
+  const isGoogle = activeProvider === 'google';
+  const googlePartition = isGoogle
+    ? partitionGoogleModels(activeConfig.models, { includeSpecializedDefaults: true })
+    : null;
+
+  const matchesSearch = (m: DiscoveredModel) => {
     if (!modelSearch.trim()) return true;
     const q = modelSearch.toLowerCase();
     return (
@@ -235,6 +248,24 @@ export function ProviderSettings() {
       m.label.toLowerCase().includes(q) ||
       m.tags.some((t) => t.toLowerCase().includes(q))
     );
+  };
+
+  const filteredModels = (googlePartition ? googlePartition.agentModels : activeConfig.models).filter(
+    (m) => {
+      if (!matchesSearch(m)) return false;
+      if (isGoogle && googleModelFilter === 'computer_use') {
+        return m.tags.includes('Computer Use');
+      }
+      if (isGoogle && googleModelFilter === 'live') {
+        return false;
+      }
+      return true;
+    },
+  );
+
+  const filteredLiveModels = (googlePartition ? googlePartition.liveModels : []).filter((m) => {
+    if (googleModelFilter === 'computer_use') return false;
+    return matchesSearch(m);
   });
 
   const handleSaveProviderSection = async () => {
@@ -463,65 +494,190 @@ export function ProviderSettings() {
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-            {activeConfig.name} Live Models
+            {isGoogle ? 'Google AI Models (Chat, Computer Use & Live API)' : `${activeConfig.name} Live Models`}
           </span>
-          <span className="text-xs font-mono text-zinc-500">
-            Active:{' '}
-            <span className="text-zinc-900 dark:text-zinc-100">
-              {activeConfig.selectedModel || 'None'}
+          <div className="flex flex-wrap items-center gap-3 text-xs font-mono text-zinc-500">
+            <span>
+              Chat:{' '}
+              <span className="text-zinc-900 dark:text-zinc-100">
+                {activeConfig.selectedModel || 'None'}
+              </span>
             </span>
-          </span>
+            {isGoogle && (
+              <span>
+                Live:{' '}
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  {liveModel || 'gemini-4-live'}
+                </span>
+              </span>
+            )}
+          </div>
         </div>
 
-        {activeConfig.models.length === 0 ? (
+        {!isGoogle && activeConfig.models.length === 0 ? (
           <p className="text-xs text-zinc-500 py-2">
             {activeProvider === 'ollama'
               ? 'No local models discovered yet. Click Scan Local Models to query your local Ollama daemon.'
               : `No live models loaded yet. Enter your ${activeConfig.name} API key above and click Test to fetch models directly from the provider.`}
           </p>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
+            {isGoogle && (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-0.5 bg-zinc-100 dark:bg-white/[0.04] p-0.5 rounded-lg">
+                  {(
+                    [
+                      { id: 'all', label: 'All Models' },
+                      {
+                        id: 'computer_use',
+                        label: `Computer Use (${googlePartition?.computerUseCount ?? 0})`,
+                      },
+                      {
+                        id: 'live',
+                        label: `Live API (${googlePartition?.liveModels.length ?? 0})`,
+                      },
+                    ] as const
+                  ).map((tab) => {
+                    const active = googleModelFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        data-testid={`google-model-filter-${tab.id}`}
+                        onClick={() => setGoogleModelFilter(tab.id)}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
+                            : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-zinc-100'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                {activeConfig.models.length === 0 && (
+                  <span className="text-[11px] text-zinc-500">
+                    Specialized models ready · click Test above to fetch your full project catalog.
+                  </span>
+                )}
+              </div>
+            )}
+
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500 absolute left-3 top-2.5" />
               <input
                 type="text"
                 value={modelSearch}
                 onChange={(e) => setModelSearch(e.target.value)}
-                placeholder={`Filter ${activeConfig.models.length} models...`}
+                placeholder={
+                  isGoogle
+                    ? 'Filter Gemini, Computer Use, or Live API models...'
+                    : `Filter ${activeConfig.models.length} models...`
+                }
                 aria-label="Filter live discovered models"
                 className="w-full bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.08] rounded-lg pl-9 pr-3 py-2 text-xs text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
               />
             </div>
 
-            <div className="max-h-56 overflow-y-auto divide-y divide-zinc-100 dark:divide-white/[0.05] border-y border-zinc-200/80 dark:border-white/[0.07]">
-              {filteredModels.map((model) => {
-                const isActive = model.id === activeConfig.selectedModel;
-                return (
-                  <button
-                    key={model.id}
-                    type="button"
-                    onClick={() => selectModel(model.id, activeProvider)}
-                    className={`w-full px-2.5 py-2 text-left text-xs flex items-center justify-between gap-3 transition-colors ${
-                      isActive
-                        ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.06] dark:text-white'
-                        : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.03]'
-                    }`}
-                  >
-                    <div className="min-w-0 flex items-center gap-2">
-                      <span className="w-3.5 shrink-0 text-zinc-900 dark:text-zinc-100">
-                        {isActive && <Check className="w-3.5 h-3.5" />}
-                      </span>
-                      <span className="font-mono truncate">{model.id}</span>
-                    </div>
-                    {model.tags.length > 0 && (
-                      <span className="text-[11px] font-mono text-zinc-400 dark:text-zinc-500 shrink-0">
-                        {model.tags.join(' · ')}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+            {filteredModels.length > 0 && (
+              <div className="space-y-1">
+                {isGoogle && (
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 pt-1">
+                    <Monitor className="w-3 h-3" />
+                    <span>Chat &amp; Computer Use Models</span>
+                  </div>
+                )}
+                <div className="max-h-56 overflow-y-auto divide-y divide-zinc-100 dark:divide-white/[0.05] border-y border-zinc-200/80 dark:border-white/[0.07]">
+                  {filteredModels.map((model) => {
+                    const isActive = model.id === activeConfig.selectedModel;
+                    const isCU = model.tags.includes('Computer Use');
+                    return (
+                      <button
+                        key={model.id}
+                        type="button"
+                        data-testid={`provider-model-${model.id}`}
+                        onClick={() => selectModel(model.id, activeProvider)}
+                        className={`w-full px-2.5 py-2 text-left text-xs flex items-center justify-between gap-3 transition-colors ${
+                          isActive
+                            ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.06] dark:text-white'
+                            : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.03]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className="w-3.5 shrink-0 text-zinc-900 dark:text-zinc-100">
+                            {isActive && <Check className="w-3.5 h-3.5" />}
+                          </span>
+                          <span className="font-mono truncate">{model.id}</span>
+                        </div>
+                        {model.tags.length > 0 && (
+                          <span
+                            className={`text-[11px] font-mono shrink-0 ${
+                              isCU
+                                ? 'text-sky-600 dark:text-sky-400'
+                                : 'text-zinc-400 dark:text-zinc-500'
+                            }`}
+                          >
+                            {model.tags.join(' · ')}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {isGoogle && filteredLiveModels.length > 0 && (
+              <div data-testid="provider-live-models-section" className="space-y-1 pt-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Radio className="w-3 h-3 text-emerald-500" />
+                    <span>Google Live API · Real-Time Voice &amp; Screen</span>
+                  </span>
+                  <span className="text-[10.5px] text-zinc-400 dark:text-zinc-500">
+                    Used by Live Voice &amp; Live Screen
+                  </span>
+                </div>
+                <div className="divide-y divide-zinc-100 dark:divide-white/[0.05] border-y border-zinc-200/80 dark:border-white/[0.07]">
+                  {filteredLiveModels.map((model) => {
+                    const isActiveLive = model.id === liveModel;
+                    return (
+                      <button
+                        key={model.id}
+                        type="button"
+                        data-testid={`provider-live-model-${model.id}`}
+                        onClick={() => selectLiveModel(model.id)}
+                        className={`w-full px-2.5 py-2 text-left text-xs flex items-center justify-between gap-3 transition-colors ${
+                          isActiveLive
+                            ? 'bg-emerald-50/70 text-zinc-950 dark:bg-emerald-500/[0.08] dark:text-white'
+                            : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.03]'
+                        }`}
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className="w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400">
+                            {isActiveLive && <Check className="w-3.5 h-3.5" />}
+                          </span>
+                          <span className="font-mono truncate">{model.id}</span>
+                          {model.label && model.label !== model.id && (
+                            <span className="text-[11px] text-zinc-400 dark:text-zinc-500 truncate hidden sm:inline">
+                              {model.label}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 shrink-0">
+                          {model.tags.join(' · ') || 'Live API'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {filteredModels.length === 0 && filteredLiveModels.length === 0 && (
+              <p className="text-xs text-zinc-500 py-2">No matching models.</p>
+            )}
           </div>
         )}
       </div>

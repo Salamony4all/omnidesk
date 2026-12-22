@@ -197,6 +197,8 @@ test('tool builders emit valid schemas matching WindowsDesktopDriver and Browser
   assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'run_command'));
   assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'clipboard_control'));
   assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'file_system'));
+  assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'android_phone_screen'));
+  assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'android_phone_action'));
 });
 
 test('buildBackendSystemInstruction forbids self-introductions and slash commands while explaining live vision', () => {
@@ -209,6 +211,17 @@ test('buildBackendSystemInstruction forbids self-introductions and slash command
   assert.match(sys, /NEVER introduce yourself/i);
   assert.match(sys, /NEVER tell the user to type slash commands/i);
   assert.match(sys, /live observation of the user’s screen/i);
+
+  const phoneSys = buildBackendSystemInstruction({
+    environment: 'packaged-exe',
+    noVision: false,
+    autoObserveScreen: true,
+    hasLiveScreenContext: false,
+    activeControlTarget: 'phone',
+    androidConnected: true,
+  });
+  assert.match(phoneSys, /android_phone_screen/i);
+  assert.match(phoneSys, /android_phone_action/i);
 });
 
 test('supportsGoogleLowThinking targets Gemini 3/3.5/4 thinking models and excludes flash-lite/gemma/computer-use', () => {

@@ -397,6 +397,71 @@ export interface RemoteLiveFrameMeta {
   mimeType: string;
 }
 
+export type ControlTarget = 'pc' | 'phone';
+
+export type AndroidPhoneKey =
+  | 'HOME'
+  | 'BACK'
+  | 'APP_SWITCH'
+  | 'ENTER'
+  | 'DEL'
+  | 'VOLUME_UP'
+  | 'VOLUME_DOWN'
+  | 'WAKEUP';
+
+export interface AndroidAdbDeviceInfo {
+  serial: string;
+  state: 'device' | 'unauthorized' | 'offline' | 'unknown';
+  transport: 'usb' | 'wireless';
+  model: string | null;
+  product: string | null;
+}
+
+export interface AndroidAdbStatus {
+  adbAvailable: boolean;
+  adbPath: string | null;
+  connected: boolean;
+  activeSerial: string | null;
+  deviceModel: string | null;
+  transport: 'usb' | 'wireless' | null;
+  resolution: { width: number; height: number } | null;
+  devices: AndroidAdbDeviceInfo[];
+  lastError: string | null;
+  checkedAt: string;
+}
+
+export interface ControlTargetState {
+  activeTarget: ControlTarget;
+  swappedAt: string;
+  swappedBy: 'pc' | 'phone' | 'system';
+  androidConnected: boolean;
+  androidDeviceModel: string | null;
+}
+
+export interface AndroidPhoneActionInput {
+  action: 'tap' | 'long_press' | 'swipe' | 'type' | 'key' | 'launch_app';
+  /** Normalized 0..1000 horizontal coordinate */
+  x?: number;
+  /** Normalized 0..1000 vertical coordinate */
+  y?: number;
+  /** Normalized 0..1000 swipe end horizontal coordinate */
+  toX?: number;
+  /** Normalized 0..1000 swipe end vertical coordinate */
+  toY?: number;
+  durationMs?: number;
+  text?: string;
+  key?: AndroidPhoneKey;
+  packageName?: string;
+}
+
+export interface AndroidPhoneActionResult {
+  ok: boolean;
+  action: AndroidPhoneActionInput['action'];
+  summary: string;
+  serial?: string;
+  error?: string;
+}
+
 export interface RemotePairingPublicState {
   enabled: boolean;
   bridgePort: number;
@@ -411,6 +476,8 @@ export interface RemotePairingPublicState {
   devices: PairedRemoteDevice[];
   tailscale?: TailscaleStatusInfo;
   tunnel?: CloudflareTunnelStatus;
+  controlTarget?: ControlTargetState;
+  androidBridge?: AndroidAdbStatus;
   updatedAt: string;
 }
 
@@ -451,7 +518,7 @@ export interface LocalAsrState {
 
 export interface VoiceSettings {
   defaultMode: 'ptt' | 'live';
-  liveModel: 'gemini-4-live' | 'gemini-3.8-live';
+  liveModel: string;
   idleTimeoutSec: number;
   voiceName: string;
   liveScreenEnabled?: boolean;
@@ -566,6 +633,8 @@ export interface ConsoleBootstrapState {
   updateState: UpdateState;
   localAsr: LocalAsrState;
   visionStats: VisionSavingsStats;
+  controlTarget?: ControlTargetState;
+  androidBridge?: AndroidAdbStatus;
 }
 
 export type McpHostId = 'codex' | 'claude' | 'antigravity' | 'cursor';

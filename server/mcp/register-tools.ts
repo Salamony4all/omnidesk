@@ -474,5 +474,61 @@ export function createOmniDeskMcpServer(
     },
   );
 
+  // 17. Android Phone Screen Capture (for AI phone self-control via USB / Wireless Debugging)
+  server.tool(
+    'android_phone_screen',
+    'Capture a fresh screenshot of the paired Android phone screen so you can inspect and control the phone directly.',
+    {
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = (await runtime.executeTool('android_phone_screen', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      })) as Record<string, unknown>;
+      const dataUrl = typeof result.screenshotDataUrl === 'string' ? result.screenshotDataUrl : null;
+      const base64 = dataUrl ? dataUrl.replace(/^data:image\/png;base64,/, '') : null;
+      const meta = { ...result };
+      delete meta.screenshotDataUrl;
+      return {
+        content: [
+          { type: 'text', text: JSON.stringify(meta) },
+          ...(base64 ? [{ type: 'image' as const, data: base64, mimeType: 'image/png' }] : []),
+        ],
+      };
+    },
+  );
+
+  // 18. Android Phone Action (tap, long_press, swipe, key, type, launch_app on 0..1000 phone grid)
+  server.tool(
+    'android_phone_action',
+    'Execute a control action on the paired Android phone (tap, long_press, swipe, key, type, or launch_app by app name or package ID). Coordinates use 0..1000 normalized phone screen space.',
+    {
+      action: z.enum(['tap', 'long_press', 'swipe', 'key', 'type', 'launch_app']),
+      x: z.number().min(0).max(1000).optional(),
+      y: z.number().min(0).max(1000).optional(),
+      to_x: z.number().min(0).max(1000).optional(),
+      to_y: z.number().min(0).max(1000).optional(),
+      duration_ms: z.number().int().min(50).max(5000).optional(),
+      text: z.string().max(300).optional(),
+      key: z
+        .enum(['HOME', 'BACK', 'APP_SWITCH', 'ENTER', 'DEL', 'VOLUME_UP', 'VOLUME_DOWN', 'WAKEUP'])
+        .optional(),
+      package_name: z.string().max(128).optional(),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('android_phone_action', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
   return server;
 }

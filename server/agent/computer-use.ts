@@ -497,6 +497,46 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
       },
     },
   },
+  {
+    name: 'android_phone_screen',
+    description:
+      'Captures a fresh screenshot of the paired Android phone screen (via ADB / Android Wireless Debugging) so you can see what is currently on the phone and decide where to tap, swipe, or type when controlling the phone itself.',
+    parameters: {
+      type: 'object',
+      properties: {},
+    },
+  },
+  {
+    name: 'android_phone_action',
+    description:
+      'Executes a direct control action on the paired Android phone itself (tap, long_press, swipe, key, type, or launch_app). Coordinates use the normalized 0..1000 phone screen grid (0,0 top-left to 1000,1000 bottom-right). For launch_app, pass a friendly app name (e.g. "WhatsApp", "YouTube", "Chrome", "Spotify", "Maps", "Settings") or Android package ID.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['tap', 'long_press', 'swipe', 'key', 'type', 'launch_app'],
+          description: 'The Android phone action to perform.',
+        },
+        x: { type: 'number', description: 'Normalized 0..1000 X coordinate for tap, long_press, or swipe start.' },
+        y: { type: 'number', description: 'Normalized 0..1000 Y coordinate for tap, long_press, or swipe start.' },
+        to_x: { type: 'number', description: 'Normalized 0..1000 swipe destination X.' },
+        to_y: { type: 'number', description: 'Normalized 0..1000 swipe destination Y.' },
+        duration_ms: { type: 'number', description: 'Swipe or long-press duration in ms.' },
+        text: { type: 'string', description: 'Text to type or app name to launch.' },
+        key: {
+          type: 'string',
+          enum: ['HOME', 'BACK', 'APP_SWITCH', 'ENTER', 'DEL', 'VOLUME_UP', 'VOLUME_DOWN', 'WAKEUP'],
+          description: 'Android hardware/navigation key.',
+        },
+        package_name: {
+          type: 'string',
+          description: 'App name (e.g. "WhatsApp", "Chrome") or Android package name (e.g. "com.whatsapp") for launch_app.',
+        },
+      },
+      required: ['action'],
+    },
+  },
 ];
 
 export function buildGoogleInteractionTools(): Array<Record<string, unknown>> {
@@ -818,6 +858,8 @@ export function buildBackendSystemInstruction(options: {
   autoObserveScreen: boolean;
   hasLiveScreenContext: boolean;
   isComputerUseModel?: boolean;
+  activeControlTarget?: 'pc' | 'phone';
+  androidConnected?: boolean;
 }): string {
   const visionDesc = options.noVision
     ? 'Screenshots are disabled (NO_VISION); use UIAutomation trees, WinRT OCR, or Chrome CDP DOM if desktop inspection is needed.'
@@ -829,12 +871,20 @@ export function buildBackendSystemInstruction(options: {
 
   const cuNote = options.isComputerUseModel
     ? 'Gemini Computer Use is active: you may use GUI actions (click_at, hover_at, type_text_at, scroll_document, key_combination, navigate) on the 0-999 grid or custom desktop/shell/file/clipboard tools.'
-    : 'You have full desktop, browser, shell, clipboard, and filesystem tools (observe_screen, smart_click, desktop_action, browser_cdp_control, run_command, clipboard_control, file_system, start_background_server, stop_background_server, pause_for_user) available whenever the user asks you to inspect, open, click, type, run commands, edit files, or automate anything.';
+    : 'You have full desktop, browser, shell, clipboard, filesystem, and Android phone self-control tools (observe_screen, smart_click, desktop_action, browser_cdp_control, run_command, clipboard_control, file_system, start_background_server, stop_background_server, android_phone_screen, android_phone_action, pause_for_user) available whenever the user asks you to inspect, open, click, type, run commands, edit files, or automate anything.';
+
+  const phoneTargetNote =
+    options.activeControlTarget === 'phone'
+      ? options.androidConnected
+        ? 'ACTIVE TARGET IS PHONE (Phone Self-Control mode): the user switched control to their Android phone. Use `android_phone_screen` to inspect the phone screen and `android_phone_action` (tap/swipe/key/type/launch_app on the 0..1000 phone grid) to operate the phone itself one step at a time—do NOT click the Windows desktop unless the user explicitly asks about their PC.'
+        : 'ACTIVE TARGET IS PHONE, but Android Wireless Debugging / USB bridge is not connected yet. Let the user know briefly to pair Android Wireless Debugging once under Connect → Phone Remote (or switch target back to PC).'
+      : null;
 
   return [
     'Respond directly, naturally, and freely to whatever the user says.',
     'NEVER introduce yourself, NEVER announce your version/app name/platform, and NEVER list commands or capabilities unless the user explicitly asks.',
     'NEVER tell the user to type slash commands (like /inspect, /compile, /click, /server, /cdp, /mode) — run tools directly behind the scenes when needed.',
+    ...(phoneTargetNote ? [phoneTargetNote] : []),
     options.environment === 'unix-host'
       ? 'Note: running on a non-Windows preview host (Windows UIAutomation/screenshots require the Windows app; Chrome CDP and local dev servers work normally).'
       : visionDesc,

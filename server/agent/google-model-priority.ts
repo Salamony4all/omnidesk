@@ -1,10 +1,15 @@
 import type { DiscoveredModel, GoogleTierPreference, ModelCapabilityTag } from '../../shared/types.ts';
+import {
+  isDedicatedGoogleComputerUseId,
+  isGoogleLiveModelId,
+} from '../../shared/google-models.ts';
 
 export type GoogleModelTierBucket =
   | 'high_limit_fast'
   | 'balanced_flash'
   | 'strict_limited_pro'
   | 'billed_only_cu'
+  | 'live_realtime'
   | 'gemma_open'
   | 'deprecated_or_non_agent';
 
@@ -57,8 +62,11 @@ const NON_AGENT_MODEL_RE =
 const DEPRECATED_GOOGLE_RE = /^gemini-(1\.0|1\.5|2\.0)(-|$)|^gemini-pro$/i;
 
 export function isDedicatedGoogleComputerUseModel(modelId: string | undefined | null): boolean {
-  if (!modelId) return false;
-  return /computer-use/i.test(modelId.trim());
+  return isDedicatedGoogleComputerUseId(modelId);
+}
+
+export function isGoogleLiveApiModel(modelId: string | undefined | null): boolean {
+  return isGoogleLiveModelId(modelId);
 }
 
 /**
@@ -96,7 +104,22 @@ export function classifyGoogleModel(modelId: string | undefined | null): GoogleM
     };
   }
 
-  // Non-chat specialized models (Live audio, TTS, Imagen/Veo/Lyria/Genie, embeddings, robotics)
+  // Real-time Live API models (WebSocket BidiGenerateContent — Voice & Live Screen)
+  if (isGoogleLiveApiModel(id)) {
+    const isGemini4Live = id === 'gemini-4-live' || id.startsWith('gemini-4-live-');
+    return {
+      bucket: 'live_realtime',
+      freePriority: isGemini4Live ? 5 : 4,
+      billedPriority: isGemini4Live ? 5 : 4,
+      agentEligible: false,
+      freeKeyEligible: false,
+      thinkingLevel: null,
+      tierTags: isGemini4Live ? ['Live', 'Fast'] : ['Live'],
+      freeLimitSummary: 'Live API (Real-Time Voice & Screen)',
+    };
+  }
+
+  // Non-chat specialized models (TTS, Imagen/Veo/Lyria/Genie, embeddings, robotics)
   if (NON_AGENT_MODEL_RE.test(id)) {
     return {
       bucket: 'deprecated_or_non_agent',
@@ -124,17 +147,17 @@ export function classifyGoogleModel(modelId: string | undefined | null): GoogleM
     };
   }
 
-  // Dedicated Computer Use preview models have 0 free-tier quota (billed-only)
+  // Dedicated Computer Use preview models (1K RPM / 50K RPD on Pro/Billed, 0 free-tier quota)
   if (isDedicatedGoogleComputerUseModel(id)) {
     return {
       bucket: 'billed_only_cu',
       freePriority: 10,
-      billedPriority: 84,
+      billedPriority: 92,
       agentEligible: true,
       freeKeyEligible: false,
       thinkingLevel: null,
-      tierTags: ['Limited'],
-      freeLimitSummary: 'Billed only (0 free quota)',
+      tierTags: ['Computer Use', 'Limited'],
+      freeLimitSummary: 'Dedicated Computer Use (Billed / Pro)',
     };
   }
 
@@ -163,7 +186,7 @@ export function classifyGoogleModel(modelId: string | undefined | null): GoogleM
       agentEligible: true,
       freeKeyEligible: true,
       thinkingLevel: 'minimal',
-      tierTags: ['High Limit', 'Fast'],
+      tierTags: ['High Limit', 'Fast', 'Computer Use'],
       freeLimitSummary: 'Highest free limit & fastest',
     };
   }
@@ -238,7 +261,7 @@ export function classifyGoogleModel(modelId: string | undefined | null): GoogleM
       agentEligible: true,
       freeKeyEligible: true,
       thinkingLevel: 'low',
-      tierTags: ['Fast'],
+      tierTags: id.startsWith('gemini-3-flash-preview') ? ['Fast', 'Computer Use'] : ['Fast'],
       freeLimitSummary: 'Balanced free limit & fast',
     };
   }
@@ -262,7 +285,7 @@ export function classifyGoogleModel(modelId: string | undefined | null): GoogleM
       agentEligible: true,
       freeKeyEligible: true,
       thinkingLevel: 'low',
-      tierTags: ['Fast'],
+      tierTags: ['Fast', 'Computer Use'],
       freeLimitSummary: 'Strong Flash quality',
     };
   }
@@ -274,7 +297,7 @@ export function classifyGoogleModel(modelId: string | undefined | null): GoogleM
       agentEligible: true,
       freeKeyEligible: true,
       thinkingLevel: 'low',
-      tierTags: ['Reasoning'],
+      tierTags: ['Reasoning', 'Computer Use'],
       freeLimitSummary: 'High quality (demand spikes)',
     };
   }
@@ -337,7 +360,7 @@ export function classifyGoogleModel(modelId: string | undefined | null): GoogleM
       agentEligible: true,
       freeKeyEligible: true,
       thinkingLevel: 'low',
-      tierTags: ['Reasoning', 'Limited'],
+      tierTags: ['Reasoning', 'Computer Use', 'Limited'],
       freeLimitSummary: 'Top-tier Pro (strictly limited)',
     };
   }
@@ -361,7 +384,7 @@ export function classifyGoogleModel(modelId: string | undefined | null): GoogleM
       agentEligible: true,
       freeKeyEligible: true,
       thinkingLevel: 'low',
-      tierTags: ['Reasoning', 'Limited'],
+      tierTags: ['Reasoning', 'Computer Use', 'Limited'],
       freeLimitSummary: 'Flagship deep reasoning (most limited)',
     };
   }
@@ -640,14 +663,21 @@ export function buildGoogleFallbackChain(options: BuildFallbackChainOptions): st
     eligibleIds.push(clean);
   };
 
-  // 1. Honor the user's selected model first (unless it's dedicated CU on free key when billed isn't used — still try it if user explicitly picked it, then fall back cleanly)
+  // 1. Honor the user's selected model first (never send Live API WebSocket models or managed agents into REST chat)
   const trimmedSelected = (selectedModel ?? '').trim();
   if (trimmedSelected) {
     const selectedProfile = classifyGoogleModel(trimmedSelected);
-    // Always let an explicitly selected model be tried first (unless it's a managed antigravity agent)
-    if (!/^(antigravity|deep-research)-/i.test(trimmedSelected) && selectedProfile.bucket !== 'deprecated_or_non_agent') {
+    const isNonRestModel =
+      /^(antigravity|deep-research)-/i.test(trimmedSelected) ||
+      selectedProfile.bucket === 'live_realtime' ||
+      selectedProfile.bucket === 'deprecated_or_non_agent';
+    if (!isNonRestModel) {
       pushUnique(trimmedSelected);
-    } else if (trimmedSelected && pool.some((m) => m.id === trimmedSelected)) {
+    } else if (
+      selectedProfile.bucket !== 'live_realtime' &&
+      !/^(antigravity|deep-research)-/i.test(trimmedSelected) &&
+      pool.some((m) => m.id === trimmedSelected)
+    ) {
       pushUnique(trimmedSelected);
     }
   }

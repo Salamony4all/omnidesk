@@ -21,12 +21,14 @@ import {
 } from 'lucide-react';
 import type { GeneratedMcpConfigs, InstallTargetMode } from '../../server/core/config-generator.ts';
 import type {
+  ControlTarget,
   McpHostId,
   McpHostInstallStatus,
   RemotePairingPublicState,
   RuntimeMode,
   SystemDoctorReport,
 } from '../../shared/types.ts';
+import { AndroidPhonePanel } from './AndroidPhonePanel.tsx';
 
 interface ConnectModelsViewProps {
   environment: RuntimeMode;
@@ -935,6 +937,10 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                       </a>
                     )}
                   </div>
+
+                  <div className="w-full rounded-lg bg-teal-50/70 dark:bg-teal-500/10 border border-teal-200/70 dark:border-teal-500/20 px-3 py-2 text-[11px] text-teal-900 dark:text-teal-200 text-left leading-relaxed">
+                    <span className="font-semibold">Installable Android &amp; iPhone App:</span> Scan this QR code on your phone, then tap <span className="font-semibold">Install on Phone</span> to save OmniDesk to your Home Screen with 1-tap <span className="font-semibold">PC ⇄ Phone</span> swap and Hold-to-Talk voice.
+                  </div>
                 </div>
 
                 {/* Network Selector, Security Boundary, & Paired Devices */}
@@ -1088,6 +1094,32 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                 </p>
               </div>
             )}
+
+            {/* Optional Android Phone Self-Control Bridge (Wireless Debugging / USB ADB) */}
+            <AndroidPhonePanel
+              compact
+              androidBridge={remoteState?.androidBridge}
+              activeTarget={remoteState?.controlTarget?.activeTarget ?? 'pc'}
+              onSwapTarget={(target: ControlTarget) => {
+                void fetch('/api/remote-admin/target', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ target }),
+                })
+                  .then((r) => r.json())
+                  .then((data) => {
+                    if (data?.controlTarget) {
+                      setRemoteState((prev) =>
+                        prev ? { ...prev, controlTarget: data.controlTarget } : prev,
+                      );
+                    }
+                  })
+                  .catch(() => {});
+              }}
+              onBridgeStatusChange={(androidBridge) =>
+                setRemoteState((prev) => (prev ? { ...prev, androidBridge } : prev))
+              }
+            />
           </div>
         )}
 

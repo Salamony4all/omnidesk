@@ -21,6 +21,7 @@ import {
   QUICK_REMOTE_HOTKEYS,
   type RemoteTransportBadge,
 } from '../../shared/remote-ui-utils.ts';
+import { RemotePointerGuard } from '../../shared/phone-control-guard.ts';
 
 export interface ScreenFrameState {
   seq?: number;
@@ -73,6 +74,7 @@ interface RemoteScreenStageProps {
   rtcStream?: MediaStream | null;
   screenNotice: string | null;
   screenStreaming: boolean;
+  disconnected?: boolean;
   streamMode: RemoteStreamMode;
   streamTransport: 'webrtc' | 'ws' | 'http';
   transportBadge?: RemoteTransportBadge;
@@ -86,6 +88,8 @@ interface RemoteScreenStageProps {
   onToggleStreaming: () => void;
   onChangeStreamMode: (mode: RemoteStreamMode) => void;
   onRefreshFrame: () => void;
+  onReconnect?: () => void;
+  onCancelDrag?: () => void;
   onZoomChange?: (zoom: number) => void;
   onSendPointerMove?: (x: number, y: number) => void;
   onSendTouchAction: (payload: Record<string, unknown>, label: string) => Promise<void>;
@@ -96,6 +100,7 @@ export function RemoteScreenStage({
   rtcStream = null,
   screenNotice,
   screenStreaming,
+  disconnected = false,
   streamMode,
   streamTransport,
   transportBadge,
@@ -109,6 +114,8 @@ export function RemoteScreenStage({
   onToggleStreaming,
   onChangeStreamMode,
   onRefreshFrame,
+  onReconnect,
+  onCancelDrag,
   onZoomChange,
   onSendPointerMove,
   onSendTouchAction,
@@ -116,7 +123,7 @@ export function RemoteScreenStage({
   const [tapMode, setTapMode] = useState<TapMode>('click');
   const [precisionMode, setPrecisionMode] = useState(false);
   const [cursorNorm, setCursorNorm] = useState<{ x: number; y: number }>({ x: 500, y: 500 });
-  const [zoomIdx, setZoomIdx] = useState(0);
+  const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [showKeyboardBar, setShowKeyboardBar] = useState(false);
   const [remoteTypeText, setRemoteTypeText] = useState('');
@@ -135,6 +142,15 @@ export function RemoteScreenStage({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastMoveSentAtRef = useRef<number>(0);
+  const pointerGuardRef = useRef<RemotePointerGuard>(new RemotePointerGuard());
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStateRef = useRef<{
+    initialDistance: number;
+    initialZoom: number;
+    initialPan: { x: number; y: number };
+    initialMidX: number;
+    initialMidY: number;
+  } | null>(null);
   const hasLiveVisual = Boolean((rtcStream && videoReady) || screenFrame);
   const dragRef = useRef<{
     pointerId: number;
@@ -148,14 +164,39 @@ export function RemoteScreenStage({
     mode: 'pan' | 'cursor' | 'drag';
   } | null>(null);
 
-  const zoom = ZOOM_LEVELS[zoomIdx];
+  const zoomDisplay = Math.round(zoom * 100) / 100;
 
   useEffect(() => {
+    pointerGuardRef.current.markViewportChanged(Date.now());
     onZoomChange?.(zoom);
-    if (zoom <= 1) {
+    if (zoom <= 1.01) {
       setPan({ x: 0, y: 0 });
     }
   }, [zoom, onZoomChange]);
+
+  useEffect(() => {
+    pointerGuardRef.current.markViewportChanged(Date.now());
+  }, [fullscreen]);
+
+  // Safety guard: release any active drag cleanly if connection drops or idles out
+  useEffect(() => {
+    if (disconnected && pointerGuardRef.current.endDrag()) {
+      dragRef.current = null;
+      setDragPreview(null);
+      onCancelDrag?.();
+    }
+  }, [disconnected, onCancelDrag]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (pointerGuardRef.current.checkDragExpired(Date.now())) {
+        dragRef.current = null;
+        setDragPreview(null);
+        onCancelDrag?.();
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [onCancelDrag]);
 
   // Attach hardware-accelerated WebRTC MediaStream to <video> whenever available or after fullscreen remount
   useEffect(() => {
@@ -236,11 +277,14 @@ export function RemoteScreenStage({
   }, [screenFrame]);
 
   const cycleZoom = () => {
-    setZoomIdx((idx) => (idx + 1) % ZOOM_LEVELS.length);
+    setZoom((current) => {
+      const nextPreset = ZOOM_LEVELS.find((lvl) => lvl > current + 0.08);
+      return nextPreset ?? ZOOM_LEVELS[0];
+    });
   };
 
   const resetZoom = () => {
-    setZoomIdx(0);
+    setZoom(1);
     setPan({ x: 0, y: 0 });
   };
 
@@ -269,6 +313,8 @@ export function RemoteScreenStage({
 
   const triggerClickAtNorm = (normX: number, normY: number, modeOverride?: TapMode) => {
     if (touchBusy) return;
+    const tapCheck = pointerGuardRef.current.shouldAcceptTap(Date.now());
+    if (!tapCheck.allowed) return;
     const activeMode = modeOverride ?? tapMode;
     const rippleId = Date.now();
     setTapRipple({ xPct: normX / 10, yPct: normY / 10, id: rippleId });
@@ -284,12 +330,36 @@ export function RemoteScreenStage({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!hasLiveVisual) return;
+    if (!hasLiveVisual || disconnected) return;
     e.currentTarget.setPointerCapture(e.pointerId);
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    // Enter smooth two-finger pinch-to-zoom when a second pointer touches the stage
+    if (activePointersRef.current.size === 2) {
+      if (pointerGuardRef.current.endDrag()) {
+        onCancelDrag?.();
+      }
+      dragRef.current = null;
+      setDragPreview(null);
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      pinchStateRef.current = {
+        initialDistance: dist,
+        initialZoom: zoom,
+        initialPan: { ...pan },
+        initialMidX: (pts[0].x + pts[1].x) / 2,
+        initialMidY: (pts[0].y + pts[1].y) / 2,
+      };
+      pointerGuardRef.current.markViewportChanged(Date.now());
+      return;
+    }
+
+    if (activePointersRef.current.size > 2 || pinchStateRef.current) return;
+
     const startNorm = mapClientToNorm(e.clientX, e.clientY);
     const mode: 'pan' | 'cursor' | 'drag' = precisionMode
       ? 'cursor'
-      : zoom > 1
+      : zoom > 1.01
         ? 'pan'
         : 'drag';
     dragRef.current = {
@@ -306,16 +376,54 @@ export function RemoteScreenStage({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
     const stage = stageRef.current;
-    if (!drag || drag.pointerId !== e.pointerId || !stage) return;
+    if (!stage) return;
+
+    // Two-finger pinch-to-zoom + midpoint pan
+    if (pinchStateRef.current && activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const currentDist = Math.max(12, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const nextZoom = Math.max(
+        1,
+        Math.min(3, pinchStateRef.current.initialZoom * (currentDist / pinchStateRef.current.initialDistance)),
+      );
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const rect = stage.getBoundingClientRect();
+      setZoom(nextZoom);
+      if (nextZoom <= 1.01) {
+        setPan({ x: 0, y: 0 });
+      } else if (rect.width > 0 && rect.height > 0) {
+        const clamped = clampPanOffset({
+          panX: pinchStateRef.current.initialPan.x + (midX - pinchStateRef.current.initialMidX),
+          panY: pinchStateRef.current.initialPan.y + (midY - pinchStateRef.current.initialMidY),
+          zoom: nextZoom,
+          width: rect.width,
+          height: rect.height,
+        });
+        setPan({ x: clamped.panX, y: clamped.panY });
+      }
+      pointerGuardRef.current.markViewportChanged(Date.now());
+      return;
+    }
+
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
 
     const dx = e.clientX - drag.lastX;
     const dy = e.clientY - drag.lastY;
     const totalMove = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
     const moveThreshold = drag.mode === 'drag' ? 14 : 6;
-    if (totalMove > moveThreshold) {
+    const newlyMoved = !drag.moved && totalMove > moveThreshold;
+    if (newlyMoved) {
       drag.moved = true;
+      if (drag.mode === 'drag') {
+        pointerGuardRef.current.startDrag(Date.now());
+      }
     }
     drag.lastX = e.clientX;
     drag.lastY = e.clientY;
@@ -335,7 +443,7 @@ export function RemoteScreenStage({
         }
         return { x: nextX, y: nextY };
       });
-    } else if (drag.mode === 'pan' && zoom > 1 && drag.moved) {
+    } else if (drag.mode === 'pan' && zoom > 1.01 && drag.moved) {
       setPan((prev) => {
         const clamped = clampPanOffset({
           panX: prev.x + dx,
@@ -347,6 +455,7 @@ export function RemoteScreenStage({
         return { x: clamped.panX, y: clamped.panY };
       });
     } else if (drag.mode === 'drag' && drag.moved) {
+      pointerGuardRef.current.updateDrag(Date.now());
       const currentNorm = mapClientToNorm(e.clientX, e.clientY);
       setDragPreview({
         fromX: drag.startNormX,
@@ -358,16 +467,34 @@ export function RemoteScreenStage({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+
+    if (pinchStateRef.current) {
+      if (activePointersRef.current.size < 2) {
+        pinchStateRef.current = null;
+        pointerGuardRef.current.markViewportChanged(Date.now());
+      }
+      dragRef.current = null;
+      setDragPreview(null);
+      return;
+    }
+
     const drag = dragRef.current;
     const stage = stageRef.current;
     dragRef.current = null;
     setDragPreview(null);
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    if (!drag || !stage || !hasLiveVisual || disconnected) {
+      if (pointerGuardRef.current.endDrag()) {
+        onCancelDrag?.();
+      }
+      return;
     }
-    if (!drag || !stage || !hasLiveVisual) return;
 
     if (drag.mode === 'drag' && drag.moved) {
+      pointerGuardRef.current.endDrag();
       const endNorm = mapClientToNorm(e.clientX, e.clientY);
       void onSendTouchAction(
         {
@@ -391,6 +518,18 @@ export function RemoteScreenStage({
 
     const mapped = mapClientToNorm(e.clientX, e.clientY);
     triggerClickAtNorm(mapped.normX, mapped.normY);
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
+    dragRef.current = null;
+    setDragPreview(null);
+    if (pointerGuardRef.current.endDrag()) {
+      onCancelDrag?.();
+    }
   };
 
   const handleSendTypeText = async (e: React.FormEvent) => {
@@ -540,10 +679,7 @@ export function RemoteScreenStage({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerCancel={() => {
-        dragRef.current = null;
-        setDragPreview(null);
-      }}
+      onPointerCancel={handlePointerCancel}
       className={`relative rounded-xl overflow-hidden bg-zinc-950 border border-zinc-200/70 dark:border-white/[0.08] select-none touch-none ${
         fullscreen
           ? 'flex-1 flex items-center justify-center min-h-0'
@@ -630,7 +766,7 @@ export function RemoteScreenStage({
         )}
       </div>
 
-      {hasLiveVisual && zoom > 1 && (
+      {hasLiveVisual && zoom > 1.01 && (
         <button
           type="button"
           onClick={(e) => {
@@ -640,8 +776,32 @@ export function RemoteScreenStage({
           aria-label="Reset screen zoom"
           className="absolute top-2 right-2 z-20 px-2.5 py-1 rounded-lg bg-zinc-950/75 text-white text-[11px] font-mono backdrop-blur-xs border border-white/15"
         >
-          {zoom}× · Reset
+          {zoomDisplay}× · Fit
         </button>
+      )}
+
+      {disconnected && hasLiveVisual && (
+        <div
+          data-testid="remote-frozen-overlay"
+          className="absolute inset-0 z-20 bg-zinc-950/55 backdrop-blur-[2px] flex flex-col items-center justify-center gap-2.5 p-4 text-center"
+        >
+          <span className="text-xs font-medium text-zinc-100">
+            Stream paused — showing last frame
+          </span>
+          {onReconnect && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onReconnect();
+              }}
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-500 shadow-sm transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Reconnect
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
@@ -731,16 +891,16 @@ export function RemoteScreenStage({
           <button
             type="button"
             onClick={cycleZoom}
-            aria-label={`Zoom screen (${zoom}x)`}
-            title={`Zoom (${zoom}×)`}
+            aria-label={`Zoom screen (${zoomDisplay}x)`}
+            title={`Zoom (${zoomDisplay}× · pinch with two fingers)`}
             className={`min-h-[38px] min-w-[36px] px-1.5 inline-flex items-center justify-center gap-1 rounded-xl border text-xs font-mono transition-colors ${
-              zoom > 1
+              zoom > 1.01
                 ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
                 : 'border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
             }`}
           >
-            {zoom > 1 ? <ZoomOut className="w-3.5 h-3.5" /> : <ZoomIn className="w-4 h-4" />}
-            {zoom > 1 && <span>{zoom}×</span>}
+            {zoom > 1.01 ? <ZoomOut className="w-3.5 h-3.5" /> : <ZoomIn className="w-4 h-4" />}
+            {zoom > 1.01 && <span>{zoomDisplay}×</span>}
           </button>
 
           <button

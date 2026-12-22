@@ -212,6 +212,47 @@ describe('Provider Model Parsers & Capability Tagging', () => {
     assert.ok(gemma?.tags.includes('Vision'));
   });
 
+  it('tags dedicated and native Google Computer Use models plus Gemini Live 1', () => {
+    const parsed = parseGoogleModels({
+      models: [
+        {
+          name: 'models/computer-use-preview',
+          displayName: 'Computer Use Preview',
+          supportedGenerationMethods: ['generateContent'],
+        },
+        {
+          name: 'models/gemini-3.5-flash-lite',
+          displayName: 'Gemini 3.5 Flash-Lite',
+          supportedGenerationMethods: ['generateContent'],
+        },
+        {
+          name: 'models/gemini-4-hydrogen',
+          displayName: 'Gemini 4 Hydrogen',
+          supportedGenerationMethods: ['generateContent'],
+        },
+        {
+          name: 'models/gemini-live-1',
+          displayName: 'Gemini Live 1',
+          supportedGenerationMethods: ['bidiGenerateContent'],
+        },
+      ],
+    });
+
+    const cu = parsed.find((m) => m.id === 'computer-use-preview');
+    assert.ok(cu?.tags.includes('Computer Use'));
+    assert.ok(cu?.tags.includes('Vision'));
+
+    const lite = parsed.find((m) => m.id === 'gemini-3.5-flash-lite');
+    assert.ok(lite?.tags.includes('Computer Use'));
+
+    const hydro = parsed.find((m) => m.id === 'gemini-4-hydrogen');
+    assert.ok(hydro?.tags.includes('Computer Use'));
+
+    const live1 = parsed.find((m) => m.id === 'gemini-live-1');
+    assert.ok(live1?.tags.includes('Live'));
+    assert.ok(live1?.tags.includes('Vision'));
+  });
+
   it('parses Anthropic, OpenRouter (:free), NVIDIA, OpenAI, and Ollama (local vision) models', () => {
     const anthropic = parseAnthropicModels({
       data: [{ id: 'claude-sonnet-4-6', display_name: 'Claude Sonnet 4.6' }],

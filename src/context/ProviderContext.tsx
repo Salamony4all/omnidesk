@@ -22,8 +22,10 @@ interface ProviderContextValue {
   environment: RuntimeMode;
   busyKey: string | null;
   lastError: string | null;
+  liveModel: string;
   selectProvider: (provider: ProviderId) => Promise<void>;
   selectModel: (modelId: string, provider?: ProviderId) => Promise<void>;
+  selectLiveModel: (modelId: string) => Promise<void>;
   setGoogleTier: (tier: GoogleTierPreference) => Promise<void>;
   updateBaseUrl: (provider: ProviderId, baseUrl: string) => Promise<void>;
   saveKeySlot: (provider: ProviderId, slot: KeySlotId, apiKey: string) => Promise<void>;
@@ -44,11 +46,15 @@ export function ProviderStoreProvider({
   initialState,
   environment,
   externalState,
+  liveModel = 'gemini-4-live',
+  onSelectLiveModel,
   children,
 }: {
   initialState: ProvidersPublicState;
   environment: RuntimeMode;
   externalState: ProvidersPublicState;
+  liveModel?: string;
+  onSelectLiveModel?: (modelId: string) => Promise<void>;
   children: ReactNode;
 }) {
   const [state, setState] = useState<ProvidersPublicState>(initialState);
@@ -59,6 +65,17 @@ export function ProviderStoreProvider({
   useEffect(() => {
     setState(externalState);
   }, [externalState]);
+
+  const selectLiveModel = useCallback(
+    async (modelId: string) => {
+      const clean = modelId.trim();
+      if (!clean) return;
+      if (onSelectLiveModel) {
+        await onSelectLiveModel(clean);
+      }
+    },
+    [onSelectLiveModel],
+  );
 
   const patchProvider = useCallback(async (body: Record<string, unknown>) => {
     setLastError(null);
@@ -227,8 +244,10 @@ export function ProviderStoreProvider({
         environment,
         busyKey,
         lastError,
+        liveModel,
         selectProvider,
         selectModel,
+        selectLiveModel,
         setGoogleTier,
         updateBaseUrl,
         saveKeySlot,

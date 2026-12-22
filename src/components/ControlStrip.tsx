@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { AudioLines, Monitor, ShieldCheck, Volume2, VolumeX } from 'lucide-react';
-import type { ArbiterState, SafetyPolicy } from '../../shared/types.ts';
+import { AudioLines, Monitor, ShieldCheck, Smartphone, Volume2, VolumeX } from 'lucide-react';
+import type { ArbiterState, ControlTarget, ControlTargetState, SafetyPolicy } from '../../shared/types.ts';
 import { controlLabel } from '../../shared/control-status.ts';
 
 export interface LiveControls {
@@ -24,11 +24,15 @@ export function ControlStrip({
   arbiter,
   live,
   compact = false,
+  controlTarget,
+  onSwapControlTarget,
   onChangeSafetyPolicy,
 }: {
   arbiter: ArbiterState;
   live: LiveControls;
   compact?: boolean;
+  controlTarget?: ControlTargetState;
+  onSwapControlTarget?: (target: ControlTarget) => void;
   onChangeSafetyPolicy?: (policy: SafetyPolicy) => void;
 }) {
   const policy = {
@@ -160,6 +164,51 @@ export function ControlStrip({
       ) : null}
       {observing && (
         <span className="text-emerald-700 dark:text-emerald-400 font-medium">View only</span>
+      )}
+      {onSwapControlTarget && !compact && (
+        <div
+          role="group"
+          aria-label="Active control target"
+          data-testid="control-target-switcher"
+          className="inline-flex items-center rounded-full border border-zinc-200/80 dark:border-white/[0.1] bg-white/80 dark:bg-white/[0.04] p-0.5 text-[11px]"
+        >
+          <button
+            type="button"
+            data-testid="target-pc-btn"
+            aria-pressed={(controlTarget?.activeTarget ?? 'pc') === 'pc'}
+            onClick={() => onSwapControlTarget('pc')}
+            title="Control Windows PC"
+            className={
+              'inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors ' +
+              ((controlTarget?.activeTarget ?? 'pc') === 'pc'
+                ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white')
+            }
+          >
+            <Monitor size={11} />
+            <span>PC</span>
+          </button>
+          <button
+            type="button"
+            data-testid="target-phone-btn"
+            aria-pressed={controlTarget?.activeTarget === 'phone'}
+            onClick={() => onSwapControlTarget('phone')}
+            title={
+              controlTarget?.androidConnected
+                ? `AI & voice target: Phone self-control (${controlTarget.androidDeviceModel || 'Connected'})`
+                : 'Switch AI & voice target to Phone self-control'
+            }
+            className={
+              'inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors ' +
+              (controlTarget?.activeTarget === 'phone'
+                ? 'bg-teal-600 text-white'
+                : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white')
+            }
+          >
+            <Smartphone size={11} />
+            <span>Phone</span>
+          </button>
+        </div>
       )}
       <div className="inline-flex items-center gap-1">
         {[

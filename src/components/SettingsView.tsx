@@ -8,6 +8,8 @@ import type {
   VisionSavingsStats,
   WorkerSettings,
 } from '../../shared/types.ts';
+import { partitionGoogleModels } from '../../shared/google-models.ts';
+import { useProviders } from '../context/ProviderContext.tsx';
 import { ProviderSettings } from './ProviderSettings.tsx';
 
 interface SettingsViewProps {
@@ -53,6 +55,10 @@ export function SettingsView({
   initialSection = 'providers',
 }: SettingsViewProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
+  const { state: providerState } = useProviders();
+  const discoveredLiveModels = partitionGoogleModels(providerState.providers.google.models, {
+    includeSpecializedDefaults: true,
+  }).liveModels;
 
   useEffect(() => {
     setSection(initialSection);
@@ -631,26 +637,41 @@ export function SettingsView({
                     </div>
 
                     <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <label
-                        htmlFor="voice-live-model"
-                        className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
-                      >
-                        Live Voice Model
-                      </label>
+                      <div>
+                        <label
+                          htmlFor="voice-live-model"
+                          className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                        >
+                          Live API Model (Voice &amp; Screen)
+                        </label>
+                        <p className="text-xs text-zinc-500 mt-0.5">
+                          Real-time bidirectional WebSocket model used for Live Voice &amp; Live Screen.
+                        </p>
+                      </div>
                       <select
                         id="voice-live-model"
                         value={liveModel}
-                        onChange={(e) =>
-                          setLiveModel(e.target.value as 'gemini-4-live' | 'gemini-3.8-live')
-                        }
-                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-60"
+                        onChange={(e) => setLiveModel(e.target.value)}
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs font-mono text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-64 shrink-0"
                       >
-                        <option value="gemini-4-live" className="bg-white dark:bg-[#111114]">
-                          gemini-4-live
-                        </option>
-                        <option value="gemini-3.8-live" className="bg-white dark:bg-[#111114]">
-                          gemini-3.8-live
-                        </option>
+                        {!discoveredLiveModels.some((m) => m.id === liveModel) && liveModel && (
+                          <option value={liveModel} className="bg-white dark:bg-[#111114]">
+                            {liveModel}
+                          </option>
+                        )}
+                        {discoveredLiveModels.map((m) => (
+                          <option
+                            key={m.id}
+                            value={m.id}
+                            className="bg-white dark:bg-[#111114]"
+                          >
+                            {m.id === 'gemini-4-live'
+                              ? 'gemini-4-live (Recommended)'
+                              : m.label && m.label !== m.id
+                                ? `${m.id} · ${m.label}`
+                                : m.id}
+                          </option>
+                        ))}
                       </select>
                     </div>
 

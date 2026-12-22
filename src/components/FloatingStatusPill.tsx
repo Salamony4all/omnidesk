@@ -17,6 +17,7 @@ import type {
   SafetyPolicy,
 } from '../../shared/types.ts';
 import { modelSetup } from '../../shared/control-status.ts';
+import { partitionGoogleModels } from '../../shared/google-models.ts';
 import { useProviders } from '../context/ProviderContext.tsx';
 
 const PROVIDER_ORDER: ProviderId[] = [
@@ -52,8 +53,10 @@ export function FloatingStatusPill({
   const {
     state: providerState,
     busyKey,
+    liveModel,
     selectProvider,
     selectModel,
+    selectLiveModel,
     setGoogleTier,
     refreshActiveModels,
   } = useProviders();
@@ -74,7 +77,11 @@ export function FloatingStatusPill({
   }, [popoverOpen]);
 
   const activeProvider = providerState.providers[providerState.activeProvider];
-  const filteredModels = activeProvider.models.filter((m) => {
+  const isGoogle = activeProvider.id === 'google';
+  const googlePartition = isGoogle
+    ? partitionGoogleModels(activeProvider.models, { includeSpecializedDefaults: true })
+    : null;
+  const matchesModelSearch = (m: { id: string; label: string; tags: string[] }) => {
     if (!search.trim()) return true;
     const q = search.toLowerCase();
     return (
@@ -82,7 +89,13 @@ export function FloatingStatusPill({
       m.label.toLowerCase().includes(q) ||
       m.tags.some((t) => t.toLowerCase().includes(q))
     );
-  });
+  };
+  const filteredModels = (googlePartition ? googlePartition.agentModels : activeProvider.models).filter(
+    matchesModelSearch,
+  );
+  const filteredLiveModels = (googlePartition ? googlePartition.liveModels : []).filter(
+    matchesModelSearch,
+  );
 
   const isWaiting = Boolean(arbiter.pauseForUser) || arbiter.overlayState === 'waiting_for_user';
   const isHardStopped = arbiter.hardStopped;
@@ -245,8 +258,8 @@ export function FloatingStatusPill({
             </div>
           </div>
 
-          <div className="max-h-40 overflow-y-auto divide-y divide-zinc-100 dark:divide-white/[0.05] border-b border-zinc-100 dark:border-white/[0.07]">
-            {filteredModels.length === 0 ? (
+          <div className="max-h-52 overflow-y-auto border-b border-zinc-100 dark:border-white/[0.07]">
+            {filteredModels.length === 0 && filteredLiveModels.length === 0 ? (
               <div className="p-3.5 text-center space-y-2">
                 <p className="text-[11px] text-zinc-500">
                   {search.trim()
@@ -271,35 +284,91 @@ export function FloatingStatusPill({
                 )}
               </div>
             ) : (
-              filteredModels.map((model) => {
-                const isSelected = model.id === activeProvider.selectedModel;
-                return (
-                  <button
-                    key={model.id}
-                    type="button"
-                    onClick={async () => {
-                      await selectModel(model.id, activeProvider.id);
-                    }}
-                    className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 transition-colors ${
-                      isSelected
-                        ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.08] dark:text-white'
-                        : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
-                    }`}
-                  >
-                    <div className="min-w-0 flex items-center gap-1.5">
-                      <span className="w-3.5 shrink-0">
-                        {isSelected && <Check className="w-3.5 h-3.5" />}
+              <>
+                {filteredModels.length > 0 && (
+                  <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]">
+                    {filteredModels.map((model) => {
+                      const isSelected = model.id === activeProvider.selectedModel;
+                      const isCU = model.tags.includes('Computer Use');
+                      return (
+                        <button
+                          key={model.id}
+                          type="button"
+                          onClick={async () => {
+                            await selectModel(model.id, activeProvider.id);
+                          }}
+                          className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 transition-colors ${
+                            isSelected
+                              ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.08] dark:text-white'
+                              : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
+                          }`}
+                        >
+                          <div className="min-w-0 flex items-center gap-1.5">
+                            <span className="w-3.5 shrink-0">
+                              {isSelected && <Check className="w-3.5 h-3.5" />}
+                            </span>
+                            <span className="font-mono text-[11px] truncate">{model.id}</span>
+                          </div>
+                          {model.tags.length > 0 && (
+                            <span
+                              className={`text-[10px] font-mono shrink-0 ${
+                                isCU ? 'text-sky-600 dark:text-sky-400' : 'text-zinc-400'
+                              }`}
+                            >
+                              {isCU
+                                ? [
+                                    'Computer Use',
+                                    ...model.tags.filter((t) => t !== 'Computer Use' && t !== 'Vision'),
+                                  ]
+                                    .slice(0, 2)
+                                    .join(' · ')
+                                : model.tags.slice(0, 2).join(' · ')}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {isGoogle && filteredLiveModels.length > 0 && (
+                  <div className="border-t border-zinc-200/80 dark:border-white/[0.08]">
+                    <div className="px-3 py-1 bg-zinc-50/80 dark:bg-white/[0.02] text-[10px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500 flex items-center justify-between">
+                      <span>Live API · Voice &amp; Screen</span>
+                      <span className="normal-case tracking-normal font-mono text-emerald-600 dark:text-emerald-400">
+                        {liveModel}
                       </span>
-                      <span className="font-mono text-[11px] truncate">{model.id}</span>
                     </div>
-                    {model.tags.length > 0 && (
-                      <span className="text-[10px] font-mono text-zinc-400 shrink-0">
-                        {model.tags.slice(0, 2).join(' · ')}
-                      </span>
-                    )}
-                  </button>
-                );
-              })
+                    <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]">
+                      {filteredLiveModels.map((model) => {
+                        const isActiveLive = model.id === liveModel;
+                        return (
+                          <button
+                            key={model.id}
+                            type="button"
+                            onClick={() => selectLiveModel(model.id)}
+                            className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 transition-colors ${
+                              isActiveLive
+                                ? 'bg-emerald-50/70 text-zinc-950 dark:bg-emerald-500/[0.08] dark:text-white'
+                                : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
+                            }`}
+                          >
+                            <div className="min-w-0 flex items-center gap-1.5">
+                              <span className="w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400">
+                                {isActiveLive && <Check className="w-3.5 h-3.5" />}
+                              </span>
+                              <span className="font-mono text-[11px] truncate">{model.id}</span>
+                            </div>
+                            <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 shrink-0">
+                              Live API
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
 

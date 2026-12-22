@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AiCursorEvent,
+  AndroidAdbStatus,
   ArbiterState,
   AuditLogEntry,
   BackgroundServerInfo,
@@ -9,6 +10,8 @@ import type {
   ChatStreamItem,
   CompiledUiSnapshot,
   ConsoleBootstrapState,
+  ControlTarget,
+  ControlTargetState,
   DesktopSnapshot,
   HostOperatingMode,
   LiveActionStep,
@@ -401,6 +404,24 @@ function DesktopConsoleApp() {
       }
     });
 
+    sse.addEventListener('control_target', (ev) => {
+      try {
+        const controlTarget = JSON.parse((ev as MessageEvent).data) as ControlTargetState;
+        setBootstrap((prev) => (prev ? { ...prev, controlTarget } : prev));
+      } catch {
+        // Ignore malformed event
+      }
+    });
+
+    sse.addEventListener('android_bridge', (ev) => {
+      try {
+        const androidBridge = JSON.parse((ev as MessageEvent).data) as AndroidAdbStatus;
+        setBootstrap((prev) => (prev ? { ...prev, androidBridge } : prev));
+      } catch {
+        // Ignore malformed event
+      }
+    });
+
     return () => {
       active = false;
       sse.close();
@@ -482,6 +503,24 @@ function DesktopConsoleApp() {
 
   const handleChangeSafetyPolicy = async (safetyPolicy: SafetyPolicy) => {
     await handleSaveSettings({ safetyPolicy });
+  };
+
+  const handleSwapControlTarget = async (target: ControlTarget) => {
+    try {
+      const res = await fetch('/api/remote-admin/target', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.controlTarget) {
+          setBootstrap((prev) => (prev ? { ...prev, controlTarget: data.controlTarget } : prev));
+        }
+      }
+    } catch {
+      appendLocalNotice('Unable to swap PC / Phone control target.');
+    }
   };
 
   const handleTogglePauseHost = async () => {
@@ -817,6 +856,15 @@ function DesktopConsoleApp() {
       initialState={bootstrap.providers}
       externalState={bootstrap.providers}
       environment={bootstrap.environment}
+      liveModel={bootstrap.settings.voice.liveModel}
+      onSelectLiveModel={async (modelId) => {
+        await handleSaveSettings({
+          voice: {
+            ...bootstrap.settings.voice,
+            liveModel: modelId,
+          },
+        });
+      }}
     >
       {capsuleMode ? (
         <MinimizedCapsule
@@ -867,6 +915,8 @@ function DesktopConsoleApp() {
           <ControlStrip
             arbiter={bootstrap.arbiter}
             live={liveControls}
+            controlTarget={bootstrap.controlTarget}
+            onSwapControlTarget={handleSwapControlTarget}
             onChangeSafetyPolicy={handleChangeSafetyPolicy}
           />
           <UpdateBanner

@@ -5,7 +5,12 @@ import type { WebSocket } from 'ws';
 import type { GoogleGenAI, LiveServerMessage } from '@google/genai';
 import type { OmniDeskRuntime } from '../core/runtime.ts';
 import { PriorityArbiter } from '../core/arbiter.ts';
-import { attachLiveVoiceSession, buildLiveFunctionDeclarations } from './live-voice-bridge.ts';
+import {
+  attachLiveVoiceSession,
+  buildLiveFunctionDeclarations,
+  resolveLiveSessionModel,
+  supportsLiveThinkingConfig,
+} from './live-voice-bridge.ts';
 
 test('screen sharing stays passive across host takeover and closes on emergency stop', async (t) => {
   const arbiter = new PriorityArbiter('confirm_risky', 'direct');
@@ -115,6 +120,8 @@ test('Live function declarations expose full control surface with aligned schema
     'clipboard_control',
     'file_system',
     'pause_for_user',
+    'android_phone_screen',
+    'android_phone_action',
   ]) {
     assert.ok(names.has(required), `Missing tool declaration: ${required}`);
   }
@@ -299,4 +306,68 @@ test('multi-tool turns execute sequentially without colliding and propagate spok
     { id: 't2', ok: true },
   ]);
 });
+
+test('resolveLiveSessionModel migrates legacy gemini-3.8-live, preserves gemini-live-1, and scopes thinkingConfig to gemini-4-live', async (t) => {
+  assert.equal(resolveLiveSessionModel(''), 'gemini-4-live');
+  assert.equal(resolveLiveSessionModel('gemini-3.8-live'), 'gemini-4-live');
+  assert.equal(resolveLiveSessionModel('gemini-4-live'), 'gemini-4-live');
+  assert.equal(resolveLiveSessionModel('gemini-live-1'), 'gemini-live-1');
+
+  assert.equal(supportsLiveThinkingConfig('gemini-4-live'), true);
+  assert.equal(supportsLiveThinkingConfig('gemini-4-live-preview'), true);
+  assert.equal(supportsLiveThinkingConfig('gemini-live-1'), false);
+  assert.equal(supportsLiveThinkingConfig('gemini-2.5-flash-native-audio-preview'), false);
+
+  const capturedConfigs: Array<{ model: string; hasThinking: boolean }> = [];
+
+  for (const liveModel of ['gemini-4-live', 'gemini-live-1']) {
+    const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+    const socket = Object.assign(new EventEmitter(), {
+      OPEN: 1,
+      readyState: 1,
+      send() {},
+      close() {
+        this.readyState = 3;
+        socket.emit('close');
+      },
+    });
+    t.after(() => socket.close());
+
+    const runtime = {
+      arbiter,
+      getSettings: () => ({
+        voice: { liveModel, idleTimeoutSec: 60, liveToolControl: true },
+      }),
+      windowsDriver: { getRuntimeMode: () => 'unix-host', hasNativeCaptureProvider: () => false },
+      pushSystemMessage() {},
+      pushVoiceTranscript() {},
+      executeTool: async () => ({ ok: true }),
+    } as unknown as OmniDeskRuntime;
+
+    const ai = {
+      live: {
+        connect: async ({ model, config }: any) => {
+          capturedConfigs.push({
+            model,
+            hasThinking: Boolean(config?.thinkingConfig),
+          });
+          return {
+            close() {},
+            sendToolResponse() {},
+            sendRealtimeInput() {},
+          };
+        },
+      },
+    } as unknown as GoogleGenAI;
+
+    await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai);
+    socket.close();
+  }
+
+  assert.deepEqual(capturedConfigs, [
+    { model: 'gemini-4-live', hasThinking: true },
+    { model: 'gemini-live-1', hasThinking: false },
+  ]);
+});
+
 

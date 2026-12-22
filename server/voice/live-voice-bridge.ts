@@ -35,13 +35,36 @@ function getLiveAiClient(runtime: OmniDeskRuntime): GoogleGenAI | null {
       apiVersion: 'v1beta',
       httpOptions: {
         headers: {
-          'User-Agent': 'OmniDesk-MCP/1.7.0',
+          'User-Agent': 'OmniDesk-MCP/1.8.0',
         },
       },
     });
     cachedLiveKey = apiKey;
   }
   return liveAiClient;
+}
+
+/**
+ * Normalizes the configured Live Voice/Screen model ID, migrating legacy
+ * `gemini-3.8-live` aliases to `gemini-4-live` while allowing `gemini-live-1`
+ * and any discovered `bidiGenerateContent` model ID.
+ */
+export function resolveLiveSessionModel(rawModel: string | undefined | null): string {
+  const clean = (rawModel ?? '').trim();
+  if (!clean || clean === 'gemini-3.8-live') {
+    return 'gemini-4-live';
+  }
+  return clean;
+}
+
+/**
+ * Only Gemini 4 Live models support configurable `thinkingConfig.thinkingLevel`
+ * over Live API WebSockets. Omitting `thinkingConfig` for `gemini-live-1` or
+ * earlier native-audio models prevents WebSocket 1007 INVALID_ARGUMENT closes.
+ */
+export function supportsLiveThinkingConfig(modelId: string | undefined | null): boolean {
+  const id = (modelId ?? '').trim().toLowerCase();
+  return id === 'gemini-4-live' || id.startsWith('gemini-4-live-');
 }
 
 /**
@@ -248,6 +271,39 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
           message: { type: Type.STRING, description: 'Clear instructions for the user.' },
         },
         required: ['message'],
+      },
+    },
+    {
+      name: 'android_phone_screen',
+      behavior: Behavior.NON_BLOCKING,
+      description:
+        'Capture the paired Android phone screen when controlling the phone itself.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {},
+      },
+    },
+    {
+      name: 'android_phone_action',
+      behavior: Behavior.NON_BLOCKING,
+      description:
+        'Control the paired Android phone itself: tap, long_press, swipe (0..1000 coordinates), key (HOME/BACK/APP_SWITCH/ENTER/DEL/VOLUME_UP/VOLUME_DOWN/WAKEUP), type text, or launch_app by friendly app name (e.g. WhatsApp, YouTube, Chrome) or package ID.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          action: {
+            type: Type.STRING,
+            description: 'One of: tap, long_press, swipe, key, type, launch_app.',
+          },
+          x: { type: Type.NUMBER, description: 'Normalized 0..1000 X coordinate.' },
+          y: { type: Type.NUMBER, description: 'Normalized 0..1000 Y coordinate.' },
+          to_x: { type: Type.NUMBER, description: 'Normalized 0..1000 swipe destination X.' },
+          to_y: { type: Type.NUMBER, description: 'Normalized 0..1000 swipe destination Y.' },
+          text: { type: Type.STRING, description: 'Text to type or app name to launch.' },
+          key: { type: Type.STRING, description: 'HOME, BACK, APP_SWITCH, ENTER, DEL, VOLUME_UP, VOLUME_DOWN, or WAKEUP.' },
+          package_name: { type: Type.STRING, description: 'App name or package ID for launch_app.' },
+        },
+        required: ['action'],
       },
     },
   ];
@@ -654,9 +710,8 @@ export async function attachLiveVoiceSession(
   };
 
   try {
-    const targetModel =
-      settings.voice.liveModel === 'gemini-3.8-live' ? 'gemini-4-live' : settings.voice.liveModel;
-
+    const targetModel = resolveLiveSessionModel(settings.voice.liveModel);
+    const useThinking = liveToolControl && supportsLiveThinkingConfig(targetModel);
     const functionDeclarations = liveToolControl ? buildLiveFunctionDeclarations() : [];
 
     geminiSession = await liveAi.live.connect({
@@ -680,9 +735,13 @@ export async function attachLiveVoiceSession(
         },
         ...(liveToolControl
           ? {
-              thinkingConfig: {
-                thinkingLevel: ThinkingLevel.LOW,
-              },
+              ...(useThinking
+                ? {
+                    thinkingConfig: {
+                      thinkingLevel: ThinkingLevel.LOW,
+                    },
+                  }
+                : {}),
               tools: [{ functionDeclarations }],
             }
           : {}),

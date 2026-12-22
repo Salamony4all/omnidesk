@@ -2,11 +2,16 @@ import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import type {
   AiCursorEvent,
+  AndroidAdbStatus,
+  AndroidPhoneActionInput,
+  AndroidPhoneActionResult,
   ChatImageAttachment,
   ChatSessionSummary,
   ChatStreamItem,
   ConsoleBootstrapState,
   ControllerSource,
+  ControlTarget,
+  ControlTargetState,
   ExpectationSpec,
   HostOperatingMode,
   LiveActionStep,
@@ -49,6 +54,7 @@ import {
   type DesktopActionArgs,
   type DesktopStateArgs,
 } from '../drivers/windows-driver.ts';
+import { AndroidAdbDriver } from '../drivers/android-adb-driver.ts';
 import { UiCompiler } from '../drivers/ui-compiler.ts';
 import { BackgroundProcessManager, type StartServerArgs } from '../drivers/process-manager.ts';
 import { BrowserCdpDriver, type BrowserCdpArgs, type BrowserCdpResult } from '../drivers/cdp-driver.ts';
@@ -85,7 +91,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.7.0';
+export const OMNIDESK_VERSION = '1.8.0';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -119,6 +125,7 @@ export class OmniDeskRuntime extends EventEmitter {
   readonly sessionStore: SessionStore;
   readonly auditLogger: AuditLogger;
   readonly windowsDriver: WindowsDesktopDriver;
+  readonly androidDriver: AndroidAdbDriver;
   readonly uiCompiler: UiCompiler;
   readonly processManager: BackgroundProcessManager;
   readonly cdpDriver: BrowserCdpDriver;
@@ -128,6 +135,9 @@ export class OmniDeskRuntime extends EventEmitter {
   readonly visionTracker: VisionDeltaTracker;
 
   private readonly httpPort: number;
+  private activeControlTarget: ControlTarget = 'pc';
+  private controlTargetSwappedAt = new Date().toISOString();
+  private controlTargetSwappedBy: 'pc' | 'phone' | 'system' = 'system';
   private liveActions: LiveActionStep[] = [];
   private lastAiCursor: AiCursorEvent | null = null;
   private activeAnnotations: ScreenAnnotation[] = [];
@@ -161,6 +171,7 @@ export class OmniDeskRuntime extends EventEmitter {
     );
     this.auditLogger = new AuditLogger();
     this.windowsDriver = new WindowsDesktopDriver();
+    this.androidDriver = new AndroidAdbDriver();
     this.uiCompiler = new UiCompiler();
     this.processManager = new BackgroundProcessManager(initial.allowedLocalhostPorts);
     this.cdpDriver = new BrowserCdpDriver();
@@ -182,7 +193,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.7.0 — Automatic startup update detection & in-console update banner, 1-click Phone Remote revive with reconnect codes, Double-Esc hard stop, Calm 300ms Pre-Click Guard, Guide & Dry Run modes, screenshot-excluded HUD, and 1-click MCP Host Auto-Install & System Doctor.',
+        'OmniDesk MCP v1.8.0 — Installable Android & iPhone PWA via QR code, bidirectional 1-tap PC ⇄ Phone control swap, Android Phone Control Bridge (USB + Wireless Debugging), Hold-to-Talk voice with 350ms dead-man release guard, 300ms stale-tap & auto cancel_drag safety, and Screen Wake Lock.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -261,6 +272,71 @@ export class OmniDeskRuntime extends EventEmitter {
     } catch {
       return [];
     }
+  }
+
+  getControlTargetState(): ControlTargetState {
+    const adb = this.androidDriver.getCachedStatus();
+    return {
+      activeTarget: this.activeControlTarget,
+      swappedAt: this.controlTargetSwappedAt,
+      swappedBy: this.controlTargetSwappedBy,
+      androidConnected: adb.connected,
+      androidDeviceModel: adb.deviceModel,
+    };
+  }
+
+  setControlTarget(
+    target: ControlTarget,
+    swappedBy: 'pc' | 'phone' | 'system' = 'pc',
+  ): ControlTargetState {
+    this.activeControlTarget = target;
+    this.controlTargetSwappedAt = new Date().toISOString();
+    this.controlTargetSwappedBy = swappedBy;
+    const state = this.getControlTargetState();
+    this.broadcast('control_target', state);
+    return state;
+  }
+
+  async refreshAndroidBridgeStatus(): Promise<AndroidAdbStatus> {
+    const status = await this.androidDriver.getStatus();
+    this.broadcast('android_bridge', status);
+    this.broadcast('control_target', this.getControlTargetState());
+    return status;
+  }
+
+  async executeAndroidPhoneAction(
+    input: AndroidPhoneActionInput,
+    actorLabel = 'Desktop Console',
+  ): Promise<AndroidPhoneActionResult> {
+    const arbiter = this.arbiter.getState();
+    if (arbiter.hardStopped) {
+      return {
+        ok: false,
+        action: input.action,
+        summary: 'Blocked by Hard Stop',
+        error: 'Automation is hard-stopped. Resume first before sending actions to your Android phone.',
+      };
+    }
+    if (arbiter.safetyPolicy === 'read_only' || arbiter.safetyPolicy === 'dry_run') {
+      return {
+        ok: false,
+        action: input.action,
+        summary: `Blocked by ${arbiter.safetyPolicy} mode`,
+        error: `Safety policy "${arbiter.safetyPolicy}" blocks Android phone input actions.`,
+      };
+    }
+    const started = Date.now();
+    const res = await this.androidDriver.executeAction(input);
+    this.auditLogger.record({
+      source: 'text_chat',
+      hostName: actorLabel,
+      toolName: `android_${input.action}`,
+      status: res.ok ? 'completed' : 'error',
+      durationMs: Date.now() - started,
+      argsSummary: JSON.stringify(input).slice(0, 160),
+      resultSummary: res.ok ? res.summary : res.error || res.summary,
+    });
+    return res;
   }
 
   /**
@@ -1066,6 +1142,8 @@ export class OmniDeskRuntime extends EventEmitter {
       updateState: this.getUpdateState(),
       localAsr: this.localAsr.getState(),
       visionStats: this.visionTracker.getStats(),
+      controlTarget: this.getControlTargetState(),
+      androidBridge: this.androidDriver.getCachedStatus(),
     };
   }
 
@@ -1770,6 +1848,71 @@ export class OmniDeskRuntime extends EventEmitter {
           }
           break;
         }
+        case 'android_phone_screen': {
+          const cap = await this.androidDriver.captureScreenPng();
+          if (!cap.ok) {
+            result = {
+              ok: false,
+              error: cap.error || 'Unable to capture Android phone screen.',
+            };
+          } else {
+            result = {
+              ok: true,
+              mimeType: 'image/png',
+              width: cap.width,
+              height: cap.height,
+              screenshotDataUrl: `data:image/png;base64,${cap.png.toString('base64')}`,
+              summary: `Captured Android phone screen (${cap.width}x${cap.height}).`,
+            };
+          }
+          break;
+        }
+        case 'android_phone_action': {
+          const rawAction = String(args.action || '');
+          const allowedActions = new Set(['tap', 'long_press', 'swipe', 'key', 'type', 'launch_app']);
+          if (!allowedActions.has(rawAction)) {
+            result = { ok: false, error: `Unsupported Android action: ${rawAction}` };
+            break;
+          }
+          const actionResult = await this.executeAndroidPhoneAction(
+            {
+              action: rawAction as 'tap' | 'long_press' | 'swipe' | 'key' | 'type' | 'launch_app',
+              x: typeof args.x === 'number' ? args.x : undefined,
+              y: typeof args.y === 'number' ? args.y : undefined,
+              toX:
+                typeof args.to_x === 'number'
+                  ? args.to_x
+                  : typeof args.toX === 'number'
+                    ? args.toX
+                    : undefined,
+              toY:
+                typeof args.to_y === 'number'
+                  ? args.to_y
+                  : typeof args.toY === 'number'
+                    ? args.toY
+                    : undefined,
+              durationMs:
+                typeof args.duration_ms === 'number'
+                  ? args.duration_ms
+                  : typeof args.durationMs === 'number'
+                    ? args.durationMs
+                    : undefined,
+              text: typeof args.text === 'string' ? args.text : undefined,
+              key: typeof args.key === 'string' ? (args.key as any) : undefined,
+              packageName:
+                typeof args.package_name === 'string'
+                  ? args.package_name
+                  : typeof args.packageName === 'string'
+                    ? args.packageName
+                    : typeof args.text === 'string'
+                      ? args.text
+                      : undefined,
+            },
+            ctx.hostName || ctx.source,
+          );
+          result = actionResult;
+          break;
+        }
         case 'run_command': {
           result = await runShellCommand(args as unknown as RunCommandArgs);
           break;
@@ -2387,6 +2530,7 @@ export class OmniDeskRuntime extends EventEmitter {
         }
       }
 
+      const controlTargetState = this.getControlTargetState();
       const systemInstruction = buildBackendSystemInstruction({
         environment: this.windowsDriver.getRuntimeMode(),
         noVision,
@@ -2395,6 +2539,8 @@ export class OmniDeskRuntime extends EventEmitter {
           screenContextText || snapshot?.screenshotDataUrl || attachments.length > 0,
         ),
         isComputerUseModel: isCuModel,
+        activeControlTarget: controlTargetState.activeTarget,
+        androidConnected: controlTargetState.androidConnected,
       });
 
       const reply = await this.workerBrain.generateText({
@@ -2466,6 +2612,49 @@ export class OmniDeskRuntime extends EventEmitter {
                 uiTree: Array.isArray(rawResult.uiTree) ? rawResult.uiTree.slice(0, 35) : [],
               },
               snapshot: noVision ? null : freshSnap,
+            };
+          }
+
+          if (toolName === 'android_phone_screen') {
+            const rawPhone = (await this.executeTool(
+              'android_phone_screen',
+              {},
+              {
+                source: 'text_chat',
+                mode: this.arbiter.getState().hostMode,
+                parentTaskId: lock.taskId,
+              },
+            )) as Record<string, unknown>;
+            const phoneShot =
+              typeof rawPhone.screenshotDataUrl === 'string' ? rawPhone.screenshotDataUrl : undefined;
+            const phoneW = typeof rawPhone.width === 'number' ? rawPhone.width : 1080;
+            const phoneH = typeof rawPhone.height === 'number' ? rawPhone.height : 2400;
+            return {
+              ok: rawPhone.ok !== false,
+              summary:
+                typeof rawPhone.summary === 'string'
+                  ? rawPhone.summary
+                  : typeof rawPhone.error === 'string'
+                    ? rawPhone.error
+                    : 'Captured Android phone screen.',
+              data: {
+                ok: rawPhone.ok !== false,
+                width: phoneW,
+                height: phoneH,
+                ...(typeof rawPhone.error === 'string' ? { error: rawPhone.error } : {}),
+              },
+              snapshot:
+                phoneShot && !noVision
+                  ? {
+                      timestamp: new Date().toISOString(),
+                      environment: this.windowsDriver.getRuntimeMode(),
+                      activeWindow: 'Android Phone Screen',
+                      resolution: { width: phoneW, height: phoneH },
+                      windows: [],
+                      uiTree: [],
+                      screenshotDataUrl: phoneShot,
+                    }
+                  : null,
             };
           }
 
