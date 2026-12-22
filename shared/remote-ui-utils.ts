@@ -189,3 +189,53 @@ export function computeNextScreenToggleState(current: {
   };
 }
 
+/**
+ * Strips whitespace/hyphens and uppercases a pairing or session reconnect code.
+ */
+export function normalizeRemoteCodeInput(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[\s-]+/g, '')
+    .toUpperCase();
+}
+
+/**
+ * Formats an 8-character session reconnect code as `XXXX-XXXX` for display.
+ */
+export function formatRemoteSessionCode(raw: string): string {
+  const cleaned = normalizeRemoteCodeInput(raw);
+  if (cleaned.length !== 8) return cleaned;
+  return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`;
+}
+
+/**
+ * Classifies a user-entered Phone Remote code into a 6-digit pairing code,
+ * an 8-character alphanumeric session reconnect code, a QR token, or empty.
+ */
+export function classifyRemoteCodeInput(
+  raw: string,
+): 'empty' | 'pairing_pin' | 'session_code' | 'qr_token' {
+  const cleaned = normalizeRemoteCodeInput(raw);
+  if (!cleaned) return 'empty';
+  if (/^\d{6}$/.test(cleaned)) return 'pairing_pin';
+  if (/^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$/.test(cleaned)) return 'session_code';
+  return 'qr_token';
+}
+
+/**
+ * Detects half-open WebSocket connections (common after a mobile screen locks
+ * or switches Wi-Fi/cellular) when pings stop receiving pongs past `staleThresholdMs`.
+ */
+export function isRemoteSocketStale(input: {
+  lastPingSentAtMs: number;
+  lastPongReceivedAtMs: number;
+  nowMs: number;
+  staleThresholdMs?: number;
+}): boolean {
+  const threshold = input.staleThresholdMs ?? 8500;
+  if (input.lastPingSentAtMs <= 0) return false;
+  if (input.lastPongReceivedAtMs >= input.lastPingSentAtMs) return false;
+  return input.nowMs - input.lastPingSentAtMs >= threshold;
+}
+
+

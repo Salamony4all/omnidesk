@@ -181,6 +181,22 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
     }
   };
 
+  const handleRevokeAndRepair = async (deviceId: string) => {
+    setRemoteBusy(true);
+    try {
+      const res = await fetch(
+        `/api/remote-admin/devices/${encodeURIComponent(deviceId)}/revoke-revive`,
+        { method: 'POST' },
+      );
+      const data = await res.json();
+      if (data.ok && data.remote) setRemoteState(data.remote as RemotePairingPublicState);
+    } catch {
+      // Ignore
+    } finally {
+      setRemoteBusy(false);
+    }
+  };
+
   const handleTailscaleConnect = async () => {
     setTailscaleBusy(true);
     setTailscaleNote(null);
@@ -880,24 +896,57 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                         {remoteState.devices.map((dev) => (
                           <div
                             key={dev.id}
-                            className="py-2 flex items-center justify-between gap-3"
+                            className="py-2.5 flex items-center justify-between gap-3"
                           >
-                            <div className="min-w-0">
+                            <div className="min-w-0 space-y-0.5">
                               <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
                                 {dev.label}
                               </div>
                               <div className="text-[11px] text-zinc-500 font-mono truncate">
                                 {dev.remoteIp} · {dev.userAgentSummary}
                               </div>
+                              {dev.sessionCode && (
+                                <div className="flex items-center gap-1.5 text-[11px] text-zinc-500">
+                                  <span>Session:</span>
+                                  <code className="font-mono font-semibold text-zinc-800 dark:text-zinc-200 tracking-wider">
+                                    {dev.sessionCode}
+                                  </code>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyText(`dev-code-${dev.id}`, dev.sessionCode)}
+                                    aria-label={`Copy session code for ${dev.label}`}
+                                    className="inline-flex items-center text-zinc-400 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                                  >
+                                    {copiedId === `dev-code-${dev.id}` ? (
+                                      <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                </div>
+                              )}
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => void handleRevokeDevice(dev.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10 shrink-0 transition-colors"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              Revoke
-                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={remoteBusy}
+                                onClick={() => void handleRevokeAndRepair(dev.id)}
+                                title="Revoke this session and immediately generate a fresh QR & pairing code"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-50 dark:hover:bg-white/[0.06] disabled:opacity-40 transition-colors"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                Revoke &amp; Re-pair
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleRevokeDevice(dev.id)}
+                                aria-label={`Revoke ${dev.label}`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10 shrink-0 transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Revoke
+                              </button>
+                            </div>
                           </div>
                         ))}
                       </div>

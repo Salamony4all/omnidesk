@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Copy,
+  KeyRound,
+  Lock,
   LogOut,
   MessageSquare,
   Monitor,
@@ -9,6 +12,7 @@ import {
   MousePointerClick,
   OctagonX,
   Play,
+  RefreshCw,
   RotateCcw,
   Send,
   ShieldAlert,
@@ -36,6 +40,8 @@ import {
 import {
   computeNextScreenToggleState,
   computeRemoteScreenPollMs,
+  formatRemoteSessionCode,
+  isRemoteSocketStale,
   resolveRemoteTransportBadge,
   type RemotePortraitPane,
 } from '../../shared/remote-ui-utils.ts';
@@ -53,6 +59,8 @@ interface RemoteBootstrapPayload {
   activeModel: string;
   activeProvider: string;
   noVision: boolean;
+  pcScreenLocked?: boolean;
+  pcSuspended?: boolean;
   safetyPolicy: string;
   arbiter: ArbiterState;
   activeSessionTitle: string;
@@ -63,7 +71,6 @@ interface RemoteBootstrapPayload {
 
 type RemoteTheme = 'light' | 'dark';
 
-const REMOTE_SESSION_KEY = 'omnidesk_remote_tab_session_v1';
 const REMOTE_THEME_KEY = 'omnidesk_remote_theme';
 const REMOTE_STREAM_MODE_KEY = 'omnidesk_remote_stream_mode';
 
@@ -72,36 +79,6 @@ const QUICK_PROMPTS = [
   'Check active windows and summarize progress',
   'Pause and wait for my next instruction',
 ];
-
-function readTabSession(): { token: string; device: PairedRemoteDevice } | null {
-  try {
-    const raw = window.sessionStorage.getItem(REMOTE_SESSION_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { token?: unknown; device?: PairedRemoteDevice };
-    if (typeof parsed.token === 'string' && parsed.token.length >= 32 && parsed.device) {
-      return { token: parsed.token, device: parsed.device };
-    }
-  } catch {
-    // Ignore storage access errors in private browsing
-  }
-  return null;
-}
-
-function writeTabSession(token: string, device: PairedRemoteDevice): void {
-  try {
-    window.sessionStorage.setItem(REMOTE_SESSION_KEY, JSON.stringify({ token, device }));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-function clearTabSession(): void {
-  try {
-    window.sessionStorage.removeItem(REMOTE_SESSION_KEY);
-  } catch {
-    // Ignore
-  }
-}
 
 function detectInitialRemoteTheme(): RemoteTheme {
   try {
@@ -127,11 +104,15 @@ function detectInitialStreamMode(): RemoteStreamMode {
 }
 
 export function PhoneRemoteView() {
-  const initialSession = typeof window !== 'undefined' ? readTabSession() : null;
+  // Bearer session token stays strictly in JS/React memory (never persisted in browser storage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [device, setDevice] = useState<PairedRemoteDevice | null>(null);
+  const [lastSessionCode, setLastSessionCode] = useState<string | null>(null);
+  const [reviving, setReviving] = useState(false);
+  const [reviveFeedback, setReviveFeedback] = useState<string | null>(null);
+  const [copiedSessionCode, setCopiedSessionCode] = useState(false);
+  const [wsReviveNonce, setWsReviveNonce] = useState(0);
 
-  // Session token stays strictly tab-scoped (sessionStorage + React memory, cleared on tab close or disconnect)
-  const [authToken, setAuthToken] = useState<string | null>(initialSession?.token ?? null);
-  const [device, setDevice] = useState<PairedRemoteDevice | null>(initialSession?.device ?? null);
   const [theme, setTheme] = useState<RemoteTheme>(detectInitialRemoteTheme);
   const [streamMode, setStreamMode] = useState<RemoteStreamMode>(detectInitialStreamMode);
   const [pairingCodeInput, setPairingCodeInput] = useState('');
@@ -168,6 +149,11 @@ export function PhoneRemoteView() {
   const [actionError, setActionError] = useState<string | null>(null);
 
   const tokenRef = useRef<string | null>(authToken);
+  const sessionCodeRef = useRef<string | null>(null);
+  const pendingWsTicketRef = useRef<string | null>(null);
+  const revivingRef = useRef<boolean>(false);
+  const lastPingSentAtRef = useRef<number>(0);
+  const lastPongReceivedAtRef = useRef<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
   const rtcPcRef = useRef<RTCPeerConnection | null>(null);
   const rtcPeerIdRef = useRef<string | null>(null);
@@ -194,6 +180,10 @@ export function PhoneRemoteView() {
   useEffect(() => {
     tokenRef.current = authToken;
   }, [authToken]);
+
+  useEffect(() => {
+    sessionCodeRef.current = device?.sessionCode || lastSessionCode;
+  }, [device?.sessionCode, lastSessionCode]);
 
   useEffect(() => {
     rtcConnectedRef.current = rtcConnected;
@@ -330,9 +320,12 @@ export function PhoneRemoteView() {
   }, []);
 
   const clearAuthSession = useCallback(
-    (reason?: string) => {
+    (reason?: string, keepSessionCode = false) => {
       teardownRtc(false);
-      clearTabSession();
+      pendingWsTicketRef.current = null;
+      if (!keepSessionCode) {
+        setLastSessionCode(null);
+      }
       setAuthToken(null);
       setBoot(null);
       setDevice(null);
@@ -366,14 +359,23 @@ export function PhoneRemoteView() {
       });
       const data = await res.json();
       if (!res.ok || !data.ok || !data.token) {
-        setPairingError(data.error || 'Pairing failed. Generate a new QR code on your PC.');
+        setPairingError(
+          data.error || 'Pairing failed. Check your Session Code or generate a new QR code on your PC.',
+        );
         return;
       }
       const tokenStr = String(data.token);
-      writeTabSession(tokenStr, data.device);
+      tokenRef.current = tokenStr;
       setAuthToken(tokenStr);
       setDevice(data.device);
+      if (data.device?.sessionCode) {
+        setLastSessionCode(String(data.device.sessionCode));
+      }
       setPairingCodeInput('');
+      if (data.revived) {
+        setReviveFeedback('Session reconnected');
+        setTimeout(() => setReviveFeedback((prev) => (prev === 'Session reconnected' ? null : prev)), 2200);
+      }
     } catch {
       setPairingError(
         'Unable to reach your PC. Make sure both devices are on the same Wi-Fi, Tailscale, or tunnel.',
@@ -382,6 +384,95 @@ export function PhoneRemoteView() {
       setPairingBusy(false);
     }
   }, []);
+
+  /**
+   * 1-click Revoke & Revive: revokes the old Bearer token and stale half-open sockets
+   * on the PC, rotates a fresh session token + WS ticket, and reconnects cleanly —
+   * works even when the PC or phone screen was off or locked.
+   */
+  const reviveConnection = useCallback(
+    async (options?: { silent?: boolean; explicitSessionCode?: string }) => {
+      if (revivingRef.current) return;
+      const bearer = tokenRef.current;
+      const codeToUse = options?.explicitSessionCode?.trim() || sessionCodeRef.current || '';
+      if (!bearer && !codeToUse) return;
+
+      revivingRef.current = true;
+      setReviving(true);
+      if (!options?.silent) {
+        setActionError(null);
+        setPairingError(null);
+      }
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (bearer) {
+          headers.Authorization = `Bearer ${bearer}`;
+        }
+        const res = await fetch('/api/remote/revive', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            ...(codeToUse ? { sessionCode: codeToUse } : {}),
+            ...(deviceLabelInput.trim() ? { deviceLabel: deviceLabelInput.trim() } : {}),
+          }),
+        });
+        const data = await res.json();
+        if (res.status === 401 || res.status === 403) {
+          clearAuthSession(
+            data.error || 'Session revoked on host PC. Scan the QR code on your PC to pair again.',
+            false,
+          );
+          return;
+        }
+        if (!res.ok || !data.ok || !data.token) {
+          const msg = data.error || 'Could not revive connection. Try again in a moment.';
+          if (bearer) setActionError(msg);
+          else setPairingError(msg);
+          return;
+        }
+
+        const freshToken = String(data.token);
+        teardownRtc(false);
+        if (data.wsTicket?.ticket) {
+          pendingWsTicketRef.current = String(data.wsTicket.ticket);
+        }
+        tokenRef.current = freshToken;
+        setAuthToken(freshToken);
+        if (data.device) {
+          setDevice(data.device as PairedRemoteDevice);
+          if (data.device.sessionCode) {
+            setLastSessionCode(String(data.device.sessionCode));
+          }
+        }
+        setBoot((prev) =>
+          prev
+            ? {
+                ...prev,
+                pcScreenLocked: Boolean(data.pcScreenLocked),
+                pcSuspended: Boolean(data.pcSuspended),
+              }
+            : prev,
+        );
+        setWsReviveNonce((n) => n + 1);
+        if (!options?.silent) {
+          const notice = data.pcScreenLocked ? 'Revived (PC locked)' : 'Connection revived';
+          setReviveFeedback(notice);
+          setTimeout(() => setReviveFeedback((prev) => (prev === notice ? null : prev)), 2400);
+        }
+      } catch {
+        if (!options?.silent) {
+          const msg =
+            'Unable to reach your PC right now. Check Wi-Fi/tunnel and tap Revive again.';
+          if (bearer) setActionError(msg);
+          else setPairingError(msg);
+        }
+      } finally {
+        revivingRef.current = false;
+        setReviving(false);
+      }
+    },
+    [clearAuthSession, deviceLabelInput, teardownRtc],
+  );
 
   // Auto-exchange one-time QR pairing token from URL on mount and immediately strip from history
   useEffect(() => {
@@ -417,7 +508,9 @@ export function PhoneRemoteView() {
       }
       const res = await fetch(url, { ...init, headers });
       if (res.status === 401) {
-        clearAuthSession('Session disconnected or revoked by host PC.');
+        if (tokenRef.current === token && !revivingRef.current) {
+          clearAuthSession('Session disconnected or revoked by host PC.', false);
+        }
         throw new Error('Unauthorized');
       }
       return res;
@@ -432,7 +525,12 @@ export function PhoneRemoteView() {
       const data = (await res.json()) as RemoteBootstrapPayload;
       if (data.ok) {
         setBoot(data);
-        if (data.device) setDevice(data.device);
+        if (data.device) {
+          setDevice(data.device);
+          if (data.device.sessionCode) {
+            setLastSessionCode(data.device.sessionCode);
+          }
+        }
       }
     } catch {
       // 401 handled in remoteFetch
@@ -490,7 +588,12 @@ export function PhoneRemoteView() {
         }
         if (res.status === 204) {
           unchangedStreakRef.current += 1;
-          setScreenNotice('Live screen preview is available when running on your Windows PC.');
+          const locked = res.headers.get('x-omnidesk-screen-state') === 'locked';
+          setScreenNotice(
+            locked
+              ? 'PC screen is off or locked — chat and 1-click revive stay active until unlocked.'
+              : 'Live screen preview is available when running on your Windows PC.',
+          );
           return;
         }
         if (res.status === 403) {
@@ -547,7 +650,8 @@ export function PhoneRemoteView() {
   }, [taskRunning]);
 
   // Primary bidirectional WebSocket stream (`/api/remote/ws?ticket=...`)
-  // Delivers binary JPEG frames, low-latency input, RTT measurement, and all live runtime events.
+  // Delivers binary JPEG frames, low-latency input, RTT measurement, wake/lock auto-revive,
+  // dead-socket pong watchdog, and all live runtime events.
   useEffect(() => {
     if (!authToken) return;
     let cancelled = false;
@@ -569,17 +673,22 @@ export function PhoneRemoteView() {
     const connectWs = async (resyncAfterConnect: boolean) => {
       if (cancelled || !tokenRef.current) return;
       try {
-        const ticketRes = await remoteFetch('/api/remote/sse-ticket', { method: 'POST' });
-        const ticketData = await ticketRes.json();
-        if (cancelled || !ticketData.ok || !ticketData.ticket) {
-          if (!cancelled) setWsFallbackActive(true);
-          return;
+        let ticket = pendingWsTicketRef.current;
+        pendingWsTicketRef.current = null;
+        if (!ticket) {
+          const ticketRes = await remoteFetch('/api/remote/sse-ticket', { method: 'POST' });
+          const ticketData = await ticketRes.json();
+          if (cancelled || !ticketData.ok || !ticketData.ticket) {
+            if (!cancelled) setWsFallbackActive(true);
+            return;
+          }
+          ticket = String(ticketData.ticket);
         }
 
         const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const startPaused = streamConfigRef.current.paused || Boolean(document.hidden);
         const socket = new WebSocket(
-          `${wsProto}//${window.location.host}/api/remote/ws?ticket=${encodeURIComponent(String(ticketData.ticket))}${startPaused ? '&paused=1' : ''}`,
+          `${wsProto}//${window.location.host}/api/remote/ws?ticket=${encodeURIComponent(ticket)}${startPaused ? '&paused=1' : ''}`,
         );
         socket.binaryType = 'arraybuffer';
         ws = socket;
@@ -590,6 +699,9 @@ export function PhoneRemoteView() {
             socket.close();
             return;
           }
+          const nowMs = Date.now();
+          lastPingSentAtRef.current = nowMs;
+          lastPongReceivedAtRef.current = nowMs;
           setWsConnected(true);
           setWsFallbackActive(false);
           const cfg = streamConfigRef.current;
@@ -608,20 +720,38 @@ export function PhoneRemoteView() {
             void loadBootstrap();
           }
           pingTimer = setInterval(() => {
-            if (socket.readyState === WebSocket.OPEN) {
-              socket.send(
-                JSON.stringify({
-                  type: 'ping',
-                  ts: Date.now(),
-                  rttMs: rttMsRef.current,
-                }),
-              );
+            if (socket.readyState !== WebSocket.OPEN) return;
+            const now = Date.now();
+            // Half-open socket watchdog (catches mobile sleep/lock dead TCP connections)
+            if (
+              isRemoteSocketStale({
+                lastPingSentAtMs: lastPingSentAtRef.current,
+                lastPongReceivedAtMs: lastPongReceivedAtRef.current,
+                nowMs: now,
+                staleThresholdMs: 8500,
+              })
+            ) {
+              try {
+                socket.close(4003, 'Stale socket watchdog');
+              } catch {
+                // Ignore
+              }
+              return;
             }
+            lastPingSentAtRef.current = now;
+            socket.send(
+              JSON.stringify({
+                type: 'ping',
+                ts: now,
+                rttMs: rttMsRef.current,
+              }),
+            );
           }, 4000);
         };
 
         socket.onmessage = (ev) => {
           if (cancelled) return;
+          lastPongReceivedAtRef.current = Date.now();
           if (ev.data instanceof ArrayBuffer) {
             const decoded = decodeLiveFramePacket(ev.data);
             if (!decoded) return;
@@ -787,7 +917,7 @@ export function PhoneRemoteView() {
             } else if (msg.type === 'revoked') {
               teardownRtc(false);
               socket.close();
-              clearAuthSession('Disconnected by host PC.');
+              clearAuthSession('Disconnected by host PC.', false);
             }
           } catch {
             // Ignore malformed JSON control frames
@@ -806,7 +936,11 @@ export function PhoneRemoteView() {
           if (cancelled) return;
           setWsConnected(false);
           if (ev.code === 4001) {
-            clearAuthSession('Disconnected by host PC.');
+            clearAuthSession('Disconnected by host PC.', false);
+            return;
+          }
+          // 4002 means this old socket was intentionally flushed by a 1-click Revive
+          if (ev.code === 4002) {
             return;
           }
           setWsFallbackActive(true);
@@ -829,30 +963,63 @@ export function PhoneRemoteView() {
       }
     };
 
-    const onVisibilityChange = () => {
+    const wakeAndSyncConnection = () => {
       if (cancelled || !tokenRef.current) return;
       const socket = wsRef.current;
-      const cfg = streamConfigRef.current;
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(
-          JSON.stringify({
-            type: 'stream_config',
-            paused: cfg.paused || Boolean(document.hidden),
-            forceFrame: !document.hidden && !rtcConnectedRef.current,
-          }),
-        );
-        if (document.hidden) {
-          teardownRtc(true);
-        } else if (!cfg.paused && !rtcConnectedRef.current) {
-          requestWebRtc(socket);
+      const stale = isRemoteSocketStale({
+        lastPingSentAtMs: lastPingSentAtRef.current,
+        lastPongReceivedAtMs: lastPongReceivedAtRef.current,
+        nowMs: Date.now(),
+        staleThresholdMs: 6500,
+      });
+      if (!socket || socket.readyState !== WebSocket.OPEN || stale) {
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          try {
+            socket.close(4003, 'Phone wake revive');
+          } catch {
+            // Ignore
+          }
         }
+        void reviveConnection({ silent: true });
+        return;
       }
+      const cfg = streamConfigRef.current;
+      socket.send(
+        JSON.stringify({
+          type: 'stream_config',
+          paused: cfg.paused || Boolean(document.hidden),
+          forceFrame: !document.hidden && !rtcConnectedRef.current && !cfg.paused,
+        }),
+      );
+      if (!cfg.paused && !rtcConnectedRef.current) {
+        requestWebRtc(socket);
+      }
+      void loadBootstrap();
+    };
+
+    const onVisibilityChange = () => {
+      if (cancelled || !tokenRef.current) return;
+      if (document.hidden) {
+        const socket = wsRef.current;
+        if (socket && socket.readyState === WebSocket.OPEN) {
+          socket.send(JSON.stringify({ type: 'stream_config', paused: true }));
+        }
+        teardownRtc(true);
+        return;
+      }
+      wakeAndSyncConnection();
+    };
+
+    const onOnlineOrFocus = () => {
       if (!document.hidden) {
-        void loadBootstrap();
+        wakeAndSyncConnection();
       }
     };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', onOnlineOrFocus);
+    window.addEventListener('focus', onOnlineOrFocus);
+    window.addEventListener('pageshow', onOnlineOrFocus);
     void loadBootstrap();
     void connectWs(false);
 
@@ -861,6 +1028,9 @@ export function PhoneRemoteView() {
       cleanupTimers();
       teardownRtc(false);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnlineOrFocus);
+      window.removeEventListener('focus', onOnlineOrFocus);
+      window.removeEventListener('pageshow', onOnlineOrFocus);
       setWsConnected(false);
       if (ws) {
         ws.onclose = null;
@@ -870,7 +1040,17 @@ export function PhoneRemoteView() {
         wsRef.current = null;
       }
     };
-  }, [authToken, remoteFetch, loadBootstrap, applyRuntimeEvent, clearAuthSession, teardownRtc, requestWebRtc]);
+  }, [
+    authToken,
+    wsReviveNonce,
+    remoteFetch,
+    loadBootstrap,
+    applyRuntimeEvent,
+    clearAuthSession,
+    teardownRtc,
+    requestWebRtc,
+    reviveConnection,
+  ]);
 
   // Fallback SSE stream (activates ONLY when WebSocket is unavailable)
   useEffect(() => {
@@ -1133,10 +1313,27 @@ export function PhoneRemoteView() {
     } catch {
       // Ignore network errors on sign-out
     }
-    clearAuthSession();
+    clearAuthSession(undefined, false);
   };
 
-  // Unpaired state: clean mobile pairing screen with 16px non-zooming inputs
+  const handleCopySessionCode = async (code: string) => {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+    } catch {
+      // Fallback for restricted clipboard contexts
+    }
+    setCopiedSessionCode(true);
+    setTimeout(() => setCopiedSessionCode(false), 1800);
+  };
+
+  const activeSessionCode = device?.sessionCode
+    ? formatRemoteSessionCode(device.sessionCode)
+    : lastSessionCode
+      ? formatRemoteSessionCode(lastSessionCode)
+      : null;
+
+  // Unpaired state: clean mobile pairing & session reconnect screen with 16px non-zooming inputs
   if (!authToken) {
     return (
       <div className="min-h-[100dvh] bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 flex flex-col items-center justify-center p-5">
@@ -1179,6 +1376,32 @@ export function PhoneRemoteView() {
             </div>
           )}
 
+          {lastSessionCode && (
+            <div className="rounded-xl bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.1] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                  <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Session Code Ready</span>
+                </div>
+                <span
+                  data-testid="unpaired-session-code"
+                  className="font-mono text-sm font-semibold tracking-wider text-zinc-950 dark:text-zinc-50"
+                >
+                  {formatRemoteSessionCode(lastSessionCode)}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={reviving}
+                onClick={() => void reviveConnection({ explicitSessionCode: lastSessionCode })}
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${reviving ? 'animate-spin' : ''}`} />
+                {reviving ? 'Reviving Session...' : '1-Click Revive Connection'}
+              </button>
+            </div>
+          )}
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1191,17 +1414,19 @@ export function PhoneRemoteView() {
                 htmlFor="remote-pair-code"
                 className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
               >
-                6-Digit Pairing Code
+                6-Digit Pairing Code or Session Code
               </label>
               <input
                 id="remote-pair-code"
                 type="text"
-                inputMode="numeric"
+                inputMode="text"
+                autoCapitalize="characters"
+                autoCorrect="off"
                 autoComplete="one-time-code"
-                placeholder="123456"
+                placeholder="123456 or ABCD-EFGH"
                 value={pairingCodeInput}
-                onChange={(e) => setPairingCodeInput(e.target.value)}
-                className="w-full min-h-[48px] px-3.5 py-2.5 text-center font-mono text-xl tracking-[0.3em] rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] focus:outline-none focus:border-zinc-900 dark:focus:border-white/40"
+                onChange={(e) => setPairingCodeInput(e.target.value.toUpperCase())}
+                className="w-full min-h-[48px] px-3.5 py-2.5 text-center font-mono text-lg tracking-[0.2em] uppercase rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] focus:outline-none focus:border-zinc-900 dark:focus:border-white/40"
               />
             </div>
 
@@ -1233,7 +1458,7 @@ export function PhoneRemoteView() {
           </form>
 
           <p className="text-[11px] text-zinc-500 text-center leading-relaxed">
-            Session clears automatically when you close this tab or tap Disconnect.
+            Use a 6-digit code from your PC, or reconnect anytime with your Session Code — even if your PC screen is off or locked.
           </p>
         </div>
       </div>
@@ -1623,6 +1848,78 @@ export function PhoneRemoteView() {
           </button>
         </div>
       </header>
+
+      {/* Compact Session Code & 1-Click Revive Bar (survives locked/off screens) */}
+      <div
+        data-testid="phone-session-bar"
+        className={`shrink-0 border-b px-3.5 py-1.5 flex items-center justify-between gap-2 text-xs ${
+          !wsConnected && !connectedSse
+            ? 'bg-amber-50/90 dark:bg-amber-500/10 border-amber-200/80 dark:border-amber-500/25'
+            : 'bg-zinc-50/90 dark:bg-[#0D0D10] border-zinc-200/70 dark:border-white/[0.06]'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <KeyRound className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+          <span className="text-[11px] text-zinc-500 shrink-0">Session</span>
+          <span
+            data-testid="phone-session-code"
+            className="font-mono text-xs font-semibold tracking-wider text-zinc-900 dark:text-zinc-100 truncate"
+          >
+            {activeSessionCode || '—'}
+          </span>
+          {activeSessionCode && (
+            <button
+              type="button"
+              onClick={() => void handleCopySessionCode(activeSessionCode)}
+              aria-label="Copy session code"
+              title="Copy session code to reconnect later"
+              className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70 dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors shrink-0"
+            >
+              {copiedSessionCode ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+          {boot?.pcScreenLocked && (
+            <span
+              data-testid="pc-locked-indicator"
+              className="hidden sm:inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300 shrink-0"
+            >
+              <Lock className="w-3 h-3" />
+              PC locked
+            </span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          data-testid="phone-revive-btn"
+          disabled={reviving}
+          onClick={() => void reviveConnection({ silent: false })}
+          aria-label="Revoke stale socket and revive connection"
+          title="Revoke stale connection & revive immediately (works even when screen is off or locked)"
+          className={`min-h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg text-[11px] font-semibold transition-colors shrink-0 ${
+            reviveFeedback
+              ? 'bg-emerald-600 text-white'
+              : !wsConnected && !connectedSse
+                ? 'bg-amber-600 text-white hover:bg-amber-700'
+                : 'border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.1]'
+          } disabled:opacity-50`}
+        >
+          <RefreshCw className={`w-3 h-3 ${reviving ? 'animate-spin' : ''}`} />
+          {reviving ? 'Reviving...' : reviveFeedback || 'Revive'}
+        </button>
+      </div>
+
+      {/* Subtle PC-Locked Notice on Narrow Portrait Screens */}
+      {boot?.pcScreenLocked && !isWideLayout && (
+        <div className="shrink-0 bg-amber-50/70 dark:bg-amber-500/10 border-b border-amber-200/70 dark:border-amber-500/20 px-3.5 py-1 flex items-center gap-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+          <Lock className="w-3 h-3 shrink-0" />
+          <span className="truncate">PC screen is off or locked · Chat &amp; 1-click revive stay active</span>
+        </div>
+      )}
 
       {/* Portrait Stream Toggle & Focus Mode Bar (hidden on wide/landscape layout) */}
       {!isWideLayout && (

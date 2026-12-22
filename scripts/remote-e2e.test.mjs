@@ -234,18 +234,72 @@ test(
     });
     assert.equal(csrfRes.status, 403);
 
-    // 14. Revoking device closes WS with 4001, emits peer_stop, and invalidates token
-    const wsClosed = new Promise((resolve) => ws.once('close', (code) => resolve(code)));
-    await fetch(`${base}/api/remote-admin/devices/${encodeURIComponent(pair.device.id)}`, {
-      method: 'DELETE',
+    // 13.5. 1-click Revive via Bearer token rotates token, flushes old WS with 4002, and accepts Session Code reconnect
+    assert.match(pair.device.sessionCode, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/);
+    const wsFlushed = new Promise((resolve) => ws.once('close', (code) => resolve(code)));
+    const reviveRes = await fetch(`${bridgeBase}/api/remote/revive`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
     });
-    assert.equal(await wsClosed, 4001);
-    assert.ok(hostSignals.some((s) => s.type === 'peer_stop' && s.peerId === reqSig.peerId));
+    const revived = await reviveRes.json();
+    assert.equal(reviveRes.status, 200);
+    assert.equal(revived.ok, true);
+    assert.equal(revived.revivedVia, 'token');
+    assert.notEqual(revived.token, token);
+    assert.equal(revived.device.sessionCode, pair.device.sessionCode);
+    assert.ok(revived.wsTicket?.ticket);
+    assert.equal(await wsFlushed, 4002);
 
-    const revokedBoot = await fetch(`${bridgeBase}/api/remote/bootstrap`, {
+    // Old Bearer token is immediately rejected after revive rotation
+    const oldTokenBoot = await fetch(`${bridgeBase}/api/remote/bootstrap`, {
       headers: { Authorization: `Bearer ${token}` },
     });
+    assert.equal(oldTokenBoot.status, 401);
+
+    // Reconnect using the phone's Session Code (even without Bearer token or active QR)
+    const codeReviveRes = await fetch(`${bridgeBase}/api/remote/revive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionCode: pair.device.sessionCode.toLowerCase().replace('-', '') }),
+    });
+    const codeRevived = await codeReviveRes.json();
+    assert.equal(codeReviveRes.status, 200);
+    assert.equal(codeRevived.ok, true);
+    assert.equal(codeRevived.revivedVia, 'session_code');
+    const activeToken = codeRevived.token;
+
+    // Open fresh WS with revived ticket so host revoke test below verifies 4001 termination
+    const ws2 = new WebSocket(
+      `ws://127.0.0.1:${bridgePort}/api/remote/ws?ticket=${encodeURIComponent(codeRevived.wsTicket.ticket)}`,
+    );
+    await new Promise((resolve, reject) => {
+      ws2.once('open', resolve);
+      ws2.once('error', reject);
+    });
+
+    // 14. Revoking device closes WS with 4001, invalidates token, and invalidates Session Code
+    const wsClosed = new Promise((resolve) => ws2.once('close', (code) => resolve(code)));
+    const revokeRepairRes = await fetch(
+      `${base}/api/remote-admin/devices/${encodeURIComponent(pair.device.id)}/revoke-revive`,
+      { method: 'POST' },
+    );
+    const revokeRepair = await revokeRepairRes.json();
+    assert.equal(revokeRepairRes.status, 200);
+    assert.match(revokeRepair.remote.pairingCode, /^\d{6}$/);
+    assert.equal(await wsClosed, 4001);
+
+    const revokedBoot = await fetch(`${bridgeBase}/api/remote/bootstrap`, {
+      headers: { Authorization: `Bearer ${activeToken}` },
+    });
     assert.equal(revokedBoot.status, 401);
+
+    const revokedCodeRevive = await fetch(`${bridgeBase}/api/remote/revive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionCode: pair.device.sessionCode }),
+    });
+    assert.equal(revokedCodeRevive.status, 401);
 
     // 15. Disabling Phone Remote shuts down LAN bridge cleanly
     await fetch(`${base}/api/remote-admin/disable`, { method: 'POST' });

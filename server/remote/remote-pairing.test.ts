@@ -127,4 +127,63 @@ describe('remote-pairing', () => {
     assert.equal(summarizeUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1)'), 'iPhone');
     assert.equal(summarizeUserAgent('Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro Build/AP3A)'), 'Android (Pixel 9 Pro)');
   });
+
+  it('issues formatted session codes, supports 1-click token & code revive, and blocks revive after revoke', async () => {
+    let fakeNow = 1_700_000_000_000;
+    const manager = new RemotePairingManager({
+      bridgePort: 3841,
+      now: () => fakeNow,
+    });
+    const state = await manager.enable();
+    const paired = manager.exchangePairingCode({
+      code: state.pairingCode!,
+      deviceLabel: 'Pixel Phone',
+      remoteIp: '192.168.1.40',
+    });
+    assert.equal(paired.ok, true);
+    if (!paired.ok) return;
+
+    // Pairing returns an 8-char formatted session code (XXXX-XXXX)
+    assert.match(paired.device.sessionCode, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/);
+
+    const revivedIds: string[] = [];
+    manager.on('device_revived', (id: string) => revivedIds.push(id));
+
+    // 1-click revive via Bearer token rotates token, emits device_revived, and invalidates old token
+    const revivedByToken = manager.reviveSessionByToken(paired.token, { remoteIp: '192.168.1.40' });
+    assert.equal(revivedByToken.ok, true);
+    if (!revivedByToken.ok) return;
+    assert.notEqual(revivedByToken.token, paired.token);
+    assert.equal(revivedByToken.device.sessionCode, paired.device.sessionCode);
+    assert.ok(revivedByToken.wsTicket.ticket.length >= 20);
+    assert.equal(manager.verifyBearerToken(paired.token), null);
+    assert.ok(manager.verifyBearerToken(revivedByToken.token));
+    assert.deepEqual(revivedIds, [paired.device.id]);
+
+    // 1-click revive via Session Code works even after pairing challenge expired (lowercase + no dash)
+    const compactCode = paired.device.sessionCode.replace('-', '').toLowerCase();
+    const revivedByCode = manager.exchangePairingCode({
+      code: compactCode,
+      remoteIp: '192.168.1.41',
+    });
+    assert.equal(revivedByCode.ok, true);
+    if (!revivedByCode.ok) return;
+    assert.equal(revivedByCode.revived, true);
+    assert.notEqual(revivedByCode.token, revivedByToken.token);
+    assert.equal(manager.verifyBearerToken(revivedByToken.token), null);
+    assert.ok(manager.verifyBearerToken(revivedByCode.token));
+
+    // PC 1-click Revoke & Re-pair invalidates session code AND mints a fresh pairing code
+    assert.equal(manager.revokeDeviceAndRotateCode(paired.device.id), true);
+    const afterRevoke = manager.reviveSessionByCode({
+      sessionCode: paired.device.sessionCode,
+      remoteIp: '192.168.1.41',
+    });
+    assert.equal(afterRevoke.ok, false);
+    if (!afterRevoke.ok) assert.equal(afterRevoke.status, 401);
+
+    const postState = await manager.getPublicState();
+    assert.ok(postState.pairingCode && /^\d{6}$/.test(postState.pairingCode));
+    assert.equal(postState.devices.length, 0);
+  });
 });

@@ -12,6 +12,7 @@ const PAIRING_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const SSE_TICKET_TTL_MS = 15 * 1000; // 15 seconds
 const EXCHANGE_WINDOW_MS = 60 * 1000; // 1 minute
 const EXCHANGE_MAX_ATTEMPTS_PER_IP = 10;
+const SESSION_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
 interface PendingPairingChallenge {
   qrToken: string;
@@ -22,6 +23,8 @@ interface PendingPairingChallenge {
 interface StoredRemoteSession {
   id: string;
   tokenHash: Buffer;
+  sessionCode: string;
+  sessionCodeHash: Buffer;
   label: string;
   userAgentSummary: string;
   pairedAt: string;
@@ -43,6 +46,21 @@ function constantTimeStringEqual(a: string, b: string): boolean {
   const hashA = sha256Buffer(a);
   const hashB = sha256Buffer(b);
   return crypto.timingSafeEqual(hashA, hashB);
+}
+
+function normalizeSessionCode(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[\s-]+/g, '')
+    .toUpperCase();
+}
+
+function generateFormattedSessionCode(): string {
+  let raw = '';
+  for (let i = 0; i < 8; i += 1) {
+    raw += SESSION_CODE_ALPHABET[crypto.randomInt(0, SESSION_CODE_ALPHABET.length)];
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4)}`;
 }
 
 export function isTailscaleIpv4(ip: string): boolean {
@@ -155,9 +173,9 @@ export interface RemotePairingManagerOptions {
 }
 
 /**
- * Manages secure QR & 6-digit code pairing, Bearer session token hashing and
- * timing-safe validation, per-IP rate limiting, and single-use SSE tickets
- * for OmniDesk Phone Remote Control.
+ * Manages secure QR & 6-digit code pairing, revocable per-session reconnect codes,
+ * Bearer session token hashing and timing-safe validation, per-IP rate limiting,
+ * and single-use SSE/WS tickets for OmniDesk Phone Remote Control.
  */
 export class RemotePairingManager extends EventEmitter {
   private bridgePort: number;
@@ -291,10 +309,66 @@ export class RemotePairingManager extends EventEmitter {
     return true;
   }
 
+  private clearTicketsForDevice(deviceId: string): void {
+    for (const [k, v] of this.sseTickets.entries()) {
+      if (v.deviceId === deviceId) this.sseTickets.delete(k);
+    }
+  }
+
+  private findSessionBySessionCode(rawCode: string): StoredRemoteSession | null {
+    const normalized = normalizeSessionCode(rawCode);
+    if (normalized.length !== 8) return null;
+    const candidateHash = sha256Buffer(normalized);
+    let matched: StoredRemoteSession | null = null;
+    for (const session of this.sessions.values()) {
+      if (
+        session.sessionCodeHash.length === candidateHash.length &&
+        crypto.timingSafeEqual(session.sessionCodeHash, candidateHash)
+      ) {
+        matched = session;
+      }
+    }
+    return matched;
+  }
+
+  private rotateExistingSession(
+    session: StoredRemoteSession,
+    params?: { deviceLabel?: string; remoteIp?: string; userAgent?: string },
+  ): { token: string; device: PairedRemoteDevice; wsTicket: { ticket: string; expiresAt: string } } {
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    session.tokenHash = sha256Buffer(rawToken);
+    session.lastSeenAt = new Date(this.nowFn()).toISOString();
+    if (params?.remoteIp) {
+      session.remoteIp = String(params.remoteIp).slice(0, 64);
+    }
+    const customLabel = String(params?.deviceLabel || '')
+      .trim()
+      .slice(0, 48);
+    if (customLabel) {
+      session.label = customLabel;
+    }
+    if (params?.userAgent) {
+      session.userAgentSummary = summarizeUserAgent(params.userAgent);
+    }
+
+    // Revoke any stale pending tickets and signal live hubs to flush stale half-open sockets
+    this.clearTicketsForDevice(session.id);
+    this.emit('device_revived', session.id);
+    this.emit('changed');
+
+    const wsTicket = this.issueSseTicket(session.id)!;
+    return {
+      token: rawToken,
+      device: this.toPublicDevice(session),
+      wsTicket,
+    };
+  }
+
   /**
-   * Exchanges a single-use QR token or 6-digit manual pairing code for a
-   * 256-bit Bearer session token. Enforces per-IP rate limiting and single-use
-   * invalidation on success.
+   * Exchanges a single-use QR token, 6-digit manual pairing code, OR an active
+   * device's 8-character Session Code (`XXXX-XXXX`) for a fresh 256-bit Bearer
+   * session token. Enforces per-IP rate limiting and single-use invalidation
+   * for pairing challenges.
    */
   exchangePairingCode(params: {
     code: string;
@@ -302,7 +376,7 @@ export class RemotePairingManager extends EventEmitter {
     userAgent?: string;
     remoteIp?: string;
   }):
-    | { ok: true; token: string; device: PairedRemoteDevice }
+    | { ok: true; token: string; device: PairedRemoteDevice; revived?: boolean }
     | { ok: false; status: number; error: string } {
     if (!this.enabled) {
       return {
@@ -321,15 +395,6 @@ export class RemotePairingManager extends EventEmitter {
       };
     }
 
-    const active = this.getActiveChallenge();
-    if (!active) {
-      return {
-        ok: false,
-        status: 401,
-        error: 'Pairing code expired. Generate a new QR code on your PC.',
-      };
-    }
-
     const normalized = String(params.code || '')
       .trim()
       .replace(/[\s-]+/g, '');
@@ -337,17 +402,44 @@ export class RemotePairingManager extends EventEmitter {
       return {
         ok: false,
         status: 400,
-        error: 'Enter the 6-digit pairing code or scan the QR code.',
+        error: 'Enter the 6-digit pairing code, Session Code, or scan the QR code.',
       };
     }
 
-    const matchedQr = constantTimeStringEqual(normalized, active.qrToken);
-    const matchedShort = constantTimeStringEqual(normalized, active.shortCode);
+    const active = this.getActiveChallenge();
+    const matchedQr = active ? constantTimeStringEqual(normalized, active.qrToken) : false;
+    const matchedShort = active ? constantTimeStringEqual(normalized, active.shortCode) : false;
+
     if (!matchedQr && !matchedShort) {
+      // Allow seamless reconnect via an active paired device's 8-char Session Code
+      // even when the 5-minute pairing code expired or the PC screen is off/locked.
+      const existingSession = this.findSessionBySessionCode(normalized);
+      if (existingSession) {
+        const rotated = this.rotateExistingSession(existingSession, {
+          deviceLabel: params.deviceLabel,
+          remoteIp,
+          userAgent: params.userAgent,
+        });
+        return {
+          ok: true,
+          token: rotated.token,
+          device: rotated.device,
+          revived: true,
+        };
+      }
+
+      if (!active) {
+        return {
+          ok: false,
+          status: 401,
+          error:
+            'Pairing code expired and no matching active Session Code was found. Generate a new QR code on your PC.',
+        };
+      }
       return {
         ok: false,
         status: 401,
-        error: 'Invalid pairing code. Check the code on your PC and try again.',
+        error: 'Invalid pairing or session code. Check the code and try again.',
       };
     }
 
@@ -357,6 +449,7 @@ export class RemotePairingManager extends EventEmitter {
 
     const rawToken = crypto.randomBytes(32).toString('hex');
     const id = `dev_${crypto.randomBytes(6).toString('hex')}`;
+    const sessionCode = generateFormattedSessionCode();
     const nowIso = new Date(this.nowFn()).toISOString();
     const uaSummary = summarizeUserAgent(params.userAgent);
     const customLabel = String(params.deviceLabel || '')
@@ -365,6 +458,8 @@ export class RemotePairingManager extends EventEmitter {
     const session: StoredRemoteSession = {
       id,
       tokenHash: sha256Buffer(rawToken),
+      sessionCode,
+      sessionCodeHash: sha256Buffer(normalizeSessionCode(sessionCode)),
       label: customLabel || uaSummary,
       userAgentSummary: uaSummary,
       pairedAt: nowIso,
@@ -379,6 +474,105 @@ export class RemotePairingManager extends EventEmitter {
       token: rawToken,
       device: this.toPublicDevice(session),
     };
+  }
+
+  /**
+   * 1-click revoke-and-revive for an authenticated paired phone: revokes the old
+   * Bearer token and stale sockets, mints a fresh 256-bit Bearer token + WS ticket,
+   * and keeps the phone connected even if the PC screen is off or locked.
+   */
+  reviveSessionByToken(
+    rawToken: string | null | undefined,
+    params?: { remoteIp?: string; userAgent?: string },
+  ):
+    | {
+        ok: true;
+        token: string;
+        device: PairedRemoteDevice;
+        wsTicket: { ticket: string; expiresAt: string };
+      }
+    | { ok: false; status: number; error: string } {
+    if (!this.enabled) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Phone Remote is currently disabled on the host PC.',
+      };
+    }
+    if (!rawToken || typeof rawToken !== 'string') {
+      return { ok: false, status: 401, error: 'Missing session token.' };
+    }
+    const trimmed = rawToken.trim();
+    if (trimmed.length < 32 || trimmed.length > 256) {
+      return { ok: false, status: 401, error: 'Invalid session token.' };
+    }
+    const candidateHash = sha256Buffer(trimmed);
+    for (const session of this.sessions.values()) {
+      if (
+        session.tokenHash.length === candidateHash.length &&
+        crypto.timingSafeEqual(session.tokenHash, candidateHash)
+      ) {
+        const rotated = this.rotateExistingSession(session, params);
+        return { ok: true, ...rotated };
+      }
+    }
+    return {
+      ok: false,
+      status: 401,
+      error: 'Session expired or revoked. Enter your Session Code or scan the QR code.',
+    };
+  }
+
+  /**
+   * 1-click revive using the phone's displayed 8-character Session Code (`XXXX-XXXX`).
+   * Rate-limited per IP, timing-safe verified, and immediately invalidated when the
+   * host PC revokes the device or disables Phone Remote.
+   */
+  reviveSessionByCode(params: {
+    sessionCode: string;
+    deviceLabel?: string;
+    remoteIp?: string;
+    userAgent?: string;
+  }):
+    | {
+        ok: true;
+        token: string;
+        device: PairedRemoteDevice;
+        wsTicket: { ticket: string; expiresAt: string };
+      }
+    | { ok: false; status: number; error: string } {
+    if (!this.enabled) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Phone Remote is currently disabled on the host PC.',
+      };
+    }
+
+    const remoteIp = String(params.remoteIp || 'local').slice(0, 64);
+    if (!this.checkExchangeRateLimit(remoteIp)) {
+      return {
+        ok: false,
+        status: 429,
+        error: 'Too many reconnect attempts. Wait one minute and try again.',
+      };
+    }
+
+    const matched = this.findSessionBySessionCode(params.sessionCode);
+    if (!matched) {
+      return {
+        ok: false,
+        status: 401,
+        error: 'Session code not found or revoked by host PC.',
+      };
+    }
+
+    const rotated = this.rotateExistingSession(matched, {
+      deviceLabel: params.deviceLabel,
+      remoteIp,
+      userAgent: params.userAgent,
+    });
+    return { ok: true, ...rotated };
   }
 
   /**
@@ -462,12 +656,21 @@ export class RemotePairingManager extends EventEmitter {
   revokeDevice(deviceId: string): boolean {
     const existed = this.sessions.delete(deviceId);
     if (existed) {
-      // Remove any pending SSE tickets belonging to this device
-      for (const [k, v] of this.sseTickets.entries()) {
-        if (v.deviceId === deviceId) this.sseTickets.delete(k);
-      }
+      this.clearTicketsForDevice(deviceId);
       this.emit('device_revoked', deviceId);
       this.emit('changed');
+    }
+    return existed;
+  }
+
+  /**
+   * 1-click PC-side Revoke & Re-pair: revokes the device's active session and
+   * immediately mints a fresh single-use QR + 6-digit pairing code.
+   */
+  revokeDeviceAndRotateCode(deviceId: string): boolean {
+    const existed = this.revokeDevice(deviceId);
+    if (this.enabled) {
+      this.rotatePairingChallenge();
     }
     return existed;
   }
@@ -484,6 +687,7 @@ export class RemotePairingManager extends EventEmitter {
       pairedAt: session.pairedAt,
       lastSeenAt: session.lastSeenAt,
       remoteIp: session.remoteIp,
+      sessionCode: session.sessionCode,
     };
   }
 

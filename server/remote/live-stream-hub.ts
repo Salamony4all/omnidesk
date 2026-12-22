@@ -75,6 +75,7 @@ export class RemoteLiveStreamHub {
   private disposed = false;
 
   private readonly onDeviceRevoked: (deviceId: string) => void;
+  private readonly onDeviceRevived: (deviceId: string) => void;
   private readonly onRuntimeSse: (payload: { type: string; data: unknown }) => void;
   private readonly onHostRtcSignal: (signal: RtcHostToServerMessage) => void;
 
@@ -93,6 +94,22 @@ export class RemoteLiveStreamHub {
           this.sendJson(client.ws, { type: 'revoked', reason: 'Disconnected by host PC.' });
           try {
             client.ws.close(4001, 'Disconnected by host PC');
+          } catch {
+            // Ignore already closing
+          }
+          this.clients.delete(client);
+        }
+      }
+      this.syncLoopState();
+    };
+
+    // Close stale half-open sockets with 4002 when a phone triggers 1-click Revive
+    this.onDeviceRevived = (deviceId: string) => {
+      for (const client of Array.from(this.clients)) {
+        if (client.device.id === deviceId) {
+          this.stopClientRtcPeer(client, 'revived');
+          try {
+            client.ws.close(4002, 'Session revived');
           } catch {
             // Ignore already closing
           }
@@ -172,6 +189,7 @@ export class RemoteLiveStreamHub {
     };
 
     this.pairing.on('device_revoked', this.onDeviceRevoked);
+    this.pairing.on('device_revived', this.onDeviceRevived);
     this.runtime.on('sse', this.onRuntimeSse);
     this.runtime.on('rtc_host_signal', this.onHostRtcSignal);
   }
@@ -649,13 +667,16 @@ export class RemoteLiveStreamHub {
 
       if (!frame) {
         this.unchangedStreak += 1;
+        const locked = this.runtime.getSystemActivity().screenLocked;
         for (const c of activeClients) {
           if (c.forceNextFrame) {
             c.forceNextFrame = false;
             this.sendJson(c.ws, {
               type: 'stream_notice',
-              code: 'unavailable',
-              message: 'Live screen preview is available when running on your Windows PC.',
+              code: locked ? 'screen_locked' : 'unavailable',
+              message: locked
+                ? 'PC screen is off or locked — chat and 1-click revive stay active until unlocked.'
+                : 'Live screen preview is available when running on your Windows PC.',
             });
           }
         }
@@ -749,6 +770,7 @@ export class RemoteLiveStreamHub {
       this.loopTimer = null;
     }
     this.pairing.off('device_revoked', this.onDeviceRevoked);
+    this.pairing.off('device_revived', this.onDeviceRevived);
     this.runtime.off('sse', this.onRuntimeSse);
     this.runtime.off('rtc_host_signal', this.onHostRtcSignal);
 

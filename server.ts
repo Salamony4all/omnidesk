@@ -606,6 +606,13 @@ export async function startOmniDeskServer(options?: {
     res.json({ ok: true, remote: state });
   });
 
+  app.post('/api/remote-admin/devices/:deviceId/revoke-revive', async (req: Request, res: Response) => {
+    const deviceId = String(req.params.deviceId || '');
+    remotePairing.revokeDeviceAndRotateCode(deviceId);
+    const state = await getRemoteAdminState(req, false);
+    res.json({ ok: true, remote: state });
+  });
+
   // Host Desktop Console -> Server WebRTC signaling relay (loopback/same-origin only)
   app.post('/api/remote-admin/rtc-signal', (req: Request, res: Response) => {
     const validated = validateHostRtcSignal(req.body);

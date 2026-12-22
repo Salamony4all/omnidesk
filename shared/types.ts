@@ -334,6 +334,7 @@ export interface PairedRemoteDevice {
   pairedAt: string;
   lastSeenAt: string;
   remoteIp: string;
+  sessionCode: string;
 }
 
 export interface TailscaleStatusInfo {

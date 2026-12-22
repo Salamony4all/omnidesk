@@ -222,6 +222,19 @@ export class OmniDeskRuntime extends EventEmitter {
   }
 
   /**
+   * Returns current OS idle/lock/sleep telemetry (safe defaults when running outside Electron).
+   */
+  getSystemActivity(): { idleSeconds: number; screenLocked: boolean; systemSuspended: boolean } {
+    return (
+      this.systemActivityProvider?.() ?? {
+        idleSeconds: 0,
+        screenLocked: false,
+        systemSuspended: false,
+      }
+    );
+  }
+
+  /**
    * Starts or stops the local RAM-only rolling screen buffer sampler (0 idle API tokens).
    * Uses adaptive backoff (3s -> 6s -> 10s) and pauses completely when the laptop is idle/locked.
    * Immediately clears all frames from RAM when disabled, hard-stopped, or under NO_VISION.

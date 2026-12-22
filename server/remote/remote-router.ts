@@ -84,7 +84,7 @@ export function createRemoteControlRouter(
     next();
   };
 
-  // Public (rate-limited) pairing exchange: single-use QR token or 6-digit code -> Bearer token
+  // Public (rate-limited) pairing exchange: single-use QR token, 6-digit code, or active Session Code -> Bearer token
   router.post('/pair/exchange', (req, res) => {
     const code = typeof req.body?.code === 'string' ? req.body.code : '';
     const deviceLabel = typeof req.body?.deviceLabel === 'string' ? req.body.deviceLabel : undefined;
@@ -104,14 +104,74 @@ export function createRemoteControlRouter(
       ok: true,
       token: outcome.token,
       device: outcome.device,
+      revived: Boolean(outcome.revived),
+    });
+  });
+
+  // 1-click Revoke & Revive connection: rotates the Bearer token, flushes stale sockets,
+  // and issues a fresh WS ticket — works even when the PC screen is off or locked.
+  // Accepts either the current Bearer token OR the paired device's Session Code (`XXXX-XXXX`).
+  router.post('/revive', (req, res) => {
+    const remoteIp = getClientIp(req);
+    const userAgent = req.header('user-agent') || undefined;
+    const bearer = extractBearerToken(req);
+    const rawSessionCode =
+      typeof req.body?.sessionCode === 'string'
+        ? req.body.sessionCode
+        : typeof req.body?.code === 'string'
+          ? req.body.code
+          : '';
+    const deviceLabel = typeof req.body?.deviceLabel === 'string' ? req.body.deviceLabel : undefined;
+
+    let outcome = bearer
+      ? pairing.reviveSessionByToken(bearer, { remoteIp, userAgent })
+      : null;
+    let revivedVia: 'token' | 'session_code' = 'token';
+
+    if ((!outcome || !outcome.ok) && rawSessionCode.trim()) {
+      outcome = pairing.reviveSessionByCode({
+        sessionCode: rawSessionCode,
+        deviceLabel,
+        remoteIp,
+        userAgent,
+      });
+      revivedVia = 'session_code';
+    }
+
+    if (!outcome) {
+      res.status(401).json({
+        ok: false,
+        error: pairing.isEnabled()
+          ? 'Enter your Session Code or scan the QR code on your PC to reconnect.'
+          : 'Phone Remote is disabled on the host PC.',
+      });
+      return;
+    }
+
+    if (!outcome.ok) {
+      res.status(outcome.status).json({ ok: false, error: outcome.error });
+      return;
+    }
+
+    const activity = runtime.getSystemActivity();
+    res.json({
+      ok: true,
+      revivedVia,
+      token: outcome.token,
+      device: outcome.device,
+      wsTicket: outcome.wsTicket,
+      pcScreenLocked: activity.screenLocked,
+      pcSuspended: activity.systemSuspended,
     });
   });
 
   // Public status check so the pairing screen knows if remote is enabled (no secrets leaked)
   router.get('/status', (_req, res) => {
+    const activity = runtime.getSystemActivity();
     res.json({
       enabled: pairing.isEnabled(),
       environment: runtime.windowsDriver.getRuntimeMode(),
+      pcScreenLocked: activity.screenLocked,
     });
   });
 
@@ -166,8 +226,16 @@ export function createRemoteControlRouter(
       }
     };
 
+    const onDeviceRevived = (revivedId: string) => {
+      if (revivedId === device.id) {
+        sendEvent('revived', { reason: 'Session refreshed.' });
+        res.end();
+      }
+    };
+
     runtime.on('sse', onRuntimeEvent);
     pairing.on('device_revoked', onDeviceRevoked);
+    pairing.on('device_revived', onDeviceRevived);
 
     const heartbeat = setInterval(() => {
       if (!res.writableEnded) {
@@ -179,12 +247,14 @@ export function createRemoteControlRouter(
       clearInterval(heartbeat);
       runtime.off('sse', onRuntimeEvent);
       pairing.off('device_revoked', onDeviceRevoked);
+      pairing.off('device_revived', onDeviceRevived);
     });
   });
 
   // Scoped bootstrap payload for mobile remote console (zero secrets/keys)
   router.get('/bootstrap', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
     const boot = runtime.getBootstrapState();
+    const activity = runtime.getSystemActivity();
     const activeSession =
       boot.sessions.find((s) => s.id === boot.activeSessionId) ?? boot.sessions[0] ?? null;
 
@@ -196,6 +266,8 @@ export function createRemoteControlRouter(
       activeModel: boot.providers.activeModel,
       activeProvider: boot.providers.activeProvider,
       noVision: boot.settings.noVision,
+      pcScreenLocked: activity.screenLocked,
+      pcSuspended: activity.systemSuspended,
       safetyPolicy: boot.arbiter.safetyPolicy,
       arbiter: boot.arbiter,
       activeSessionTitle: activeSession?.title ?? 'Session',
@@ -228,6 +300,9 @@ export function createRemoteControlRouter(
       });
 
       if (!frame) {
+        if (runtime.getSystemActivity().screenLocked) {
+          res.setHeader('X-OmniDesk-Screen-State', 'locked');
+        }
         res.status(204).end();
         return;
       }

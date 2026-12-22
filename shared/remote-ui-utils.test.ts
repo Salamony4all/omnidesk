@@ -2,9 +2,13 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   clampPanOffset,
+  classifyRemoteCodeInput,
   computeNextScreenToggleState,
   computeRemoteScreenPollMs,
   computeZoomedTapNormCoords,
+  formatRemoteSessionCode,
+  isRemoteSocketStale,
+  normalizeRemoteCodeInput,
   QUICK_REMOTE_HOTKEYS,
   resolveRemoteTransportBadge,
   shouldProactivelyMinimizeForPrompt,
@@ -195,6 +199,34 @@ describe('remote-ui-utils', () => {
       portraitPane: 'chat',
       fullscreenScreen: false,
     });
+  });
+
+  it('normalizes, formats, and classifies 6-digit pairing PINs vs 8-char session reconnect codes', () => {
+    assert.equal(normalizeRemoteCodeInput(' abcd - efgh '), 'ABCDEFGH');
+    assert.equal(formatRemoteSessionCode('k7p4m9x2'), 'K7P4-M9X2');
+    assert.equal(classifyRemoteCodeInput(''), 'empty');
+    assert.equal(classifyRemoteCodeInput('123 456'), 'pairing_pin');
+    assert.equal(classifyRemoteCodeInput('k7p4-m9x2'), 'session_code');
+    assert.equal(classifyRemoteCodeInput('a1b2c3d4e5f67890a1b2c3d4e5f67890'), 'qr_token');
+  });
+
+  it('detects stale half-open WebSockets when pings stop receiving pongs after phone lock', () => {
+    assert.equal(
+      isRemoteSocketStale({ lastPingSentAtMs: 0, lastPongReceivedAtMs: 0, nowMs: 20_000 }),
+      false,
+    );
+    assert.equal(
+      isRemoteSocketStale({ lastPingSentAtMs: 10_000, lastPongReceivedAtMs: 10_120, nowMs: 25_000 }),
+      false,
+    );
+    assert.equal(
+      isRemoteSocketStale({ lastPingSentAtMs: 10_000, lastPongReceivedAtMs: 9_000, nowMs: 15_000 }),
+      false,
+    );
+    assert.equal(
+      isRemoteSocketStale({ lastPingSentAtMs: 10_000, lastPongReceivedAtMs: 9_000, nowMs: 19_000 }),
+      true,
+    );
   });
 });
 
