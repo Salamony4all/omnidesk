@@ -1908,10 +1908,10 @@ export function PhoneRemoteView() {
   // Unpaired state: clean mobile pairing & session reconnect screen with 16px non-zooming inputs
   if (!authToken) {
     return (
-      <div className="min-h-[100dvh] bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 flex flex-col">
+      <div className="min-h-[100dvh] w-full max-w-full overflow-x-hidden bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
         <OfflineIndicator />
-        <div className="flex-1 flex flex-col items-center justify-center p-5">
-        <div className="w-full max-w-sm bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.08] rounded-2xl p-6 shadow-xs space-y-5">
+        <div className="flex-1 flex flex-col items-center justify-center p-5 min-w-0">
+        <div className="w-full max-w-sm min-w-0 bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.08] rounded-2xl p-6 shadow-xs space-y-5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 flex items-center justify-center shrink-0">
@@ -2000,7 +2000,7 @@ export function PhoneRemoteView() {
                 placeholder="123456 or ABCD-EFGH"
                 value={pairingCodeInput}
                 onChange={(e) => setPairingCodeInput(e.target.value.toUpperCase())}
-                className="w-full min-h-[48px] px-3.5 py-2.5 text-center font-mono text-lg tracking-[0.2em] uppercase rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] focus:outline-none focus:border-zinc-900 dark:focus:border-white/40"
+                className="w-full min-w-0 max-w-full min-h-[48px] px-3 py-2.5 text-center font-mono text-base tracking-[0.08em] uppercase rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] focus:outline-none focus:border-zinc-900 dark:focus:border-white/40"
               />
             </div>
 
@@ -2018,7 +2018,7 @@ export function PhoneRemoteView() {
                 placeholder="My Phone"
                 value={deviceLabelInput}
                 onChange={(e) => setDeviceLabelInput(e.target.value)}
-                className="w-full min-h-[44px] px-3.5 py-2 text-base rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] focus:outline-none focus:border-zinc-900 dark:focus:border-white/40"
+                className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2 text-base rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] focus:outline-none focus:border-zinc-900 dark:focus:border-white/40"
               />
             </div>
 
@@ -2552,12 +2552,12 @@ export function PhoneRemoteView() {
       data-testid="phone-remote-root"
       data-stream-transport={streamTransport}
       data-screen-streaming={screenStreaming ? 'on' : 'off'}
-      className="h-[100dvh] flex flex-col bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 overflow-hidden"
+      className="h-[100dvh] w-full max-w-full flex flex-col bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 overflow-hidden pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
     >
       <OfflineIndicator />
       {/* Compact Sticky Mobile Header */}
-      <header className="shrink-0 bg-white dark:bg-[#111114] border-b border-zinc-200/80 dark:border-white/[0.08] px-3.5 py-2 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="shrink-0 bg-white dark:bg-[#111114] border-b border-zinc-200/80 dark:border-white/[0.08] px-3.5 py-2 flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <span
             className={`w-2.5 h-2.5 rounded-full shrink-0 ${
               hardStopped
@@ -2570,7 +2570,7 @@ export function PhoneRemoteView() {
           />
           <div className="min-w-0">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xs font-semibold truncate">OmniDesk Remote</span>
+              <span className="text-xs font-semibold whitespace-nowrap">OmniDesk Remote</span>
               {isWideLayout && (
                 <span
                   data-testid="remote-header-transport"

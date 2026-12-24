@@ -48,9 +48,12 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             : 'px-3.5 py-2 text-xs bg-teal-600 hover:bg-teal-500 text-white shadow-sm'
         } ${className}`}
         title="Install OmniDesk Remote onto your phone Home Screen"
+        aria-label="Install OmniDesk Remote"
       >
         <Download className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
-        <span>{compact ? 'Install' : 'Install on Phone'}</span>
+        <span className={compact ? 'hidden min-[420px]:inline' : undefined}>
+          {compact ? 'Install' : 'Install on Phone'}
+        </span>
       </button>
 
       {showGuide && (

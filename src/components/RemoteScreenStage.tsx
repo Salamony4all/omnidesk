@@ -1047,7 +1047,7 @@ export function RemoteScreenStage({
       <div
         role="dialog"
         aria-label="Fullscreen PC Remote Screen"
-        className="fixed inset-0 z-50 bg-zinc-950 text-zinc-100 flex flex-col p-3 gap-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        className="fixed inset-0 z-50 bg-zinc-950 text-zinc-100 flex flex-col p-3 gap-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]"
       >
         <div className="shrink-0 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0 text-xs">

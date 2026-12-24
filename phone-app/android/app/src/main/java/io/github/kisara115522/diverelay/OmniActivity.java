@@ -36,6 +36,11 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.journeyapps.barcodescanner.ScanContract;
 import com.journeyapps.barcodescanner.ScanOptions;
@@ -85,6 +90,13 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private Button btnMode;
     private TextView modePill;
     private View topBar;
+    private View header;
+    private View modeBar;
+    private View rootView;
+    private int insetLeft;
+    private int insetTop;
+    private int insetRight;
+    private int insetBottom;
     private Button btnScreenAction;
     private Button btnZoomInTop;
     private Button btnZoomFitTop;
@@ -141,8 +153,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_omni);
         bindViews();
+        installSystemInsets();
         surfaceView.getHolder().addCallback(this);
         rendererThread = new Thread(new Renderer(), "omni-renderer");
         rendererRunning = true;
@@ -202,6 +216,9 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         btnMode = findViewById(R.id.btnMode);
         modePill = findViewById(R.id.modePill);
         topBar = findViewById(R.id.topBar);
+        header = findViewById(R.id.header);
+        modeBar = findViewById(R.id.modeBar);
+        rootView = findViewById(R.id.omniRoot);
         btnScreenAction = findViewById(R.id.btnScreenAction);
         btnZoomInTop = findViewById(R.id.btnZoomInTop);
         btnZoomFitTop = findViewById(R.id.btnZoomFitTop);
@@ -444,6 +461,50 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         pairError.setText(reason == null ? "" : reason);
     }
 
+    private void installSystemInsets() {
+        if (rootView == null) return;
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        WindowInsetsControllerCompat bars = WindowCompat.getInsetsController(getWindow(), rootView);
+        if (bars != null) {
+            bars.setAppearanceLightStatusBars(false);
+            bars.setAppearanceLightNavigationBars(false);
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(rootView, (view, windowInsets) -> {
+            Insets system = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+            insetLeft = system.left;
+            insetTop = system.top;
+            insetRight = system.right;
+            insetBottom = Math.max(system.bottom, ime.bottom);
+            applyRootPadding();
+            return windowInsets;
+        });
+        ViewCompat.requestApplyInsets(rootView);
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void applyRootPadding() {
+        if (rootView == null) return;
+        boolean chatVisible = chatWebView != null && chatWebView.getVisibility() == View.VISIBLE;
+        int extra = chatVisible ? 0 : dp(12);
+        rootView.setPadding(
+                insetLeft + extra,
+                insetTop + extra,
+                insetRight + extra,
+                insetBottom + extra);
+    }
+
+    private void showNativeChrome(boolean visible) {
+        int visibility = visible ? View.VISIBLE : View.GONE;
+        if (header != null) header.setVisibility(visibility);
+        if (statusText != null) statusText.setVisibility(visibility);
+    }
+
     private void showPairingBar() {
         pairingBar.setVisibility(View.VISIBLE);
         if (taskPanel != null) taskPanel.setVisibility(View.GONE);
@@ -451,10 +512,13 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         videoContainer.setVisibility(View.GONE);
         controls.setVisibility(View.GONE);
         chatWebView.setVisibility(View.GONE);
+        showNativeChrome(true);
         btnMode.setEnabled(false);
         btnMode.setText("Pair to begin");
+        if (modeBar != null) modeBar.setVisibility(View.GONE);
         updateModePill("Pair");
         if (topBar != null) topBar.setVisibility(View.GONE);
+        applyRootPadding();
     }
 
     private void hidePairingBar() {
@@ -493,11 +557,14 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         videoContainer.setVisibility(View.GONE);
         controls.setVisibility(View.GONE);
         chatWebView.setVisibility(View.VISIBLE);
+        showNativeChrome(false);
+        if (topBar != null) topBar.setVisibility(View.GONE);
         btnMode.setEnabled(true);
         btnMode.setText("Native screen");
+        if (modeBar != null) modeBar.setVisibility(View.VISIBLE);
         updateModePill("Chat");
-        updateScreenAction();
         statusText.setText("Chat with Omni");
+        applyRootPadding();
         if (!chatWebLoaded) {
             loadChatWeb();
             chatWebLoaded = true;
@@ -516,11 +583,14 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         videoContainer.setVisibility(View.VISIBLE);
         controls.setVisibility(View.VISIBLE);
         chatWebView.setVisibility(View.GONE);
+        showNativeChrome(true);
+        if (modeBar != null) modeBar.setVisibility(View.GONE);
         btnMode.setEnabled(true);
         btnMode.setText("Chat with Omni");
         updateModePill("Native");
         updateScreenAction();
         statusText.setText("Native screen");
+        applyRootPadding();
         if (link == null || !link.isOpen()) {
             startLink(baseUrl, token);
         }

@@ -1,4 +1,13 @@
-## OmniDesk MCP v2.0.3
+## OmniDesk MCP v2.0.4
+
+### Phone chat layout and Android 0.5.3
+
+- **Phone chat clears the top bar:** Paired chat no longer stacks the native OmniDesk header and Show screen above the Phone Remote header. The chat, model picker, session code, and action stream start below the status bar.
+- **Bottom bar holds Native screen:** The unused band under the composer is now the Native screen button, with padding above the navigation bar and the keyboard.
+- **Android 0.5.3 APKs:** The v2.0.4 release includes `OmniDeskPhone-0.5.3-omni-release.apk` and `OmniDeskPhone-0.5.3-omni-debug.apk`. Connect → Phone Remote downloads the 0.5.3 release APK.
+- **Updater feed:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.4.exe`, so installed v2.0.3 builds can fetch this release.
+
+### Included from v2.0.3
 
 ### QR session code, phone action throbber, and Android 0.5.2
 
@@ -61,8 +70,8 @@
 
 ### Update on Windows
 
-**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup and displays an **Update available** banner in the Console (and in the Windows System Tray menu). Click **Download Update**, wait for download completion, then click **Restart & Install**—or check manually anytime in **Settings → Updates & Shell → Check Updates**. All settings, encrypted provider keys, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.3.exe`.
+**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup and displays an **Update available** banner in the Console (and in the Windows System Tray menu). Click **Download Update**, wait for download completion, then click **Restart & Install**—or check manually anytime in **Settings → Updates & Shell → Check Updates**. All settings, encrypted provider keys, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.4.exe`.
 
-**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.3.exe`.
+**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.4.exe`.
 
 **Verify checksums** — Compare SHA-256 hashes against `SHA256SUMS.txt` attached to this release.
