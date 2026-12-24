@@ -133,9 +133,14 @@ test('WindowsDesktopDriver uses native capture provider without PowerShell', asy
   });
 
   assert.equal(calls, 1);
-  assert.equal(snap.activeWindow, 'Visual Studio Code');
-  assert.equal(snap.windows.length, 1);
   assert.equal(snap.screenshotDataUrl, 'data:image/jpeg;base64,ZmFrZQ==');
+  assert.equal(snap.uiTree.length, 0);
+  if (process.platform !== 'win32') {
+    assert.equal(snap.activeWindow, 'Visual Studio Code');
+    assert.equal(snap.windows.length, 1);
+  } else {
+    assert.ok(snap.windows.length >= 1);
+  }
   assert.deepEqual(snap.resolution, { width: 1920, height: 1080 });
 
   let requestedFormat: string | undefined;
@@ -157,6 +162,41 @@ test('WindowsDesktopDriver uses native capture provider without PowerShell', asy
   });
   assert.equal(requestedFormat, 'png');
   assert.equal(pngSnap.screenshotDataUrl, 'data:image/png;base64,ZmFrZQ==');
+  driver.dispose();
+});
+
+test('window list includes minimized Win32 windows when the UI tree is omitted', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  const driver = new WindowsDesktopDriver();
+  driver.setNativeCaptureProvider(async () => ({
+    activeWindow: 'Native Only',
+    windows: [
+      {
+        title: 'Native Only',
+        processName: 'window',
+        pid: 0,
+        handle: 'window:1',
+        className: 'ElectronDesktopSource',
+        focused: true,
+      },
+    ],
+    resolution: { width: 1920, height: 1080 },
+  }));
+  try {
+    const snap = await driver.getDesktopState({
+      include_ui_tree: false,
+      include_screenshot: false,
+      include_windows: true,
+    });
+    assert.equal(snap.uiTree.length, 0);
+    assert.ok(
+      snap.windows.some((window) => window.title !== 'Native Only'),
+      'expected the Win32 inspector to replace the native window list',
+    );
+  } finally {
+    driver.dispose();
+  }
 });
 
 test('formatPowershellError translates Defender AMSI ScriptContainedMaliciousContent into clear guidance', () => {

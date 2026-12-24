@@ -15,10 +15,10 @@ stream, input, voice and target-swap protocols; it does not define a new remote 
 | `dist/OmniDeskPhone-0.5.1-omni-debug.apk` | 14,977,171 | `59c9dcfb0aa18710534900a79c23c1c8781d4261a4883ab3ed5a83246c28e8f5` | Android debug key; allows cleartext LAN HTTP for testing |
 | `dist/OmniDeskPhone-0.5.1-omni-release.apk` | 12,376,919 | `b86ae021f2e7c7a4cc0b5a2dfcd7d36d353b51e902f95529c6a45810809d4de1` | Demo release key (`android/release.keystore`); LAN HTTP and HTTPS tunnel pairing |
 
-The v2.0.1 GitHub release attaches these APKs:
+The v2.0.2 GitHub release attaches these APKs:
 
-- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.1/OmniDeskPhone-0.5.1-omni-release.apk`
-- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.1/OmniDeskPhone-0.5.1-omni-debug.apk`
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.2/OmniDeskPhone-0.5.1-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.2/OmniDeskPhone-0.5.1-omni-debug.apk`
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before
@@ -70,8 +70,8 @@ The debug build is auto-signed. The unsigned release is
 `app/build/outputs/apk/release/app-release-unsigned.apk`; sign it with the demo
 keystore (see `SIGNING.md`) or your own release key. The debug build uses the
 cleartext-overlay manifest (`app/src/debug/AndroidManifest.xml` +
-`app/src/debug/res/xml/network_debug.xml`) for LAN HTTP testing; the release uses the
-secure `network.xml`.
+`app/src/debug/res/xml/network_debug.xml`) for LAN HTTP testing. The release
+`network.xml` also allows LAN HTTP pairing.
 
 The app sources are `OmniActivity.java` (UI/pairing/controls/mic/voice), `OmniLink.java`
 (WS frames/input/acks/target/lock) and `OmniPairing.java` (encrypted token storage and

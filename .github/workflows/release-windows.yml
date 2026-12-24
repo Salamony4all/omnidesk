@@ -48,16 +48,24 @@ jobs:
           GH_REPO: ${{ github.event.repository.name }}
         run: npm run dist:publish
 
-      - name: Generate SHA256SUMS.txt and publish GitHub Release notes
+      - name: Attach Android APKs, write SHA256SUMS.txt, and publish release notes
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = (Get-Content -Raw desktop/package.json | ConvertFrom-Json).version
           $tag = "v$version"
-          $exeFiles = Get-ChildItem -Path release -Filter *.exe | Sort-Object Name
-          if ($exeFiles.Count -gt 0) {
-            $lines = foreach ($file in $exeFiles) {
+          $apkFiles = @(Get-ChildItem -Path phone-app/release-assets -Filter *.apk | Sort-Object Name)
+          if ($apkFiles.Count -lt 2) {
+            throw "Expected debug and release APKs in phone-app/release-assets, found $($apkFiles.Count)."
+          }
+          foreach ($apk in $apkFiles) {
+            gh release upload $tag $apk.FullName --clobber
+          }
+          $exeFiles = @(Get-ChildItem -Path release -Filter *.exe | Sort-Object Name)
+          $hashed = @($exeFiles + $apkFiles)
+          if ($hashed.Count -gt 0) {
+            $lines = foreach ($file in $hashed) {
               $hash = (Get-FileHash -Path $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
               "$hash  $($file.Name)"
             }
@@ -76,4 +84,5 @@ jobs:
             release/*.exe
             release/latest.yml
             release/SHA256SUMS.txt
+            phone-app/release-assets/*.apk
           if-no-files-found: error

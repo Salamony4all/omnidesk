@@ -1,4 +1,13 @@
-## OmniDesk MCP v2.0.1
+## OmniDesk MCP v2.0.2
+
+### Minimized window list, release APKs, and updater feed
+
+- **Minimized windows stay listed:** Desktop inspection that requests windows without the UI tree now uses the Win32 window list, so minimized taskbar apps remain visible.
+- **Android APKs attached by the release workflow:** The v2.0.2 release includes `OmniDeskPhone-0.5.1-omni-release.apk` and `OmniDeskPhone-0.5.1-omni-debug.apk`.
+- **Checksums cover the APKs:** `SHA256SUMS.txt` includes the Windows executables and both APKs.
+- **Updater feed:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.2.exe`, so installed v2.0.1 builds can fetch this release.
+
+### Included from v2.0.1
 
 ### Phone Scan QR, LAN pairing, and LAN-then-tunnel fallback
 
@@ -41,8 +50,8 @@
 
 ### Update on Windows
 
-**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup and displays an **Update available** banner in the Console (and in the Windows System Tray menu). Click **Download Update**, wait for download completion, then click **Restart & Install**—or check manually anytime in **Settings → Updates & Shell → Check Updates**. All settings, encrypted provider keys, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.1.exe`.
+**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup and displays an **Update available** banner in the Console (and in the Windows System Tray menu). Click **Download Update**, wait for download completion, then click **Restart & Install**—or check manually anytime in **Settings → Updates & Shell → Check Updates**. All settings, encrypted provider keys, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.2.exe`.
 
-**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.1.exe`.
+**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.2.exe`.
 
 **Verify checksums** — Compare SHA-256 hashes against `SHA256SUMS.txt` attached to this release.

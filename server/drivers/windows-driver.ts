@@ -752,13 +752,15 @@ export class WindowsDesktopDriver {
       let windows = native.windows;
       let activeWindow = native.activeWindow || 'Desktop';
 
-      // Optionally enrich with Windows UIAutomation tree if requested on Windows,
-      // using the warm persistent worker first and never failing if PowerShell is blocked.
-      if (includeUiTree && this.runtimeMode !== 'unix-host') {
+      // Native desktopCapturer omits minimized windows. Refresh the Win32 window
+      // list whenever windows are requested, and load the UI tree only when asked.
+      // PowerShell failures keep the native screenshot and native window list.
+      const includeWindows = args.include_windows !== false;
+      if ((includeUiTree || includeWindows) && this.runtimeMode !== 'unix-host') {
         try {
           const inspectPayload = {
             window_title: args.window_title ?? null,
-            include_ui_tree: true,
+            include_ui_tree: includeUiTree,
             include_screenshot: false,
           };
           let parsed = await this.tryWorkerCall<Record<string, unknown>>(
@@ -783,17 +785,19 @@ export class WindowsDesktopDriver {
             );
             parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
           }
-          uiTree = sanitizeUiNodesForPasswords(
-            Array.isArray(parsed.uiTree) ? (parsed.uiTree as DesktopSnapshot['uiTree']) : [],
-          );
-          if (Array.isArray(parsed.windows) && parsed.windows.length > 0) {
+          if (includeUiTree) {
+            uiTree = sanitizeUiNodesForPasswords(
+              Array.isArray(parsed.uiTree) ? (parsed.uiTree as DesktopSnapshot['uiTree']) : [],
+            );
+          }
+          if (includeWindows && Array.isArray(parsed.windows) && parsed.windows.length > 0) {
             windows = parsed.windows as WindowInfo[];
           }
           if (typeof parsed.activeWindow === 'string' && parsed.activeWindow.trim()) {
             activeWindow = parsed.activeWindow;
           }
         } catch {
-          // Graceful degradation: native screenshot + open windows remain intact even if PowerShell UIA is blocked
+          // Graceful degradation: native screenshot + native windows remain intact if the Win32 inspector is blocked
         }
       }
 
