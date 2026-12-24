@@ -221,7 +221,11 @@ public final class OmniPairing {
                     if (eq <= 0) continue;
                     String key = part.substring(0, eq);
                     String value = decode(part.substring(eq + 1));
-                    if (code == null && (key.equals("pair") || key.equals("code") || key.equals("session"))) {
+                    if (key.equals("pair") || key.equals("session")) {
+                        // The one-time QR token, or a session code, wins over the 6-digit code
+                        // that the same QR also carries for manual fallback.
+                        code = value;
+                    } else if (code == null && key.equals("code")) {
                         code = value;
                     } else if (key.equals("lan")) {
                         lan = normalizeBase(value);
@@ -301,8 +305,12 @@ public final class OmniPairing {
                 throw new IOException(json.optString("error", "Pairing failed (HTTP " + response.code() + ")"));
             }
             String token = json.getString("token");
-            save(context, base, token, label);
             String sessionCode = json.optString("sessionCode", "");
+            if (sessionCode.isEmpty()) {
+                JSONObject device = json.optJSONObject("device");
+                if (device != null) sessionCode = device.optString("sessionCode", "");
+            }
+            save(context, base, token, sessionCode, label);
             return new PairResult(token, base, sessionCode, json.optBoolean("revived", false));
         } catch (IOException e) {
             throw e;
@@ -350,6 +358,34 @@ public final class OmniPairing {
         } catch (Exception ignored) {
         }
         return scheme + rest + "/api/remote/ws?ticket=" + encoded;
+    }
+
+    public static JSONObject fetchBootstrap(String baseUrl, String token) throws IOException, JSONException {
+        String base = normalizeBase(baseUrl);
+        if (base == null) throw new IOException("Invalid PC address.");
+        if (token == null || token.isEmpty()) throw new IOException("Not paired.");
+        Request request = new Request.Builder()
+                .url(base + "/api/remote/bootstrap")
+                .header("Authorization", "Bearer " + token)
+                .get()
+                .build();
+        try (Response response = HTTP.newCall(request).execute()) {
+            String text = response.body() == null ? "" : response.body().string();
+            JSONObject json;
+            try {
+                json = new JSONObject(text);
+            } catch (Exception e) {
+                throw new IOException("HTTP " + response.code() + ": " + shortText(text));
+            }
+            if (!response.isSuccessful() || !json.optBoolean("ok", false)) {
+                throw new IOException(json.optString("error", "Could not read session status (HTTP " + response.code() + ")"));
+            }
+            return json;
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("Could not read session status: " + e.getMessage(), e);
+        }
     }
 
     public static JSONObject setTarget(Context context, String baseUrl, String token, String target) throws IOException, JSONException {

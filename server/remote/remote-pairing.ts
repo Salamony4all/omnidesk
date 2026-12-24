@@ -839,7 +839,7 @@ export class RemotePairingManager extends EventEmitter {
     const tunnelInterface = interfaces.find((item) => item.kind === 'tunnel');
     const pairingUrl = active
       ? appendPairingEndpoints(
-          `${hostUrl}/remote?pair=${encodeURIComponent(active.qrToken)}`,
+          `${hostUrl}/remote?pair=${encodeURIComponent(active.qrToken)}&code=${encodeURIComponent(active.shortCode)}`,
           lanInterface?.url,
           tunnelInterface?.url,
         )

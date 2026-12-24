@@ -109,6 +109,7 @@ export function createRemoteControlRouter(
     res.json({
       ok: true,
       token: outcome.token,
+      sessionCode: outcome.device.sessionCode,
       device: outcome.device,
       revived: Boolean(outcome.revived),
     });

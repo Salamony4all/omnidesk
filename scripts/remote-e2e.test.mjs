@@ -29,11 +29,11 @@ test(
     const port = srv.httpServer.address().port;
     const base = `http://127.0.0.1:${port}`;
 
-    // 1. Bootstrap reports v2.0.2
+    // 1. Bootstrap reports v2.0.3
     const bootRes = await fetch(`${base}/api/bootstrap`);
     const boot = await bootRes.json();
     assert.equal(bootRes.status, 200);
-    assert.equal(boot.version, '2.0.2');
+    assert.equal(boot.version, '2.0.3');
     assert.equal(boot.controlTarget?.activeTarget, 'pc');
 
     // 2. Unauthenticated remote endpoints reject with 401
@@ -87,6 +87,8 @@ test(
     assert.equal(pairRes.status, 200);
     assert.equal(pair.ok, true);
     assert.ok(typeof pair.token === 'string' && pair.token.length >= 32);
+    assert.match(String(pair.sessionCode || ''), /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/);
+    assert.equal(pair.sessionCode, pair.device.sessionCode);
     const token = pair.token;
 
     // 7. Reusing the same pairing code fails

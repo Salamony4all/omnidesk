@@ -138,8 +138,22 @@ describe('remote-pairing', () => {
     assert.ok(state.pairingUrl);
     const parsed = new URL(state.pairingUrl!);
     assert.equal(parsed.searchParams.get('tunnel'), 'https://demo.trycloudflare.com');
+    assert.match(parsed.searchParams.get('pair') || '', /^[0-9a-f]{32}$/i);
+    assert.equal(parsed.searchParams.get('code'), state.pairingCode);
+    assert.match(parsed.searchParams.get('code') || '', /^\d{6}$/);
+    assert.match(parsed.origin, /^https?:\/\//);
     const lan = parsed.searchParams.get('lan');
     if (lan) assert.match(lan, /^http:\/\//);
+
+    const paired = manager.exchangePairingCode({
+      code: parsed.searchParams.get('pair') || '',
+      deviceLabel: 'QR Phone',
+      remoteIp: '192.168.1.50',
+    });
+    assert.equal(paired.ok, true);
+    if (paired.ok) {
+      assert.match(paired.device.sessionCode, /^[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/);
+    }
   });
 
   it('summarizes mobile user agents cleanly', () => {

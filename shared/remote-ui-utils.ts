@@ -222,6 +222,11 @@ export function classifyRemoteCodeInput(
   return 'qr_token';
 }
 
+/** 256-bit bearer tokens are 64 hex characters. QR pairing tokens are 32 hex characters. */
+export function isRemoteBearerToken(raw: string): boolean {
+  return /^[0-9a-f]{64}$/i.test(String(raw || '').trim());
+}
+
 /**
  * Detects half-open WebSocket connections (common after a mobile screen locks
  * or switches Wi-Fi/cellular) when pings stop receiving pongs past `staleThresholdMs`.

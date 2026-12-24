@@ -4,7 +4,7 @@ Native Android client for OmniDesk. It reuses the PC app's existing pairing, Web
 stream, input, voice and target-swap protocols; it does not define a new remote protocol.
 
 - Package: `com.omnidesk.phone`
-- Version: `0.5.1-omni` (versionCode 12)
+- Version: `0.5.2-omni` (versionCode 13)
 - minSdk 29 / targetSdk 36 / compileSdk 36
 - App label: `OmniDesk Phone`
 
@@ -12,13 +12,13 @@ stream, input, voice and target-swap protocols; it does not define a new remote 
 
 | Artifact | Size | SHA-256 | Signing |
 | --- | ---: | --- | --- |
-| `dist/OmniDeskPhone-0.5.1-omni-debug.apk` | 14,977,171 | `59c9dcfb0aa18710534900a79c23c1c8781d4261a4883ab3ed5a83246c28e8f5` | Android debug key; allows cleartext LAN HTTP for testing |
-| `dist/OmniDeskPhone-0.5.1-omni-release.apk` | 12,376,919 | `b86ae021f2e7c7a4cc0b5a2dfcd7d36d353b51e902f95529c6a45810809d4de1` | Demo release key (`android/release.keystore`); LAN HTTP and HTTPS tunnel pairing |
+| `dist/OmniDeskPhone-0.5.2-omni-debug.apk` | 14,983,211 | `3edab29556edc01a3305d012fe377dceb141b1da5b693993e5d1055ac73cac47` | Android debug key; allows cleartext LAN HTTP for testing |
+| `dist/OmniDeskPhone-0.5.2-omni-release.apk` | 12,385,111 | `6ebc0fc2087b363a7e1e6e130661f68de457006e2c83fb9651379612f937e74b` | Demo release key (`android/release.keystore`); LAN HTTP and HTTPS tunnel pairing |
 
-The v2.0.2 GitHub release attaches these APKs:
+The v2.0.3 GitHub release attaches these APKs:
 
-- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.2/OmniDeskPhone-0.5.1-omni-release.apk`
-- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.2/OmniDeskPhone-0.5.1-omni-debug.apk`
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.3/OmniDeskPhone-0.5.2-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.3/OmniDeskPhone-0.5.2-omni-debug.apk`
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before
@@ -37,9 +37,14 @@ which enables accessibility and starts the local bridge without USB/wireless deb
 ## What the app does
 
 - **Pairing:** QR scan or manual pairing link / 6‑digit code plus the PC address.
+  The pairing QR carries the PC address, the one-time pairing token, and the 6-digit
+  code. The app exchanges that payload for a bearer token and session code, stores
+  both, and opens chat with the session already paired.
   It calls the existing `/api/remote/pair/exchange`, `/api/remote/sse-ticket` and
   `/api/remote/ws` endpoints, stores the bearer token in Android Keystore-backed
   encrypted preferences, and opens the live stream.
+- **Action throbber:** While a PC task is running, chat shows a spinner and the live
+  action list. The native screen shows the same working panel.
 - **Live screen:** binary JPEG frames from the WS; tap/drag/type/hotkey/scroll input,
   with move coalescing, the stale-tap guard and drag cancel.
 - **Voice:** push-to-talk and live microphone; transcripts are sent to

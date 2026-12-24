@@ -7,6 +7,7 @@ import {
   computeRemoteScreenPollMs,
   computeZoomedTapNormCoords,
   formatRemoteSessionCode,
+  isRemoteBearerToken,
   isRemoteSocketStale,
   normalizeRemoteCodeInput,
   QUICK_REMOTE_HOTKEYS,
@@ -208,6 +209,9 @@ describe('remote-ui-utils', () => {
     assert.equal(classifyRemoteCodeInput('123 456'), 'pairing_pin');
     assert.equal(classifyRemoteCodeInput('k7p4-m9x2'), 'session_code');
     assert.equal(classifyRemoteCodeInput('a1b2c3d4e5f67890a1b2c3d4e5f67890'), 'qr_token');
+    assert.equal(isRemoteBearerToken('a'.repeat(64)), true);
+    assert.equal(isRemoteBearerToken('a1b2c3d4e5f67890a1b2c3d4e5f67890'), false);
+    assert.equal(isRemoteBearerToken('K7P4-M9X2'), false);
   });
 
   it('detects stale half-open WebSockets when pings stop receiving pongs after phone lock', () => {

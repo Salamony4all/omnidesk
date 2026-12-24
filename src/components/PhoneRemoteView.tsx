@@ -54,6 +54,7 @@ import {
   computeNextScreenToggleState,
   computeRemoteScreenPollMs,
   formatRemoteSessionCode,
+  isRemoteBearerToken,
   isRemoteSocketStale,
   resolveRemoteTransportBadge,
   type RemotePortraitPane,
@@ -521,6 +522,32 @@ export function PhoneRemoteView() {
     [clearAuthSession, deviceLabelInput, teardownRtc],
   );
 
+  const adoptNativeSession = useCallback((nextToken: string, nextSessionCode?: string) => {
+    const token = String(nextToken || '').trim();
+    if (!isRemoteBearerToken(token)) return;
+    tokenRef.current = token;
+    setAuthToken(token);
+    if (nextSessionCode && String(nextSessionCode).trim()) {
+      setLastSessionCode(String(nextSessionCode).trim());
+    }
+    setPairingError(null);
+  }, []);
+
+  useEffect(() => {
+    const host = window as Window & {
+      omnideskAdoptNativeSession?: (token: string, sessionCode?: string) => void;
+      __omnideskNativeSession?: { token?: string; sessionCode?: string };
+    };
+    host.omnideskAdoptNativeSession = adoptNativeSession;
+    const pending = host.__omnideskNativeSession;
+    if (pending?.token) adoptNativeSession(pending.token, pending.sessionCode);
+    return () => {
+      if (host.omnideskAdoptNativeSession === adoptNativeSession) {
+        delete host.omnideskAdoptNativeSession;
+      }
+    };
+  }, [adoptNativeSession]);
+
   // Auto-exchange one-time QR pairing token from URL on mount and immediately strip from history
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -528,6 +555,13 @@ export function PhoneRemoteView() {
     if (pairParam) {
       const cleanPath = window.location.pathname.startsWith('/remote') ? '/remote' : '/?remote=1';
       window.history.replaceState({}, '', cleanPath);
+      // The native phone app already exchanged the QR token. It may hand the
+      // bearer token back through ?pair= so the chat view can continue without
+      // asking for the session code. Adopting it must not rotate the session.
+      if (isRemoteBearerToken(pairParam)) {
+        adoptNativeSession(pairParam);
+        return;
+      }
       void exchangeCode(pairParam);
       return;
     }
@@ -542,7 +576,7 @@ export function PhoneRemoteView() {
           setRemoteEnabledOnHost(false);
         });
     }
-  }, [exchangeCode]);
+  }, [exchangeCode, adoptNativeSession]);
 
   const remoteFetch = useCallback(
     async (url: string, init?: RequestInit) => {
@@ -2069,6 +2103,46 @@ export function PhoneRemoteView() {
 
   const approvalsAndChat = (
     <div className="space-y-3">
+      {(taskRunning || runningSteps.length > 0) && (
+        <div
+          data-testid="remote-task-throbber"
+          className="sticky top-0 z-10 bg-white dark:bg-[#111114] border border-emerald-200/80 dark:border-emerald-500/25 rounded-xl px-3.5 py-2.5 space-y-2 text-xs"
+        >
+          <div className="flex items-center gap-2">
+            <span
+              className="h-4 w-4 shrink-0 rounded-full border-2 border-emerald-500/25 border-t-emerald-500 animate-spin"
+              aria-hidden="true"
+            />
+            <span className="truncate font-medium">
+              {runningSteps.length > 0
+                ? runningSteps[runningSteps.length - 1].label
+                : 'Working on your PC...'}
+            </span>
+            <span className="ml-auto shrink-0 text-[10px] text-emerald-600 dark:text-emerald-400">running</span>
+          </div>
+          {recentActions.length > 0 && (
+            <div className="space-y-1" data-testid="remote-action-stream">
+              {throttledActions.slice(-8).map((a) => {
+                const running = a.status === 'running';
+                const done = a.status === 'completed';
+                const bad = a.status === 'blocked' || a.status === 'aborted' || a.status === 'error' || a.status === 'deviation';
+                return (
+                  <div key={a.id} className="flex items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
+                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${running ? 'bg-emerald-500 animate-pulse' : done ? 'bg-emerald-500' : bad ? 'bg-amber-500' : 'bg-zinc-400'}`} />
+                    <span className="truncate">{a.label}</span>
+                    {a.durationMs != null && (
+                      <span className="ml-auto shrink-0 text-[10px] opacity-60">
+                        {Math.round(a.durationMs / 100) / 10}s
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Pending Risky Confirmation Card */}
       {arbiter?.pendingConfirmation && (
         <div className="bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 rounded-2xl p-3.5 space-y-2.5">
@@ -2149,7 +2223,7 @@ export function PhoneRemoteView() {
       )}
 
       {/* Throttled live action stream */}
-            {(runningSteps.length > 0 || taskRunning || recentActions.length > 0) && (
+            {!taskRunning && recentActions.length > 0 && (
               <div className="bg-white dark:bg-[#111114] border border-emerald-200/80 dark:border-emerald-500/25 rounded-xl px-3.5 py-2.5 space-y-2 text-xs">
                 <div className="flex items-center gap-2">
                   <MousePointerClick className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-pulse shrink-0" />

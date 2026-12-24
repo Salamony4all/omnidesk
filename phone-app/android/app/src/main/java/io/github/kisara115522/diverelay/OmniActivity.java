@@ -29,6 +29,7 @@ import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import androidx.activity.result.ActivityResultLauncher;
@@ -39,6 +40,7 @@ import androidx.core.app.ActivityCompat;
 import com.journeyapps.barcodescanner.ScanContract;
 import com.journeyapps.barcodescanner.ScanOptions;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
@@ -55,6 +57,11 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     private SurfaceView surfaceView;
     private TextView statusText;
+    private View taskPanel;
+    private ProgressBar taskThrobber;
+    private TextView taskTitle;
+    private TextView taskActions;
+    private boolean taskPollScheduled = false;
     private TextView overlayText;
     private TextView voiceText;
     private TextView pairError;
@@ -157,6 +164,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             token = savedToken;
             sessionCode = OmniPairing.sessionCode(this);
             showChatMode();
+            startTaskPoll();
         } else {
             showPairingBar();
             statusText.setText("Pair with your OmniDesk PC to begin.");
@@ -165,6 +173,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     private void bindViews() {
         statusText = findViewById(R.id.statusText);
+        taskPanel = findViewById(R.id.taskPanel);
+        taskThrobber = findViewById(R.id.taskThrobber);
+        taskTitle = findViewById(R.id.taskTitle);
+        taskActions = findViewById(R.id.taskActions);
         overlayText = findViewById(R.id.overlayText);
         voiceText = findViewById(R.id.voiceText);
         pairError = findViewById(R.id.pairError);
@@ -325,7 +337,9 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                         baseUrl = b;
                         token = t;
                         sessionCode = result.sessionCode;
+                        chatWebLoaded = false;
                         showChatMode();
+                        startTaskPoll();
                     });
                     return;
                 } catch (Exception e) {
@@ -404,6 +418,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             link = null;
         }
         stopVoice();
+        stopTaskPoll();
+        chatWebLoaded = false;
         showPairingBar();
         statusText.setText("Disconnected.");
         overlayText.setText("Pair to begin");
@@ -417,9 +433,12 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             link = null;
         }
         stopVoice();
+        stopTaskPoll();
+        chatWebLoaded = false;
         OmniPairing.clear(this);
         baseUrl = null;
         token = null;
+        sessionCode = "";
         showPairingBar();
         statusText.setText("Pair required.");
         pairError.setText(reason == null ? "" : reason);
@@ -427,6 +446,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     private void showPairingBar() {
         pairingBar.setVisibility(View.VISIBLE);
+        if (taskPanel != null) taskPanel.setVisibility(View.GONE);
         btnPairShow.setText("Hide pairing");
         videoContainer.setVisibility(View.GONE);
         controls.setVisibility(View.GONE);
@@ -510,8 +530,92 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         if (baseUrl == null || token == null || chatWebView == null) return;
         chatWebView.getSettings().setJavaScriptEnabled(true);
         chatWebView.getSettings().setDomStorageEnabled(true);
-        String pair = (sessionCode != null && !sessionCode.isEmpty()) ? sessionCode : token;
-        chatWebView.loadUrl(baseUrl + "/remote?pair=" + pair);
+        chatWebView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                injectNativeSession(view);
+            }
+        });
+        // Load the chat shell without putting the bearer token or session code in the URL.
+        // The page adopts the already-issued session, so the user is not asked to type the code.
+        chatWebView.loadUrl(baseUrl + "/remote");
+    }
+
+    private void injectNativeSession(WebView view) {
+        if (view == null || token == null || token.isEmpty()) return;
+        String tokenJs = JSONObject.quote(token);
+        String codeJs = JSONObject.quote(sessionCode == null ? "" : sessionCode);
+        String script = "(function(){window.__omnideskNativeSession={token:" + tokenJs
+                + ",sessionCode:" + codeJs + "};"
+                + "if(window.omnideskAdoptNativeSession){window.omnideskAdoptNativeSession("
+                + tokenJs + "," + codeJs + ");}})();";
+        view.evaluateJavascript(script, null);
+    }
+
+    private void startTaskPoll() {
+        if (taskPollScheduled || token == null || baseUrl == null) return;
+        taskPollScheduled = true;
+        handler.post(taskPollRunnable);
+    }
+
+    private void stopTaskPoll() {
+        taskPollScheduled = false;
+        handler.removeCallbacks(taskPollRunnable);
+        if (taskPanel != null) taskPanel.setVisibility(View.GONE);
+    }
+
+    private final Runnable taskPollRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!taskPollScheduled || token == null || baseUrl == null) return;
+            final String pollBase = baseUrl;
+            final String pollToken = token;
+            new Thread(() -> {
+                try {
+                    JSONObject boot = OmniPairing.fetchBootstrap(pollBase, pollToken);
+                    runOnUiThread(() -> renderTaskStream(boot));
+                } catch (Exception ignored) {
+                }
+                handler.postDelayed(taskPollRunnable, 1000);
+            }).start();
+        }
+    };
+
+    private void renderTaskStream(JSONObject boot) {
+        if (taskPanel == null || boot == null) return;
+        // Chat mode already shows the web throbber and action stream.
+        if (chatMode) {
+            taskPanel.setVisibility(View.GONE);
+            return;
+        }
+        JSONObject arbiter = boot.optJSONObject("arbiter");
+        String controller = arbiter == null ? "idle" : arbiter.optString("activeController", "idle");
+        JSONArray actions = boot.optJSONArray("recentActions");
+        boolean running = "text_chat".equals(controller) || "live_voice".equals(controller);
+        StringBuilder lines = new StringBuilder();
+        String latest = "";
+        if (actions != null) {
+            int start = Math.max(0, actions.length() - 6);
+            for (int i = start; i < actions.length(); i++) {
+                JSONObject action = actions.optJSONObject(i);
+                if (action == null) continue;
+                String label = action.optString("label", action.optString("toolName", "Action"));
+                String status = action.optString("status", "");
+                if ("running".equals(status)) {
+                    running = true;
+                    latest = label;
+                }
+                if (lines.length() > 0) lines.append('\n');
+                lines.append("running".equals(status) ? "● " : "○ ").append(label);
+            }
+        }
+        if (!running) {
+            taskPanel.setVisibility(View.GONE);
+            return;
+        }
+        taskPanel.setVisibility(View.VISIBLE);
+        taskTitle.setText(latest.isEmpty() ? "Working on your PC" : latest);
+        taskActions.setText(lines.length() == 0 ? "Starting…" : lines.toString());
     }
 
     private void toggleMode() {
