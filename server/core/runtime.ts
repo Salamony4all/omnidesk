@@ -98,7 +98,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '2.0.0';
+export const OMNIDESK_VERSION = '2.0.1';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -200,7 +200,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.0 — Phone Remote APK download with QR, phone and tunnel model switching, and unused Skydive guide assets removed from the Android package.',
+        'OmniDesk MCP v2.0.1 — Phone Scan QR opens the camera, release APK LAN pairing works, and pairing tries LAN first and the HTTPS tunnel second.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

@@ -14,6 +14,9 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
@@ -30,6 +33,7 @@ public final class OmniPairing {
     private static final String KEY_BASE = "base";
     private static final String KEY_SESSION_CODE = "sessionCode";
     private static final String KEY_LABEL = "label";
+    private static final String KEY_ALT_BASES = "altBases";
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
 
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
@@ -41,7 +45,15 @@ public final class OmniPairing {
     public static final class Input {
         public final String base;
         public final String code;
-        Input(String base, String code) { this.base = base; this.code = code; }
+        public final String lan;
+        public final String tunnel;
+        Input(String base, String code) { this(base, code, null, null); }
+        Input(String base, String code, String lan, String tunnel) {
+            this.base = base;
+            this.code = code;
+            this.lan = lan;
+            this.tunnel = tunnel;
+        }
     }
 
     public static final class PairResult {
@@ -78,6 +90,66 @@ public final class OmniPairing {
         catch (Exception e) { return null; }
     }
 
+    public static List<String> alternateBases(Context context) {
+        List<String> bases = new ArrayList<>();
+        try {
+            String raw = prefs(context).getString(KEY_ALT_BASES, "");
+            if (raw == null || raw.isEmpty()) return bases;
+            for (String part : raw.split("\n")) {
+                String normalized = normalizeBase(part);
+                if (normalized != null && !bases.contains(normalized)) bases.add(normalized);
+            }
+        } catch (Exception ignored) {
+        }
+        return bases;
+    }
+
+    public static void saveAlternateBases(Context context, List<String> bases) {
+        try {
+            StringBuilder joined = new StringBuilder();
+            if (bases != null) {
+                for (String base : bases) {
+                    String normalized = normalizeBase(base);
+                    if (normalized == null) continue;
+                    if (joined.length() > 0) joined.append('\n');
+                    joined.append(normalized);
+                }
+            }
+            prefs(context).edit().putString(KEY_ALT_BASES, joined.toString()).commit();
+        } catch (Exception e) {
+            Log.e(TAG, "alternate base save failed", e);
+        }
+    }
+
+    /** LAN HTTP first, then the scanned/manual address, then the HTTPS tunnel. */
+    public static List<String> connectionCandidates(Input parsed, String manualBase, String savedBase) {
+        LinkedHashSet<String> ordered = new LinkedHashSet<>();
+        addCandidate(ordered, parsed == null ? null : parsed.lan);
+        if (parsed != null && parsed.base != null && parsed.base.startsWith("http://")) {
+            addCandidate(ordered, parsed.base);
+        }
+        addCandidate(ordered, manualBase);
+        addCandidate(ordered, savedBase);
+        addCandidate(ordered, parsed == null ? null : parsed.base);
+        addCandidate(ordered, parsed == null ? null : parsed.tunnel);
+        return new ArrayList<>(ordered);
+    }
+
+    private static void addCandidate(LinkedHashSet<String> ordered, String raw) {
+        String normalized = normalizeBase(raw);
+        if (normalized != null) ordered.add(normalized);
+    }
+
+    public static boolean shouldTryNextBase(Exception error) {
+        String message = error == null || error.getMessage() == null ? "" : error.getMessage().toLowerCase();
+        if (message.contains("invalid") || message.contains("expired") || message.contains("already")
+                || message.contains("incorrect") || message.contains("wrong code")
+                || message.contains("pairing failed (http")) {
+            return false;
+        }
+        return true;
+    }
+
     public static void save(Context context, String baseUrl, String token, String label) {
         save(context, baseUrl, token, "", label);
     }
@@ -108,6 +180,15 @@ public final class OmniPairing {
         }
     }
 
+    public static void rememberWorkingBase(Context context, String workingBase, List<String> candidates) {
+        saveAlternateBases(context, candidates);
+        try {
+            prefs(context).edit().putString(KEY_BASE, normalizeBase(workingBase)).commit();
+        } catch (Exception e) {
+            Log.e(TAG, "working base save failed", e);
+        }
+    }
+
     /** Parses a full pairing link (origin + ?pair=...) or returns a code-only input. */
     public static Input parse(String raw) {
         if (raw == null) return null;
@@ -131,16 +212,21 @@ public final class OmniPairing {
             }
             String base = origin(uri);
             String code = null;
+            String lan = null;
+            String tunnel = null;
             String query = uri.getQuery();
             if (query != null) {
                 for (String part : query.split("&")) {
                     int eq = part.indexOf('=');
                     if (eq <= 0) continue;
                     String key = part.substring(0, eq);
-                    String value = part.substring(eq + 1);
-                    if (key.equals("pair") || key.equals("code") || key.equals("session")) {
-                        code = decode(value);
-                        break;
+                    String value = decode(part.substring(eq + 1));
+                    if (code == null && (key.equals("pair") || key.equals("code") || key.equals("session"))) {
+                        code = value;
+                    } else if (key.equals("lan")) {
+                        lan = normalizeBase(value);
+                    } else if (key.equals("tunnel")) {
+                        tunnel = normalizeBase(value);
                     }
                 }
             }
@@ -157,7 +243,7 @@ public final class OmniPairing {
                     }
                 }
             }
-            return new Input(base, code);
+            return new Input(base, code, lan, tunnel);
         } catch (Exception e) {
             return new Input(null, s);
         }

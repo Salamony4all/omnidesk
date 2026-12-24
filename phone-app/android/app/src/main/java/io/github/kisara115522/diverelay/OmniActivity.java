@@ -60,7 +60,9 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private TextView pairError;
     private View pairingBar;
     private Button btnPairConnect;
+    private Button btnScan;
     private Button btnPairShow;
+    private boolean pendingScan = false;
     private Button btnTarget;
     private Button btnBridge;
     private Button btnDisconnect;
@@ -168,6 +170,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         pairError = findViewById(R.id.pairError);
         pairingBar = findViewById(R.id.pairingBar);
         btnPairConnect = findViewById(R.id.btnPairConnect);
+        btnScan = findViewById(R.id.btnScan);
         btnPairShow = findViewById(R.id.btnPairShow);
         btnTarget = findViewById(R.id.btnTarget);
         btnBridge = findViewById(R.id.btnBridge);
@@ -209,6 +212,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         });
 
         btnPairConnect.setOnClickListener(v -> attemptConnect());
+        btnScan.setOnClickListener(v -> startQrScan());
         btnPairShow.setOnClickListener(v -> {
             if (pairingBar.getVisibility() == View.VISIBLE) {
                 pairingBar.setVisibility(View.GONE);
@@ -258,16 +262,44 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     // ---- pairing / connection ----
 
+    private void startQrScan() {
+        if (!hasCameraPermission()) {
+            pendingScan = true;
+            ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+            return;
+        }
+        ScanOptions options = new ScanOptions();
+        options.setDesiredBarcodeFormats(ScanOptions.QR_CODE);
+        options.setPrompt("Scan the OmniDesk pairing QR");
+        options.setBeepEnabled(false);
+        options.setOrientationLocked(true);
+        options.setBarcodeImageEnabled(false);
+        scanLauncher.launch(options);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_CAMERA) return;
+        boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (pendingScan) {
+            pendingScan = false;
+            if (granted) startQrScan();
+            else pairError.setText("Camera permission is required to scan the pairing QR.");
+        }
+    }
+
     private void attemptConnect() {
         String raw = linkInput.getText().toString().trim();
         String manualBase = baseInput.getText().toString().trim();
         OmniPairing.Input parsed = OmniPairing.parse(raw);
-        String base = parsed != null ? parsed.base : null;
         String code = parsed != null ? parsed.code : raw;
         if (parsed != null && parsed.base != null && parsed.code == null) code = null;
-        if (base == null && !manualBase.isEmpty()) base = OmniPairing.normalizeBase(manualBase);
-        if (base == null) base = OmniPairing.base(this);
-        if (base == null) {
+        java.util.List<String> candidates = OmniPairing.connectionCandidates(
+                parsed,
+                manualBase.isEmpty() ? null : manualBase,
+                OmniPairing.base(this));
+        if (candidates.isEmpty()) {
             pairError.setText("Enter the PC address (http://host:port) and the pairing code, or scan the QR code.");
             return;
         }
@@ -277,26 +309,37 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         }
         pairError.setText("");
         statusText.setText("Pairing…");
-        final String connectBase = base;
         final String connectCode = code;
+        final java.util.List<String> connectBases = candidates;
         new Thread(() -> {
-            try {
-                OmniPairing.PairResult result = OmniPairing.exchange(this, connectBase, connectCode, "Android phone");
-                String b = result.base;
-                String t = result.token;
-                runOnUiThread(() -> {
-                    OmniPairing.save(this, b, t, result.sessionCode, "Android phone");
-                    baseUrl = b;
-                    token = t;
-                    sessionCode = result.sessionCode;
-                    showChatMode();
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    pairError.setText(e.getMessage() == null ? "Pairing failed." : e.getMessage());
-                    statusText.setText("Pairing failed.");
-                });
+            Exception lastError = null;
+            for (String connectBase : connectBases) {
+                try {
+                    OmniPairing.PairResult result = OmniPairing.exchange(this, connectBase, connectCode, "Android phone");
+                    String b = result.base;
+                    String t = result.token;
+                    OmniPairing.rememberWorkingBase(this, b, connectBases);
+                    runOnUiThread(() -> {
+                        OmniPairing.save(this, b, t, result.sessionCode, "Android phone");
+                        OmniPairing.rememberWorkingBase(this, b, connectBases);
+                        baseUrl = b;
+                        token = t;
+                        sessionCode = result.sessionCode;
+                        showChatMode();
+                    });
+                    return;
+                } catch (Exception e) {
+                    lastError = e;
+                    if (!OmniPairing.shouldTryNextBase(e)) break;
+                }
             }
+            final String message = lastError == null || lastError.getMessage() == null
+                    ? "Pairing failed."
+                    : lastError.getMessage();
+            runOnUiThread(() -> {
+                pairError.setText(message);
+                statusText.setText("Pairing failed.");
+            });
         }).start();
     }
 
@@ -309,21 +352,33 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         reconnectScheduled = false;
         statusText.setText("Connecting…");
         new Thread(() -> {
-            try {
-                String ticket = OmniPairing.fetchTicket(this, base, tokenValue);
-                final String wsUrl = OmniPairing.wsUrl(base, ticket);
-                runOnUiThread(() -> {
-                    if (link != null) link.close();
-                    link = new OmniLink(wsUrl, this);
-                    link.connect();
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> {
-                    if (!shouldReconnect) return;
-                    statusText.setText("Connection failed: " + safe(e.getMessage()));
-                    scheduleReconnect();
-                });
+            java.util.LinkedHashSet<String> bases = new java.util.LinkedHashSet<>();
+            if (base != null) bases.add(base);
+            bases.addAll(OmniPairing.alternateBases(this));
+            Exception lastError = null;
+            for (String candidate : bases) {
+                try {
+                    String ticket = OmniPairing.fetchTicket(this, candidate, tokenValue);
+                    final String wsUrl = OmniPairing.wsUrl(candidate, ticket);
+                    final String working = candidate;
+                    OmniPairing.rememberWorkingBase(this, working, new java.util.ArrayList<>(bases));
+                    runOnUiThread(() -> {
+                        baseUrl = working;
+                        if (link != null) link.close();
+                        link = new OmniLink(wsUrl, this);
+                        link.connect();
+                    });
+                    return;
+                } catch (Exception e) {
+                    lastError = e;
+                }
             }
+            final String message = lastError == null ? "Connection failed." : safe(lastError.getMessage());
+            runOnUiThread(() -> {
+                if (!shouldReconnect) return;
+                statusText.setText("Connection failed: " + message);
+                scheduleReconnect();
+            });
         }).start();
     }
 

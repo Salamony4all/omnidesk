@@ -123,6 +123,25 @@ describe('remote-pairing', () => {
     if (!expired.ok) assert.equal(expired.status, 401);
   });
 
+  it('adds LAN and tunnel endpoints to the pairing URL', async () => {
+    const manager = new RemotePairingManager({ bridgePort: 3841 });
+    await manager.enable();
+    const state = await manager.getPublicState(undefined, undefined, {
+      status: 'connected',
+      binaryInstalled: true,
+      publicUrl: 'https://demo.trycloudflare.com',
+      downloadProgressPercent: 100,
+      error: null,
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    assert.ok(state.pairingUrl);
+    const parsed = new URL(state.pairingUrl!);
+    assert.equal(parsed.searchParams.get('tunnel'), 'https://demo.trycloudflare.com');
+    const lan = parsed.searchParams.get('lan');
+    if (lan) assert.match(lan, /^http:\/\//);
+  });
+
   it('summarizes mobile user agents cleanly', () => {
     assert.equal(summarizeUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1)'), 'iPhone');
     assert.equal(summarizeUserAgent('Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro Build/AP3A)'), 'Android (Pixel 9 Pro)');

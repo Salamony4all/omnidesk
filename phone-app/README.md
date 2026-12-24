@@ -4,7 +4,7 @@ Native Android client for OmniDesk. It reuses the PC app's existing pairing, Web
 stream, input, voice and target-swap protocols; it does not define a new remote protocol.
 
 - Package: `com.omnidesk.phone`
-- Version: `0.5.0-omni` (versionCode 11)
+- Version: `0.5.1-omni` (versionCode 12)
 - minSdk 29 / targetSdk 36 / compileSdk 36
 - App label: `OmniDesk Phone`
 
@@ -12,17 +12,22 @@ stream, input, voice and target-swap protocols; it does not define a new remote 
 
 | Artifact | Size | SHA-256 | Signing |
 | --- | ---: | --- | --- |
-| `dist/OmniDeskPhone-0.5.0-omni-debug.apk` | 19,280,944 | `70da7db46f0ebb963ff30a53a81c8e645a2cbb836641ffda04f0c70409333e0f` | Android debug key; allows cleartext LAN HTTP for testing |
-| `dist/OmniDeskPhone-0.5.0-omni-release.apk` | 12,376,919 | `404f7e6b03de2dd1cf14625067796956a4af839ed5ae2a0a9b585e3c70fef9b3` | Demo release key (`android/release.keystore`); secure network config |
+| `dist/OmniDeskPhone-0.5.1-omni-debug.apk` | 14,977,171 | `59c9dcfb0aa18710534900a79c23c1c8781d4261a4883ab3ed5a83246c28e8f5` | Android debug key; allows cleartext LAN HTTP for testing |
+| `dist/OmniDeskPhone-0.5.1-omni-release.apk` | 12,376,919 | `b86ae021f2e7c7a4cc0b5a2dfcd7d36d353b51e902f95529c6a45810809d4de1` | Demo release key (`android/release.keystore`); LAN HTTP and HTTPS tunnel pairing |
+
+The v2.0.1 GitHub release attaches these APKs:
+
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.1/OmniDeskPhone-0.5.1-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.1/OmniDeskPhone-0.5.1-omni-debug.apk`
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before
 installing the other on the same device.
 
-The debug build is the local/LAN HTTP testing build. The release build enforces the
-secure network config: cleartext is allowed only for loopback/`localhost`/`10.0.2.2`.
-For a physical phone on the same Wi‑Fi with an `http://` PC address, use the debug APK,
-or use the PC app's HTTPS/tunnel endpoint with the release APK. See "Pairing" below.
+The debug and release builds both allow LAN HTTP pairing to the PC address, for example
+`http://192.168.1.5:3841`. The release build still prefers the HTTPS tunnel when the
+pairing QR includes both a LAN address and a tunnel address: the phone tries LAN first,
+then the tunnel. See "Pairing" below.
 
 `OmniActivity` is the only launcher activity. It shows the pairing screen first; the
 **Phone bridge (no ADB)** button in the connected controls opens `BridgeActivity`,
@@ -86,10 +91,9 @@ HTTP helpers). The original Skydive Mobile Java sources are also present.
    **Live mic** for voice, and **Pair / re-pair** or **Disconnect** as needed. The PC
    can revoke/revive; if the token is rejected the app returns to the pairing screen.
 
-The app's secure release network config blocks cleartext except loopback/`localhost`/
-`10.0.2.2`; the debug build allows cleartext for LAN HTTP testing. For a physical LAN
-HTTP pairing with the release, use the PC app's HTTPS/tunnel endpoint or change the
-network config deliberately.
+Scan QR opens the camera and pairs from the PC QR code. If that QR includes both a LAN
+address and an HTTPS tunnel address, the phone tries the LAN address first and then the
+tunnel. A manual `http://<pc-lan-ip>:3841` address works on the release build.
 
 ## Verified / not verified
 

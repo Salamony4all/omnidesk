@@ -16,6 +16,18 @@ const EXCHANGE_WINDOW_MS = 60 * 1000; // 1 minute
 const EXCHANGE_MAX_ATTEMPTS_PER_IP = 10;
 const SESSION_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
+/** Adds LAN and tunnel endpoints so the phone can try the local address, then the HTTPS tunnel. */
+export function appendPairingEndpoints(
+  pairingUrl: string,
+  lanUrl?: string,
+  tunnelUrl?: string,
+): string {
+  const url = new URL(pairingUrl);
+  if (lanUrl) url.searchParams.set('lan', lanUrl);
+  if (tunnelUrl) url.searchParams.set('tunnel', tunnelUrl);
+  return url.toString();
+}
+
 interface PendingPairingChallenge {
   qrToken: string;
   shortCode: string;
@@ -823,8 +835,14 @@ export class RemotePairingManager extends EventEmitter {
       hostUrl = `http://127.0.0.1:${this.bridgePort}`;
     }
 
+    const lanInterface = interfaces.find((item) => item.kind !== 'tunnel');
+    const tunnelInterface = interfaces.find((item) => item.kind === 'tunnel');
     const pairingUrl = active
-      ? `${hostUrl}/remote?pair=${encodeURIComponent(active.qrToken)}`
+      ? appendPairingEndpoints(
+          `${hostUrl}/remote?pair=${encodeURIComponent(active.qrToken)}`,
+          lanInterface?.url,
+          tunnelInterface?.url,
+        )
       : null;
 
     let qrSvg: string | null = null;
