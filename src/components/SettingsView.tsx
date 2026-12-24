@@ -93,6 +93,9 @@ export function SettingsView({
   const [autoCheckOnStartup, setAutoCheckOnStartup] = useState(
     settings.updates.autoCheckOnStartup !== false,
   );
+  const [autoInstallUpdates, setAutoInstallUpdates] = useState(
+    settings.updates.autoInstallUpdates !== false,
+  );
   const [autoObserveScreen, setAutoObserveScreen] = useState(settings.autoObserveScreen !== false);
   const [smartVisionDelta, setSmartVisionDelta] = useState(settings.smartVisionDelta !== false);
   const [localScreenBufferEnabled, setLocalScreenBufferEnabled] = useState(
@@ -133,6 +136,7 @@ export function SettingsView({
     setChannel(settings.updates.channel);
     setLaunchAtStartup(settings.updates.launchAtStartup);
     setAutoCheckOnStartup(settings.updates.autoCheckOnStartup !== false);
+    setAutoInstallUpdates(settings.updates.autoInstallUpdates !== false);
     setAutoObserveScreen(settings.autoObserveScreen !== false);
     setSmartVisionDelta(settings.smartVisionDelta !== false);
     setLocalScreenBufferEnabled(Boolean(settings.localScreenBufferEnabled));
@@ -209,6 +213,7 @@ export function SettingsView({
         channel,
         launchAtStartup,
         autoCheckOnStartup,
+        autoInstallUpdates,
       },
     });
     setSavedNotice('Settings saved and applied live.');
@@ -1041,7 +1046,7 @@ export function SettingsView({
                         />
                         Check Updates
                       </button>
-                      {updateState.status === 'available' && (
+                      {updateState.status === 'available' && !autoInstallUpdates && (
                         <button
                           type="button"
                           onClick={onDownloadUpdate}
@@ -1052,7 +1057,8 @@ export function SettingsView({
                         </button>
                       )}
                       {(updateState.status === 'downloaded' ||
-                        updateState.status === 'deferred_busy') && (
+                        updateState.status === 'deferred_busy') &&
+                        !autoInstallUpdates && (
                         <button
                           type="button"
                           onClick={onInstallUpdate}
@@ -1097,9 +1103,48 @@ export function SettingsView({
                           </span>
                         )}
                       </div>
-                      <p className="text-zinc-500 leading-relaxed">
-                        {updateState.error || updateState.releaseNotes}
-                      </p>
+                      {autoInstallUpdates &&
+                      (updateState.status === 'available' ||
+                        updateState.status === 'downloading' ||
+                        updateState.status === 'downloaded' ||
+                        updateState.status === 'deferred_busy') ? (
+                        <p className="text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                          Installing automatically. No Download or Restart click is needed.
+                        </p>
+                      ) : null}
+                      {updateState.error ? (
+                        <p className="text-zinc-500 leading-relaxed">{updateState.error}</p>
+                      ) : updateState.status === 'available' ||
+                        updateState.status === 'downloaded' ||
+                        updateState.status === 'deferred_busy' ? (
+                        <div className="space-y-2">
+                          <p className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                            What&apos;s new
+                          </p>
+                          <ul className="list-disc pl-4 space-y-1 text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                            {updateState.releaseNotes
+                              .split('\n')
+                              .map((line) => line.replace(/^[•\-*]\s*/, '').trim())
+                              .filter(Boolean)
+                              .map((line) => (
+                                <li key={line}>{line}</li>
+                              ))}
+                          </ul>
+                          {updateState.releaseUrl && (
+                            <a
+                              href={updateState.releaseUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100"
+                            >
+                              Full release notes
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="text-zinc-500 leading-relaxed">{updateState.releaseNotes}</p>
+                      )}
                     </div>
 
                     <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -1137,6 +1182,23 @@ export function SettingsView({
                         type="checkbox"
                         checked={autoCheckOnStartup}
                         onChange={(e) => setAutoCheckOnStartup(e.target.checked)}
+                        className="w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+
+                    <label className="py-4 flex items-center justify-between gap-4 cursor-pointer">
+                      <div>
+                        <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200 block">
+                          Download and Install Updates Automatically
+                        </span>
+                        <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          When a newer Setup release is found, the packaged PC app downloads it and installs it without Download or Restart. Settings, pairing, and API keys stay in place. A running MCP task finishes first.
+                        </span>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={autoInstallUpdates}
+                        onChange={(e) => setAutoInstallUpdates(e.target.checked)}
                         className="w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
                       />
                     </label>

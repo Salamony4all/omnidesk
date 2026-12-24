@@ -549,7 +549,7 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                     Phone Remote Control (Wi-Fi / Anywhere)
                   </div>
                   <p className="text-xs text-zinc-500">
-                    Control your PC, view the live screen with tap-to-click, send AI tasks, and approve risky actions from your phone — same Wi-Fi or anywhere over HTTPS.
+                    Install the phone app, pair once, then control this PC. Phone self-control starts from OmniDesk on the phone; turn on Accessibility there if asked.
                   </p>
                 </div>
               </div>
@@ -572,6 +572,9 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
             </div>
 
             <PhoneApkDownloadCard />
+            <p className="text-xs text-zinc-500 px-1">
+              2. Pair by scanning the PC QR below. 3. Use the phone to control this PC. 4. Turn on Accessibility on the phone only if OmniDesk asks, so this PC can also control the phone.
+            </p>
 
             {remoteError && (
               <div className="rounded-lg bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
@@ -872,6 +875,32 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                         className="w-48 h-48 block"
                       />
                     </div>
+                  ) : remoteState.devices.length > 0 ? (
+                    <div
+                      data-testid="phone-paired-state"
+                      className="w-full rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 px-4 py-5 text-left space-y-2"
+                    >
+                      <div className="flex items-center gap-2 text-sm font-semibold text-emerald-800 dark:text-emerald-200">
+                        <CheckCircle2 className="w-4 h-4" />
+                        Phone paired
+                      </div>
+                      <p className="text-xs text-emerald-800/90 dark:text-emerald-200/90 leading-relaxed">
+                        {remoteState.devices.length === 1
+                          ? `${remoteState.devices[0]?.label || 'Android phone'} is connected. The one-time pairing code was used, so there is no live QR.`
+                          : `${remoteState.devices.length} phones are connected. The one-time pairing code was used, so there is no live QR.`}
+                      </p>
+                      <p className="text-xs text-zinc-600 dark:text-zinc-300 leading-relaxed">
+                        {remoteState.phoneControl?.message ||
+                          'Open OmniDesk on the phone. If Accessibility is off, turn it on there so this PC can control the phone.'}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void handleRotateCode()}
+                        className="px-3 py-1.5 rounded-md bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 text-xs font-medium"
+                      >
+                        Generate re-pair QR
+                      </button>
+                    </div>
                   ) : (
                     <div className="w-48 h-48 rounded-xl border border-dashed border-zinc-200 dark:border-white/[0.1] flex flex-col items-center justify-center gap-2 text-xs text-zinc-500 p-4">
                       <span>Pairing code used or expired.</span>
@@ -1098,10 +1127,11 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
               </div>
             )}
 
-            {/* Optional Android Phone Self-Control Bridge (Wireless Debugging / USB ADB) */}
             <AndroidPhonePanel
               compact
               androidBridge={remoteState?.androidBridge}
+              phoneControl={remoteState?.phoneControl ?? remoteState?.controlTarget?.phoneControl}
+              paired={Boolean(remoteState?.devices?.length)}
               activeTarget={remoteState?.controlTarget?.activeTarget ?? 'pc'}
               onSwapTarget={(target: ControlTarget) => {
                 void fetch('/api/remote-admin/target', {

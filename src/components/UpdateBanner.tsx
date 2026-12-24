@@ -5,6 +5,7 @@ import { getUpdateBannerInfo, shouldShowUpdateBanner } from '../../shared/update
 interface UpdateBannerProps {
   updateState: UpdateState;
   environment: RuntimeMode;
+  autoInstallUpdates?: boolean;
   dismissedKey: string | null;
   onDismiss: (dismissKey: string) => void;
   onDownload: () => void;
@@ -15,6 +16,7 @@ interface UpdateBannerProps {
 export function UpdateBanner({
   updateState,
   environment,
+  autoInstallUpdates = true,
   dismissedKey,
   onDismiss,
   onDownload,
@@ -25,7 +27,7 @@ export function UpdateBanner({
     return null;
   }
 
-  const info = getUpdateBannerInfo(updateState, environment);
+  const info = getUpdateBannerInfo(updateState, environment, autoInstallUpdates);
   const surfaceClass =
     info.tone === 'ready'
       ? 'bg-emerald-50/90 dark:bg-emerald-500/[0.1] border-emerald-200/80 dark:border-emerald-500/25 text-emerald-950 dark:text-emerald-100'

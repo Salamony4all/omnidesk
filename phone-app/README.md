@@ -4,7 +4,7 @@ Native Android client for OmniDesk. It reuses the PC app's existing pairing, Web
 stream, input, voice and target-swap protocols; it does not define a new remote protocol.
 
 - Package: `com.omnidesk.phone`
-- Version: `0.5.3-omni` (versionCode 14)
+- Version: `0.5.5-omni` (versionCode 16)
 - minSdk 29 / targetSdk 36 / compileSdk 36
 - App label: `OmniDesk Phone`
 
@@ -12,13 +12,13 @@ stream, input, voice and target-swap protocols; it does not define a new remote 
 
 | Artifact | Size | SHA-256 | Signing |
 | --- | ---: | --- | --- |
-| `dist/OmniDeskPhone-0.5.3-omni-debug.apk` | 14,985,827 | `0764ccc16454edd7571ba3fedd01ecea1c962e9743b4c79585e6c12320b103b6` | Android debug key; allows cleartext LAN HTTP for testing |
-| `dist/OmniDeskPhone-0.5.3-omni-release.apk` | 12,385,111 | `5965b71ffa06eec97d118e6777f22aaffc6e60c837fc9eaec3f1a9ebf5fc8ecd` | Demo release key (`android/release.keystore`); LAN HTTP and HTTPS tunnel pairing |
+| `dist/OmniDeskPhone-0.5.5-omni-debug.apk` | 15,017,018 | `a5c7f08492bb0349d7777d6fd7bea075c7e0c95b41422f56dcdcf3c2704048d5` | Android debug key; allows cleartext LAN HTTP for testing |
+| `dist/OmniDeskPhone-0.5.5-omni-release.apk` | 12,413,895 | `21266fe7be2f4c5547ea6081db109a5fe47a5b42db62e6fd143a2a4569d57baa` | Demo release key (`android/release.keystore`); LAN HTTP and HTTPS tunnel pairing |
 
-The v2.0.4 GitHub release attaches these APKs:
+The v2.0.5 GitHub release attaches these APKs:
 
-- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.4/OmniDeskPhone-0.5.3-omni-release.apk`
-- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.4/OmniDeskPhone-0.5.3-omni-debug.apk`
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.5/OmniDeskPhone-0.5.5-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.5/OmniDeskPhone-0.5.5-omni-debug.apk`
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before

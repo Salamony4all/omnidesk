@@ -44,29 +44,38 @@ export function getUpdateBannerDismissKey(updateState: UpdateState): string {
 export function getUpdateBannerInfo(
   updateState: UpdateState,
   environment: RuntimeMode,
+  autoInstallUpdates = true,
 ): UpdateBannerInfo {
   const versionLabel = updateState.latestVersion ? `v${updateState.latestVersion}` : 'new version';
   const versionKey = getUpdateBannerDismissKey(updateState);
 
   if (updateState.status === 'downloaded') {
+    const automatic = autoInstallUpdates;
     return {
       versionKey,
-      headline: `Update ready: OmniDesk ${versionLabel}`,
-      detail: 'Restart to install while preserving all settings and API keys.',
+      headline: automatic
+        ? `Installing OmniDesk ${versionLabel} automatically`
+        : `Update ready: OmniDesk ${versionLabel}`,
+      detail: automatic
+        ? 'No Restart click is needed. Settings and API keys stay in place.'
+        : 'Restart to install while preserving all settings and API keys.',
       tone: 'ready',
-      actionKind: 'install',
-      actionLabel: 'Restart & Install',
+      actionKind: automatic ? 'none' : 'install',
+      actionLabel: automatic ? '' : 'Restart & Install',
     };
   }
 
   if (updateState.status === 'deferred_busy') {
+    const automatic = autoInstallUpdates;
     return {
       versionKey,
-      headline: `Update ready (${versionLabel}) — waiting for MCP task`,
+      headline: automatic
+        ? `Installing OmniDesk ${versionLabel} after the current task`
+        : `Update ready (${versionLabel}) — waiting for MCP task`,
       detail: updateState.error || 'Install will proceed once active host automation finishes.',
       tone: 'warning',
-      actionKind: 'install',
-      actionLabel: 'Retry Restart & Install',
+      actionKind: automatic ? 'none' : 'install',
+      actionLabel: automatic ? '' : 'Retry Restart & Install',
     };
   }
 
@@ -84,12 +93,21 @@ export function getUpdateBannerInfo(
   return {
     versionKey,
     headline: `Update available: OmniDesk ${versionLabel}`,
-    detail:
-      environment === 'packaged-exe'
+    detail: autoInstallUpdates
+      ? 'Downloading and installing automatically. No Download or Restart click is needed.'
+      : environment === 'packaged-exe'
         ? 'A newer release was detected automatically on startup.'
         : 'A newer release is available on GitHub Releases.',
     tone: 'info',
-    actionKind: environment === 'packaged-exe' ? 'download' : 'release_link',
-    actionLabel: environment === 'packaged-exe' ? 'Download Update' : 'View Release',
+    actionKind: autoInstallUpdates
+      ? 'none'
+      : environment === 'packaged-exe'
+        ? 'download'
+        : 'release_link',
+    actionLabel: autoInstallUpdates
+      ? ''
+      : environment === 'packaged-exe'
+        ? 'Download Update'
+        : 'View Release',
   };
 }

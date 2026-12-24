@@ -134,6 +134,7 @@ export class RemoteLiveStreamHub {
       'ai_cursor',
       'control_target',
       'android_bridge',
+      'phone_control',
     ]);
 
     this.onRuntimeSse = ({ type, data }) => {

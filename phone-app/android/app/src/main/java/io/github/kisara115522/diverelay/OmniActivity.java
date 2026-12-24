@@ -2,6 +2,7 @@ package io.github.kisara115522.diverelay;
 
 import android.Manifest;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -12,7 +13,9 @@ import android.graphics.Rect;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -57,11 +60,16 @@ import java.util.concurrent.atomic.AtomicReference;
 /** OmniDesk phone controller: pair, stream the PC/phone, touch/type/voice, swap target. */
 public class OmniActivity extends AppCompatActivity implements OmniLink.Listener, SurfaceHolder.Callback, RecognitionListener {
     private static final String TAG = "OmniActivity";
+    static final String EXTRA_LISTEN_ONCE = "io.github.kisara115522.diverelay.LISTEN_ONCE";
     private static final int REQ_MIC = 100;
     private static final int REQ_CAMERA = 101;
+    private static final int REQ_NOTIFY = 102;
+    private static final long ONCE_LISTEN_TIMEOUT_MS = 12000L;
 
     private SurfaceView surfaceView;
     private TextView statusText;
+    private TextView phoneUpdateStatus;
+    private boolean phoneUpdateChecked;
     private View taskPanel;
     private ProgressBar taskThrobber;
     private TextView taskTitle;
@@ -71,6 +79,13 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private TextView voiceText;
     private TextView pairError;
     private View pairingBar;
+    private View phoneControlBar;
+    private TextView phoneControlText;
+    private Button btnPhoneAccessibility;
+    private View localVoiceBar;
+    private TextView localVoiceStatus;
+    private Button btnLocalPtt;
+    private Button btnLocalLive;
     private Button btnPairConnect;
     private Button btnScan;
     private Button btnPairShow;
@@ -141,6 +156,13 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private boolean pttActive = false;
     private boolean liveMic = false;
     private boolean listening = false;
+    private boolean onceListen = false;
+    private boolean onceListenStartedForSession = false;
+    private boolean pendingOnceListen = false;
+    private boolean activityResumed = false;
+    private boolean skipOnceListen = false;
+    private boolean sleepAfterTranscript = false;
+    private final Runnable onceListenTimeout = this::onOnceListenTimeout;
 
     private final ActivityResultLauncher<ScanOptions> scanLauncher =
             registerForActivityResult(new ScanContract(), result -> {
@@ -179,14 +201,20 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             sessionCode = OmniPairing.sessionCode(this);
             showChatMode();
             startTaskPoll();
+            ensurePhoneControl();
         } else {
             showPairingBar();
-            statusText.setText("Pair with your OmniDesk PC to begin.");
+            statusText.setText("Speak a phone task, or scan the PC pairing QR to control the PC.");
         }
+        applyDebugVoice(getIntent());
+        applyDebugUpdateFeed(getIntent());
+        noteListenLaunch(getIntent());
+        requestOnceListen();
     }
 
     private void bindViews() {
         statusText = findViewById(R.id.statusText);
+        phoneUpdateStatus = findViewById(R.id.phoneUpdateStatus);
         taskPanel = findViewById(R.id.taskPanel);
         taskThrobber = findViewById(R.id.taskThrobber);
         taskTitle = findViewById(R.id.taskTitle);
@@ -195,6 +223,13 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         voiceText = findViewById(R.id.voiceText);
         pairError = findViewById(R.id.pairError);
         pairingBar = findViewById(R.id.pairingBar);
+        phoneControlBar = findViewById(R.id.phoneControlBar);
+        phoneControlText = findViewById(R.id.phoneControlText);
+        btnPhoneAccessibility = findViewById(R.id.btnPhoneAccessibility);
+        localVoiceBar = findViewById(R.id.localVoiceBar);
+        localVoiceStatus = findViewById(R.id.localVoiceStatus);
+        btnLocalPtt = findViewById(R.id.btnLocalPtt);
+        btnLocalLive = findViewById(R.id.btnLocalLive);
         btnPairConnect = findViewById(R.id.btnPairConnect);
         btnScan = findViewById(R.id.btnScan);
         btnPairShow = findViewById(R.id.btnPairShow);
@@ -252,8 +287,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         });
         btnTarget.setOnClickListener(v -> toggleTarget());
         btnBridge.setOnClickListener(v -> startActivity(new Intent(this, BridgeActivity.class)));
+        btnPhoneAccessibility.setOnClickListener(v ->
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         btnDisconnect.setOnClickListener(v -> disconnect());
-        btnPtt.setOnTouchListener((v, event) -> {
+        View.OnTouchListener pttTouch = (v, event) -> {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     startPtt();
@@ -265,8 +302,11 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                 default:
                     return true;
             }
-        });
+        };
+        btnPtt.setOnTouchListener(pttTouch);
+        if (btnLocalPtt != null) btnLocalPtt.setOnTouchListener(pttTouch);
         btnLive.setOnClickListener(v -> toggleLive());
+        if (btnLocalLive != null) btnLocalLive.setOnClickListener(v -> toggleLive());
         btnMicTest.setOnClickListener(v -> testMic());
         btnZoomIn.setOnClickListener(v -> changeZoom(1.25f));
         btnZoomOut.setOnClickListener(v -> changeZoom(0.8f));
@@ -292,6 +332,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     // ---- pairing / connection ----
 
     private void startQrScan() {
+        if (onceListen) finishOnceListen(null);
         if (!hasCameraPermission()) {
             pendingScan = true;
             ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
@@ -309,8 +350,17 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode != REQ_CAMERA) return;
         boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (requestCode == REQ_MIC) {
+            if (granted) {
+                if (pendingOnceListen) requestOnceListen();
+            } else {
+                pendingOnceListen = false;
+                voiceText("Allow the microphone, then open OmniDesk again or hold to speak.");
+            }
+            return;
+        }
+        if (requestCode != REQ_CAMERA) return;
         if (pendingScan) {
             pendingScan = false;
             if (granted) startQrScan();
@@ -357,6 +407,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                         chatWebLoaded = false;
                         showChatMode();
                         startTaskPoll();
+                        ensurePhoneControl();
                     });
                     return;
                 } catch (Exception e) {
@@ -506,8 +557,12 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     }
 
     private void showPairingBar() {
+        chatMode = false;
+        nativeMode = false;
         pairingBar.setVisibility(View.VISIBLE);
         if (taskPanel != null) taskPanel.setVisibility(View.GONE);
+        updatePhoneControlBar();
+        updateLocalVoiceBar();
         btnPairShow.setText("Hide pairing");
         videoContainer.setVisibility(View.GONE);
         controls.setVisibility(View.GONE);
@@ -558,6 +613,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         controls.setVisibility(View.GONE);
         chatWebView.setVisibility(View.VISIBLE);
         showNativeChrome(false);
+        updatePhoneControlBar();
+        updateLocalVoiceBar();
         if (topBar != null) topBar.setVisibility(View.GONE);
         btnMode.setEnabled(true);
         btnMode.setText("Native screen");
@@ -584,6 +641,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         controls.setVisibility(View.VISIBLE);
         chatWebView.setVisibility(View.GONE);
         showNativeChrome(true);
+        updateLocalVoiceBar();
         if (modeBar != null) modeBar.setVisibility(View.GONE);
         btnMode.setEnabled(true);
         btnMode.setText("Chat with Omni");
@@ -939,22 +997,24 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     // ---- voice ----
 
     private void toggleLive() {
+        if (onceListen) finishOnceListen(null);
         if (liveMic) {
             liveMic = false;
             stopListening();
-            btnLive.setText("Live mic: off");
+            setLiveMicLabel("Live mic: off");
         } else {
             if (!hasMicPermission()) {
                 ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
                 return;
             }
             liveMic = true;
-            btnLive.setText("Live mic: on");
+            setLiveMicLabel("Live mic: on");
             startListening();
         }
     }
 
     private void startPtt() {
+        if (onceListen) finishOnceListen(null);
         if (pttActive || liveMic) return;
         if (!hasMicPermission()) {
             ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
@@ -984,10 +1044,12 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
             recognizer.startListening(intent);
             listening = true;
-            voiceText(pttActive ? "Listening… release to send." : "Live mic — speak naturally.");
+            if (onceListen) voiceText("Listening once…");
+            else voiceText(pttActive ? "Listening… release to send." : "Live mic — speak naturally.");
         } catch (Exception e) {
             listening = false;
-            voiceText("Speech recognizer unavailable: " + safe(e.getMessage()));
+            if (onceListen) finishOnceListen("Speech recognizer unavailable: " + safe(e.getMessage()) + " Microphone off.");
+            else voiceText("Speech recognizer unavailable: " + safe(e.getMessage()));
         }
     }
 
@@ -1004,14 +1066,72 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private void stopVoice() {
         pttActive = false;
         liveMic = false;
+        onceListen = false;
+        handler.removeCallbacks(onceListenTimeout);
         stopListening();
-        btnLive.setText("Live mic: off");
+        setLiveMicLabel("Live mic: off");
+    }
+
+    private void noteListenLaunch(Intent intent) {
+        if (intent == null) return;
+        if (intent.getBooleanExtra(EXTRA_LISTEN_ONCE, false)) {
+            intent.removeExtra(EXTRA_LISTEN_ONCE);
+            onceListenStartedForSession = false;
+            skipOnceListen = false;
+        }
+    }
+
+    private void requestOnceListen() {
+        if (!activityResumed || skipOnceListen || onceListen || liveMic || pttActive) return;
+        if (onceListenStartedForSession) return;
+        if (!hasMicPermission()) {
+            pendingOnceListen = true;
+            return;
+        }
+        pendingOnceListen = false;
+        startOnceListen();
+    }
+
+    private void startOnceListen() {
+        onceListen = true;
+        onceListenStartedForSession = true;
+        startListening();
+        if (!listening) {
+            finishOnceListen("Could not start listening. Microphone off.");
+            return;
+        }
+        handler.removeCallbacks(onceListenTimeout);
+        handler.postDelayed(onceListenTimeout, ONCE_LISTEN_TIMEOUT_MS);
+    }
+
+    private void onOnceListenTimeout() {
+        if (!onceListen) return;
+        finishOnceListen("No speech heard. Microphone off.");
+    }
+
+    private void finishOnceListen(String message) {
+        boolean wasOnce = onceListen;
+        onceListen = false;
+        handler.removeCallbacks(onceListenTimeout);
+        if (wasOnce) stopListening();
+        if (message != null && !message.isEmpty()) voiceText(message);
+    }
+
+    private void setLiveMicLabel(String label) {
+        if (btnLive != null) btnLive.setText(label);
+        if (btnLocalLive != null) btnLocalLive.setText(label);
     }
 
     private void sendTranscript(String transcript) {
         String text = transcript == null ? "" : transcript.trim();
         if (text.isEmpty()) return;
-        if (token == null || baseUrl == null) return;
+        boolean pcSession = token != null && !token.isEmpty() && baseUrl != null && !baseUrl.isEmpty();
+        boolean sleep = sleepAfterTranscript;
+        sleepAfterTranscript = false;
+        if (!pcSession) {
+            runLocalVoice(text, sleep);
+            return;
+        }
         voiceText("Sending: " + abbreviate(text, 140));
         new Thread(() -> {
             try {
@@ -1019,7 +1139,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                 runOnUiThread(() -> {
                     String summary = response.optString("summary", "");
                     if (summary.isEmpty()) summary = "Voice command sent.";
-                    voiceText(summary);
+                    voiceText(sleep ? summary + " Microphone off." : summary);
                     JSONObject ct = response.optJSONObject("controlTarget");
                     if (ct != null) {
                         String t = ct.optString("activeTarget", ct.optString("target", null));
@@ -1031,9 +1151,56 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                     }
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> voiceText("Voice failed: " + safe(e.getMessage())));
+                runOnUiThread(() -> {
+                    voiceText("PC is not connected. Running this on the phone.");
+                    runLocalVoice(text, sleep);
+                });
             }
         }).start();
+    }
+
+    private void runLocalVoice(String text) {
+        runLocalVoice(text, false);
+    }
+
+    private void runLocalVoice(String text, boolean sleep) {
+        voiceText("On this phone: " + abbreviate(text, 140));
+        LocalPhoneVoice.Result result = LocalPhoneVoice.run(this, text);
+        voiceText(sleep ? result.message + " Microphone off." : result.message);
+        if (result.needsAccessibility) updatePhoneControlBar();
+    }
+
+    private boolean isDebuggable() {
+        return (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+    }
+
+    private void applyDebugUpdateFeed(Intent intent) {
+        if (!isDebuggable() || intent == null) return;
+        String feed = intent.getStringExtra("update_feed");
+        if (feed == null || feed.trim().isEmpty()) return;
+        PhoneAppUpdate.setDebugFeed(feed.trim());
+        phoneUpdateChecked = false;
+    }
+
+    private void applyDebugVoice(Intent intent) {
+        if (!isDebuggable() || intent == null) return;
+        String spoken = intent.getStringExtra("voice_command");
+        if (spoken == null || spoken.trim().isEmpty()) return;
+        intent.removeExtra("voice_command");
+        skipOnceListen = true;
+        pendingOnceListen = false;
+        if (onceListen) finishOnceListen(null);
+        handler.post(() -> sendTranscript(spoken));
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        applyDebugVoice(intent);
+        applyDebugUpdateFeed(intent);
+        noteListenLaunch(intent);
+        requestOnceListen();
     }
 
     private void testMic() {
@@ -1080,8 +1247,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     // RecognitionListener
 
-    @Override public void onReadyForSpeech(Bundle bundle) { if (pttActive || liveMic) voiceText("Listening…"); }
-    @Override public void onBeginningOfSpeech() { if (pttActive || liveMic) voiceText("Listening…"); }
+    @Override public void onReadyForSpeech(Bundle bundle) { if (pttActive || liveMic || onceListen) voiceText(onceListen ? "Listening once…" : "Listening…"); }
+    @Override public void onBeginningOfSpeech() { if (pttActive || liveMic || onceListen) voiceText("Listening…"); }
     @Override public void onRmsChanged(float rms) { }
     @Override public void onBufferReceived(byte[] buffer) { }
     @Override public void onEndOfSpeech() { }
@@ -1092,20 +1259,35 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     @Override public void onResults(Bundle bundle) {
         ArrayList<String> results = resultStrings(bundle);
         String text = results != null && !results.isEmpty() ? results.get(0) : null;
+        boolean wasOnce = onceListen;
         if (text != null && !text.isEmpty()) {
             boolean wasLive = liveMic && !pttActive;
+            if (wasOnce) {
+                finishOnceListen(null);
+                sleepAfterTranscript = true;
+            }
             sendTranscript(text);
             if (wasLive) {
                 // Keep the live stream going after a final result.
                 startListening();
             }
+        } else if (wasOnce) {
+            finishOnceListen("I did not catch that. Microphone off.");
         }
         listening = false;
     }
     @Override public void onError(int error) {
         listening = false;
         pttActive = false;
-        voiceText("Speech error: " + error + (error == SpeechRecognizer.ERROR_NO_MATCH ? " (try again)" : ""));
+        if (onceListen) {
+            finishOnceListen(speechErrorMessage(error) + " Microphone off.");
+            return;
+        }
+        if (onceListenStartedForSession && !liveMic) {
+            // A second recognizer callback after the one listen already stopped.
+            return;
+        }
+        voiceText(speechErrorMessage(error));
         if (liveMic && !pttActive) {
             // The recognizer stopped; the user can tap Live again.
         }
@@ -1193,9 +1375,78 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     public void surfaceDestroyed(SurfaceHolder holder) { }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        activityResumed = true;
+        ensurePhoneControl();
+        updateLocalVoiceBar();
+        requestOnceListen();
+        checkPhoneUpdate();
+    }
+
+    @Override
     protected void onPause() {
+        activityResumed = false;
+        onceListenStartedForSession = false;
+        skipOnceListen = false;
         stopVoice();
         super.onPause();
+    }
+
+    private void checkPhoneUpdate() {
+        if (phoneUpdateChecked) return;
+        phoneUpdateChecked = true;
+        PhoneAppUpdate.check(this, message -> {
+            if (phoneUpdateStatus != null) phoneUpdateStatus.setText(message);
+        });
+    }
+
+    private void ensurePhoneControl() {
+        if (token == null || token.isEmpty()) {
+            updatePhoneControlBar();
+            updateLocalVoiceBar();
+            return;
+        }
+        startPhoneBridge();
+        updatePhoneControlBar();
+        updateLocalVoiceBar();
+    }
+
+    private void startPhoneBridge() {
+        if (Build.VERSION.SDK_INT >= 33
+                && ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(
+                    this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFY);
+        }
+        Intent intent = new Intent(this, PhoneBridgeService.class);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent);
+            } else {
+                startService(intent);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "phone bridge start failed", e);
+        }
+    }
+
+    private void updatePhoneControlBar() {
+        if (phoneControlBar == null) return;
+        boolean accessibility = BridgePrefs.accessibilityEnabled(this);
+        boolean paired = token != null && !token.isEmpty();
+        if (phoneControlText != null) {
+            phoneControlText.setText(paired
+                    ? "Turn on OmniDesk Accessibility so this PC can see and control the phone, and so voice can tap and type. Developer options are not required."
+                    : "Turn on OmniDesk Accessibility to tap and type inside apps. Opening apps, playing music, and drafting email work from voice. Developer options are not required.");
+        }
+        phoneControlBar.setVisibility(!accessibility ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateLocalVoiceBar() {
+        if (localVoiceBar == null) return;
+        boolean show = !nativeMode;
+        localVoiceBar.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
     @Override
@@ -1217,7 +1468,21 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     }
 
     private void voiceText(String message) {
-        voiceText.setText(message);
+        if (voiceText != null) voiceText.setText(message);
+        if (localVoiceStatus != null) localVoiceStatus.setText(message);
+    }
+
+    private static String speechErrorMessage(int error) {
+        if (error == SpeechRecognizer.ERROR_NO_MATCH) return "I did not catch that. Open OmniDesk again or hold to speak.";
+        if (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) return "No speech heard. Open OmniDesk again or hold to speak.";
+        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) return "Allow the microphone, then open OmniDesk again or hold to speak.";
+        if (error == SpeechRecognizer.ERROR_CLIENT
+                || error == SpeechRecognizer.ERROR_SERVER
+                || error == SpeechRecognizer.ERROR_NETWORK
+                || error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+            return "Speech recognition is unavailable on this device. A real phone with Android speech recognition can take spoken tasks.";
+        }
+        return "Speech recognition failed. Hold to speak and try again.";
     }
 
     private static String safe(String message) {

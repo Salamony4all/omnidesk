@@ -5,6 +5,7 @@ import type {
   AndroidAdbStatus,
   AndroidPhoneActionInput,
   AndroidPhoneActionResult,
+  PhoneControlStatus,
   ChatImageAttachment,
   ChatSessionSummary,
   ChatStreamItem,
@@ -98,7 +99,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '2.0.4';
+export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.5';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -145,6 +146,19 @@ export class OmniDeskRuntime extends EventEmitter {
   private activeControlTarget: ControlTarget = 'pc';
   private controlTargetSwappedAt = new Date().toISOString();
   private controlTargetSwappedBy: 'pc' | 'phone' | 'system' = 'system';
+  private pairedPhoneCount = 0;
+  private phoneControl: PhoneControlStatus = {
+    paired: false,
+    pairedCount: 0,
+    adbConnected: false,
+    bridgeRegistered: false,
+    bridgeReachable: false,
+    accessibility: false,
+    ready: false,
+    activeApp: null,
+    nextStep: 'install_and_pair',
+    message: 'Install OmniDesk Phone, then scan the pairing QR on this PC.',
+  };
   private liveActions: LiveActionStep[] = [];
   private lastAiCursor: AiCursorEvent | null = null;
   private activeAnnotations: ScreenAnnotation[] = [];
@@ -200,7 +214,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.4 — Phone chat clears the top bar, and the bottom bar holds Native screen.',
+        'OmniDesk MCP v2.0.5 — Phone voice listens once, and the packaged PC app installs updates automatically.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -281,14 +295,29 @@ export class OmniDeskRuntime extends EventEmitter {
     }
   }
 
+  setPairedPhoneCount(count: number): void {
+    this.pairedPhoneCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    this.phoneControl = {
+      ...this.phoneControl,
+      paired: this.pairedPhoneCount > 0,
+      pairedCount: this.pairedPhoneCount,
+    };
+  }
+
+  getPhoneControlStatus(): PhoneControlStatus {
+    return this.phoneControl;
+  }
+
   getControlTargetState(): ControlTargetState {
     const adb = this.androidDriver.getCachedStatus();
+    const ready = adb.connected || this.phoneControl.ready;
     return {
       activeTarget: this.activeControlTarget,
       swappedAt: this.controlTargetSwappedAt,
       swappedBy: this.controlTargetSwappedBy,
-      androidConnected: adb.connected,
-      androidDeviceModel: adb.deviceModel,
+      androidConnected: ready,
+      androidDeviceModel: adb.deviceModel || this.phoneControl.activeApp,
+      phoneControl: this.phoneControl,
     };
   }
 
@@ -306,9 +335,67 @@ export class OmniDeskRuntime extends EventEmitter {
 
   async refreshAndroidBridgeStatus(): Promise<AndroidAdbStatus> {
     const status = await this.androidDriver.getStatus();
+    await this.refreshPhoneControlStatus();
     this.broadcast('android_bridge', status);
     this.broadcast('control_target', this.getControlTargetState());
     return status;
+  }
+
+  async refreshPhoneControlStatus(): Promise<PhoneControlStatus> {
+    const adb = await this.androidDriver.getStatus();
+    const bridge = getPhoneBridge();
+    let bridgeReachable = false;
+    let accessibility = false;
+    let activeApp: string | null = adb.deviceModel;
+
+    if (bridge) {
+      try {
+        const status = await new AndroidBridgeDriver().status();
+        bridgeReachable = Boolean(status?.ok);
+        accessibility = Boolean(status?.accessibility);
+        if (typeof status?.activeApp === 'string' && status.activeApp) {
+          activeApp = status.activeApp;
+        }
+      } catch {
+        bridgeReachable = false;
+        accessibility = false;
+      }
+    }
+
+    const paired = this.pairedPhoneCount > 0 || Boolean(bridge) || adb.connected;
+    const ready = adb.connected || (bridgeReachable && accessibility);
+    let nextStep: PhoneControlStatus['nextStep'] = null;
+    let message = 'Phone control is ready.';
+    if (!ready) {
+      if (!paired) {
+        nextStep = 'install_and_pair';
+        message = 'Install OmniDesk Phone, then scan the pairing QR on this PC.';
+      } else if (!bridgeReachable && !adb.connected) {
+        nextStep = 'open_phone_app';
+        message =
+          'The phone is already paired. Keep OmniDesk open on the phone and on the same Wi-Fi so phone control can start.';
+      } else {
+        nextStep = 'accessibility';
+        message =
+          'The phone is paired. On the phone, tap Turn on Accessibility and enable OmniDesk.';
+      }
+    }
+
+    this.phoneControl = {
+      paired,
+      pairedCount: this.pairedPhoneCount,
+      adbConnected: adb.connected,
+      bridgeRegistered: Boolean(bridge),
+      bridgeReachable,
+      accessibility,
+      ready,
+      activeApp,
+      nextStep,
+      message,
+    };
+    this.broadcast('phone_control', this.phoneControl);
+    this.broadcast('control_target', this.getControlTargetState());
+    return this.phoneControl;
   }
 
   async executeAndroidPhoneAction(
@@ -1055,9 +1142,16 @@ export class OmniDeskRuntime extends EventEmitter {
       }
 
       const latest = normalizeVersionTag(selected.tag_name);
-      const hasNewer = isVersionNewer(latest, OMNIDESK_VERSION);
+      const dryRun = process.env.OMNIDESK_UPDATE_DRY_RUN === '1';
+      const currentForCheck =
+        dryRun && process.env.OMNIDESK_UPDATE_FAKE_CURRENT
+          ? process.env.OMNIDESK_UPDATE_FAKE_CURRENT
+          : OMNIDESK_VERSION;
+      const hasNewer = isVersionNewer(latest, currentForCheck);
+      const autoInstall = this.getSettings().updates.autoInstallUpdates !== false;
+      const packaged = this.windowsDriver.getRuntimeMode() === 'packaged-exe';
 
-      return this.setUpdateState({
+      const state = this.setUpdateState({
         status: hasNewer ? 'available' : 'not-available',
         latestVersion: latest,
         progressPercent: 0,
@@ -1066,10 +1160,27 @@ export class OmniDeskRuntime extends EventEmitter {
               selected.body,
               `Release v${latest} is available on GitHub Releases.`,
             )
-          : `OmniDesk MCP v${OMNIDESK_VERSION} is up to date (latest published release: v${latest}).`,
+          : `OmniDesk MCP v${currentForCheck} is up to date (latest published release: v${latest}).`,
         releaseUrl: selected.html_url || `${OMNIDESK_REPO_URL}/releases`,
         checkedAt: new Date().toISOString(),
       });
+
+      if (hasNewer && dryRun) {
+        return this.setUpdateState({
+          status: 'downloaded',
+          progressPercent: 100,
+          error: null,
+          releaseNotes: packaged && autoInstall
+            ? `Dry run: packaged OmniDesk would download v${latest} and install it silently. Settings, pairing, and API keys stay in place. This check did not restart the app.`
+            : `Dry run: v${latest} is newer than v${currentForCheck}. Automatic install needs the packaged Setup app. This local server did not download or restart anything.`,
+        });
+      }
+
+      if (hasNewer && autoInstall && packaged) {
+        void this.triggerUpdateDownload().catch(() => {});
+      }
+
+      return state;
     } catch (err) {
       return this.setUpdateState({
         status: 'error',
@@ -1113,6 +1224,14 @@ export class OmniDeskRuntime extends EventEmitter {
         error: `Install deferred because Priority 1 MCP host (${this.arbiter.getState().activeHostName}) is running a task. Abort or wait until idle.`,
       });
     }
+    if (process.env.OMNIDESK_UPDATE_DRY_RUN === '1') {
+      return this.setUpdateState({
+        status: 'downloaded',
+        error: null,
+        releaseNotes:
+          'Dry run: the packaged app would quit and silently install. Settings, pairing, and API keys stay in %APPDATA%\\OmniDesk MCP\\. No restart happened.',
+      });
+    }
     if (this.desktopUpdateHandlers) {
       this.desktopUpdateHandlers.installNow().catch(() => {});
     } else {
@@ -1123,8 +1242,8 @@ export class OmniDeskRuntime extends EventEmitter {
       error: null,
       releaseNotes:
         this.windowsDriver.getRuntimeMode() === 'packaged-exe'
-          ? 'Closing server and launching Windows NSIS installer...'
-          : 'In packaged Windows .exe mode, this invokes electron-updater quitAndInstall() while preserving %APPDATA%\\OmniDesk MCP\\.',
+          ? 'Closing server and installing the update silently. Settings, pairing, and API keys stay in place.'
+          : 'In packaged Windows .exe mode, this invokes a silent electron-updater quitAndInstall() while preserving %APPDATA%\\OmniDesk MCP\\.',
     });
   }
 
@@ -1154,6 +1273,7 @@ export class OmniDeskRuntime extends EventEmitter {
       visionStats: this.visionTracker.getStats(),
       controlTarget: this.getControlTargetState(),
       androidBridge: this.androidDriver.getCachedStatus(),
+      phoneControl: this.getPhoneControlStatus(),
     };
   }
 
@@ -1867,22 +1987,51 @@ export class OmniDeskRuntime extends EventEmitter {
           break;
         }
         case 'android_phone_screen': {
-          const cap = await this.androidDriver.captureScreenPng();
-          if (!cap.ok) {
+          const phoneControl = await this.refreshPhoneControlStatus();
+          const adb = this.androidDriver.getCachedStatus();
+          if (adb.connected) {
+            const cap = await this.androidDriver.captureScreenPng();
+            if (cap.ok) {
+              result = {
+                ok: true,
+                mimeType: 'image/png',
+                width: cap.width,
+                height: cap.height,
+                screenshotDataUrl: `data:image/png;base64,${cap.png.toString('base64')}`,
+                summary: `Captured Android phone screen (${cap.width}x${cap.height}).`,
+              };
+              break;
+            }
+          }
+          if (phoneControl.bridgeRegistered || getPhoneBridge()) {
+            const ui = await new AndroidBridgeDriver().captureUi();
+            if (ui.ok) {
+              const tree = ui.tree.slice(0, 8000);
+              result = {
+                ok: true,
+                source: 'phone_bridge',
+                width: ui.width,
+                height: ui.height,
+                activeApp: ui.activeApp,
+                uiTree: tree,
+                summary: ui.activeApp
+                  ? `The phone is showing ${ui.activeApp}.`
+                  : 'Read the current phone screen through the OmniDesk phone bridge.',
+              };
+              break;
+            }
             result = {
               ok: false,
-              error: cap.error || 'Unable to capture Android phone screen.',
+              error: ui.error || phoneControl.message,
+              nextStep: phoneControl.nextStep,
             };
-          } else {
-            result = {
-              ok: true,
-              mimeType: 'image/png',
-              width: cap.width,
-              height: cap.height,
-              screenshotDataUrl: `data:image/png;base64,${cap.png.toString('base64')}`,
-              summary: `Captured Android phone screen (${cap.width}x${cap.height}).`,
-            };
+            break;
           }
+          result = {
+            ok: false,
+            error: phoneControl.message,
+            nextStep: phoneControl.nextStep,
+          };
           break;
         }
         case 'android_phone_action': {
@@ -2639,7 +2788,9 @@ export class OmniDeskRuntime extends EventEmitter {
         }
       }
 
+      await this.refreshPhoneControlStatus();
       const controlTargetState = this.getControlTargetState();
+      const phoneControl = this.getPhoneControlStatus();
       const systemInstruction = buildBackendSystemInstruction({
         environment: this.windowsDriver.getRuntimeMode(),
         noVision,
@@ -2650,6 +2801,9 @@ export class OmniDeskRuntime extends EventEmitter {
         isComputerUseModel: isCuModel,
         activeControlTarget: controlTargetState.activeTarget,
         androidConnected: controlTargetState.androidConnected,
+        phonePaired: phoneControl.paired,
+        phoneControlReady: phoneControl.ready,
+        phoneControlMessage: phoneControl.message,
       });
 
       const reply = await this.workerBrain.generateText({
@@ -2750,7 +2904,10 @@ export class OmniDeskRuntime extends EventEmitter {
                 ok: rawPhone.ok !== false,
                 width: phoneW,
                 height: phoneH,
+                ...(typeof rawPhone.activeApp === 'string' ? { activeApp: rawPhone.activeApp } : {}),
+                ...(typeof rawPhone.uiTree === 'string' ? { uiTree: rawPhone.uiTree } : {}),
                 ...(typeof rawPhone.error === 'string' ? { error: rawPhone.error } : {}),
+                ...(typeof rawPhone.nextStep === 'string' ? { nextStep: rawPhone.nextStep } : {}),
               },
               snapshot:
                 phoneShot && !noVision

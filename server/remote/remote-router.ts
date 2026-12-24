@@ -221,6 +221,7 @@ export function createRemoteControlRouter(
       'ai_cursor',
       'control_target',
       'android_bridge',
+      'phone_control',
     ]);
 
     const onRuntimeEvent = ({ type, data }: { type: string; data: unknown }) => {
@@ -269,7 +270,9 @@ export function createRemoteControlRouter(
   });
 
   // Scoped bootstrap payload for mobile remote console (zero secrets/keys)
-  router.get('/bootstrap', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+  router.get('/bootstrap', requireRemoteAuth, async (req: AuthenticatedRemoteRequest, res) => {
+    runtime.setPairedPhoneCount(pairing.listDevices().length);
+    await runtime.refreshPhoneControlStatus();
     const boot = runtime.getBootstrapState();
     const activity = runtime.getSystemActivity();
     const activeSession =
@@ -293,6 +296,7 @@ export function createRemoteControlRouter(
       visionStats: boot.visionStats,
       controlTarget: boot.controlTarget,
       androidBridge: boot.androidBridge,
+      phoneControl: boot.phoneControl,
     });
   });
 
@@ -592,6 +596,7 @@ export function createRemoteControlRouter(
         port,
         label: req.remoteDevice?.label,
       });
+      void runtime.refreshPhoneControlStatus();
       res.json({ ok: true, bridge: { url: rawUrl, port } });
     } catch (err) {
       res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid bridge URL' });
@@ -600,6 +605,7 @@ export function createRemoteControlRouter(
 
   router.post('/phone-bridge/unregister', requireRemoteAuth, (_req, res) => {
     clearPhoneBridge();
+    void runtime.refreshPhoneControlStatus();
     res.json({ ok: true, bridge: null });
   });
 

@@ -87,8 +87,8 @@ export function selectReleaseForChannel(
   );
 }
 
-function cleanReleaseText(text: string): string {
-  const cleaned = text
+function cleanInlineText(text: string): string {
+  return text
     .replace(/<[^>]+>/g, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/^#{1,6}\s+/gm, '')
@@ -97,8 +97,54 @@ function cleanReleaseText(text: string): string {
     .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function cleanReleaseText(text: string): string {
+  const cleaned = cleanInlineText(text);
   if (cleaned.length <= 320) return cleaned;
   return `${cleaned.slice(0, 317).trimEnd()}...`;
+}
+
+function notesWithLineBreaks(rawNotes: string): string {
+  return rawNotes
+    .replace(/\r\n/g, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|li|h[1-6]|div)>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '- ');
+}
+
+function currentReleaseSection(rawNotes: string): string {
+  const text = notesWithLineBreaks(rawNotes);
+  const firstHeading = /^(?:#{1,6}\s+)?OmniDesk MCP v[^\n]*\n/i.exec(text);
+  const start = firstHeading ? firstHeading[0].length : 0;
+  const rest = text.slice(start);
+  const cut = rest.search(
+    /(?:^|\n)#{1,6}\s+(?:Included from\b|Update on Windows\b|OmniDesk MCP v)|(?:^|\n)Included from\b|(?:^|\n)Update on Windows\b/i,
+  );
+  return cut >= 0 ? rest.slice(0, cut) : rest;
+}
+
+function shortenBullet(text: string): string {
+  const cleaned = cleanInlineText(text);
+  if (cleaned.length <= 140) return cleaned;
+  return `${cleaned.slice(0, 137).trimEnd()}...`;
+}
+
+/** Short What's new for the update screen. Full history stays in the release notes. */
+export function summarizeWhatsNew(rawNotes: string, fallback: string): string {
+  const section = currentReleaseSection(rawNotes);
+  const bullets: string[] = [];
+  for (const line of section.split('\n')) {
+    const match = /^\s*[-*]\s+(.+)$/.exec(line);
+    if (!match) continue;
+    const bullet = shortenBullet(match[1]);
+    if (!bullet) continue;
+    bullets.push(bullet);
+    if (bullets.length >= 5) break;
+  }
+  if (bullets.length > 0) return bullets.map((bullet) => `• ${bullet}`).join('\n');
+  const cleaned = cleanReleaseText(section);
+  return cleaned || fallback;
 }
 
 export function formatReleaseNotes(
@@ -106,19 +152,12 @@ export function formatReleaseNotes(
   fallback: string,
 ): string {
   if (typeof rawNotes === 'string') {
-    const cleaned = cleanReleaseText(rawNotes);
-    return cleaned || fallback;
+    return summarizeWhatsNew(rawNotes, fallback);
   }
   if (Array.isArray(rawNotes)) {
-    const joined = rawNotes
-      .map((entry) => {
-        const noteText = cleanReleaseText(entry?.note ?? '');
-        if (!noteText) return '';
-        return entry?.version ? `v${normalizeVersionTag(entry.version)}: ${noteText}` : noteText;
-      })
-      .filter(Boolean)
-      .join(' · ');
-    return cleanReleaseText(joined) || fallback;
+    const latest = rawNotes.find((entry) => (entry?.note ?? '').trim()) ?? rawNotes[0];
+    if (!latest) return fallback;
+    return summarizeWhatsNew(latest.note ?? '', fallback);
   }
   return fallback;
 }
@@ -138,6 +177,29 @@ export interface StartupUpdateCheckOptions {
  * Suppresses outbound GitHub checks when disabled by user preference, inside automated
  * test suites, or when a recent check already ran inside the cooldown window.
  */
+export interface AutomaticUpdateOptions {
+  autoInstallUpdates: boolean;
+  packaged: boolean;
+  portable: boolean;
+  hostBusy: boolean;
+  status: string;
+}
+
+export type AutomaticUpdateAction = 'none' | 'download' | 'install' | 'wait' | 'dry-run';
+
+/**
+ * Packaged Setup builds download and install without a Download or Restart click.
+ * Portable and unpackaged runs cannot replace themselves. A busy MCP host waits.
+ */
+export function decideAutomaticUpdate(options: AutomaticUpdateOptions): AutomaticUpdateAction {
+  if (!options.autoInstallUpdates || !options.packaged || options.portable) return 'none';
+  if (options.status === 'available') return 'download';
+  if (options.status === 'downloaded' || options.status === 'deferred_busy') {
+    return options.hostBusy ? 'wait' : 'install';
+  }
+  return 'none';
+}
+
 export function shouldTriggerStartupUpdateCheck(options: StartupUpdateCheckOptions): boolean {
   if (!options.autoCheckOnStartup) return false;
   if (options.isTestEnv) return false;

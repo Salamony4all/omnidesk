@@ -422,6 +422,15 @@ function DesktopConsoleApp() {
       }
     });
 
+    sse.addEventListener('phone_control', (ev) => {
+      try {
+        const phoneControl = JSON.parse((ev as MessageEvent).data);
+        setBootstrap((prev) => (prev ? { ...prev, phoneControl } : prev));
+      } catch {
+        // Ignore malformed event
+      }
+    });
+
     return () => {
       active = false;
       sse.close();
@@ -922,6 +931,7 @@ function DesktopConsoleApp() {
           <UpdateBanner
             updateState={bootstrap.updateState}
             environment={bootstrap.environment}
+            autoInstallUpdates={bootstrap.settings.updates.autoInstallUpdates !== false}
             dismissedKey={dismissedUpdateKey}
             onDismiss={setDismissedUpdateKey}
             onDownload={() => void handleDownloadUpdate()}

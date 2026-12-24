@@ -8,6 +8,7 @@ import {
   normalizeVersionTag,
   selectReleaseForChannel,
   shouldTriggerStartupUpdateCheck,
+  decideAutomaticUpdate,
 } from './updater-utils';
 import {
   getUpdateBannerDismissKey,
@@ -48,25 +49,48 @@ test('selectReleaseForChannel respects stable vs beta channels and skips drafts'
   assert.equal(beta?.tag_name, 'v1.3.0-beta.1');
 });
 
-test('formatReleaseNotes normalizes strings, HTML tags, markdown, arrays, and fallbacks', () => {
+test('formatReleaseNotes keeps a short What\'s new and drops prior release history', () => {
   assert.equal(
     formatReleaseNotes('<p>Fixed <b>installer</b> path</p>', 'fallback'),
     'Fixed installer path',
   );
   assert.equal(
     formatReleaseNotes('## v1.7.0\n- **Auto-update** via `latest.yml`', 'fallback'),
-    'v1.7.0 - Auto-update via latest.yml',
+    '• Auto-update via latest.yml',
   );
   assert.equal(
     formatReleaseNotes(
       [
-        { version: '1.2.1', note: 'Patched updater' },
-        { version: '1.2.2', note: 'Added tray fix' },
+        { version: '1.2.2', note: '- Added tray fix' },
+        { version: '1.2.1', note: '- Patched updater' },
       ],
       'fallback',
     ),
-    'v1.2.1: Patched updater · v1.2.2: Added tray fix',
+    '• Added tray fix',
   );
+  const history = [
+    '## OmniDesk MCP v2.0.4',
+    '',
+    '### Phone chat layout and Android 0.5.3',
+    '',
+    '- **Phone chat clears the top bar:** Paired chat no longer stacks the native header.',
+    '- **Bottom bar holds Native screen:** The unused band is now the Native screen button.',
+    '',
+    '### Included from v2.0.3',
+    '',
+    '- **QR pairing saves the session code:** Older history must not appear on the update screen.',
+    '',
+    '### Update on Windows',
+    '',
+    'Installed edition instructions.',
+  ].join('\n');
+  const summary = formatReleaseNotes(history, 'fallback');
+  assert.equal(
+    summary,
+    '• Phone chat clears the top bar: Paired chat no longer stacks the native header.\n• Bottom bar holds Native screen: The unused band is now the Native screen button.',
+  );
+  assert.equal(summary.includes('QR pairing'), false);
+  assert.equal(summary.includes('Installed edition'), false);
   assert.equal(formatReleaseNotes('', 'fallback'), 'fallback');
   assert.equal(formatReleaseNotes(null, 'fallback'), 'fallback');
 });
@@ -138,14 +162,77 @@ test('shouldShowUpdateBanner and getUpdateBannerInfo surface actionable update s
   );
 
   const packagedInfo = getUpdateBannerInfo(available, 'packaged-exe');
-  assert.equal(packagedInfo.actionKind, 'download');
+  assert.equal(packagedInfo.actionKind, 'none');
   assert.match(packagedInfo.headline, /v1\.7\.0/);
 
+  const manualInfo = getUpdateBannerInfo(available, 'packaged-exe', false);
+  assert.equal(manualInfo.actionKind, 'download');
+
   const webInfo = getUpdateBannerInfo(available, 'windows-native');
-  assert.equal(webInfo.actionKind, 'release_link');
+  assert.equal(webInfo.actionKind, 'none');
+
+  const manualWeb = getUpdateBannerInfo(available, 'windows-native', false);
+  assert.equal(manualWeb.actionKind, 'release_link');
 
   const readyInfo = getUpdateBannerInfo(downloaded, 'packaged-exe');
-  assert.equal(readyInfo.actionKind, 'install');
+  assert.equal(readyInfo.actionKind, 'none');
   assert.equal(readyInfo.tone, 'ready');
+  assert.doesNotMatch(readyInfo.actionLabel, /Restart/);
+
+  const manualReady = getUpdateBannerInfo(downloaded, 'packaged-exe', false);
+  assert.equal(manualReady.actionKind, 'install');
+});
+
+test('decideAutomaticUpdate downloads and installs packaged Setup builds without a click', () => {
+  assert.equal(
+    decideAutomaticUpdate({
+      autoInstallUpdates: true,
+      packaged: true,
+      portable: false,
+      hostBusy: false,
+      status: 'available',
+    }),
+    'download',
+  );
+  assert.equal(
+    decideAutomaticUpdate({
+      autoInstallUpdates: true,
+      packaged: true,
+      portable: false,
+      hostBusy: false,
+      status: 'downloaded',
+    }),
+    'install',
+  );
+  assert.equal(
+    decideAutomaticUpdate({
+      autoInstallUpdates: true,
+      packaged: true,
+      portable: false,
+      hostBusy: true,
+      status: 'downloaded',
+    }),
+    'wait',
+  );
+  assert.equal(
+    decideAutomaticUpdate({
+      autoInstallUpdates: true,
+      packaged: false,
+      portable: false,
+      hostBusy: false,
+      status: 'available',
+    }),
+    'none',
+  );
+  assert.equal(
+    decideAutomaticUpdate({
+      autoInstallUpdates: true,
+      packaged: true,
+      portable: true,
+      hostBusy: false,
+      status: 'available',
+    }),
+    'none',
+  );
 });
 

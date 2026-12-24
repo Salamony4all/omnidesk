@@ -16,7 +16,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="8dp"
-        android:text="No USB debugging or wireless debugging is needed. Turn on OmniDesk under Accessibility once; the bridge then lets the desktop send taps, typing, app launches, and UI reads to this phone."
+        android:text="OmniDesk starts phone control by itself after pairing. The only phone step is turning on OmniDesk under Accessibility. Developer options and wireless debugging stay off unless you choose that fallback on the PC."
         android:textSize="14sp" />
 
     <TextView

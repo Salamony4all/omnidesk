@@ -154,7 +154,9 @@ export async function startOmniDeskServer(options?: {
     });
   });
 
-  app.get('/api/bootstrap', (_req: Request, res: Response) => {
+  app.get('/api/bootstrap', async (_req: Request, res: Response) => {
+    runtime.setPairedPhoneCount(remotePairing.listDevices().length);
+    await runtime.refreshPhoneControlStatus();
     res.json(runtime.getBootstrapState());
   });
 
@@ -613,10 +615,13 @@ export async function startOmniDeskServer(options?: {
       tailscale,
       cloudflareTunnel.getStatus(),
     );
+    runtime.setPairedPhoneCount(pub.devices.length);
+    const phoneControl = await runtime.refreshPhoneControlStatus();
     return {
       ...pub,
       controlTarget: runtime.getControlTargetState(),
       androidBridge: runtime.androidDriver.getCachedStatus(),
+      phoneControl,
     };
   };
 
@@ -806,7 +811,12 @@ export async function startOmniDeskServer(options?: {
   // Android Phone Control Bridge (USB + Android 11+ Wireless Debugging via safe execFile adb)
   app.get('/api/remote-admin/phone-bridge/status', async (_req: Request, res: Response) => {
     const status = await runtime.refreshAndroidBridgeStatus();
-    res.json({ ok: true, androidBridge: status, controlTarget: runtime.getControlTargetState() });
+    res.json({
+      ok: true,
+      androidBridge: status,
+      controlTarget: runtime.getControlTargetState(),
+      phoneControl: runtime.getPhoneControlStatus(),
+    });
   });
 
   app.post('/api/remote-admin/phone-bridge/pair', async (req: Request, res: Response) => {

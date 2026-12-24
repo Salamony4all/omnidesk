@@ -10,6 +10,14 @@ interface BridgeStatus {
   accessibility: boolean;
   width?: number;
   height?: number;
+  activeApp?: string | null;
+}
+
+interface BridgeUi {
+  ok: boolean;
+  tree?: string;
+  activeApp?: string | null;
+  error?: string;
 }
 
 export class AndroidBridgeDriver {
@@ -18,6 +26,7 @@ export class AndroidBridgeDriver {
     if (!bridge) throw new Error('No phone bridge registered.');
     const response = await fetch(new URL(path, bridge.url), {
       ...init,
+      signal: init?.signal ?? AbortSignal.timeout(4000),
       headers: {
         Authorization: `Bearer ${bridge.token}`,
         'Content-Type': 'application/json',
@@ -35,6 +44,54 @@ export class AndroidBridgeDriver {
 
   async status(): Promise<BridgeStatus> {
     return this.call<BridgeStatus>('/status');
+  }
+
+  async captureUi(): Promise<
+    | { ok: true; tree: string; activeApp: string | null; width: number; height: number }
+    | { ok: false; error: string }
+  > {
+    const bridge = getPhoneBridge();
+    if (!bridge) {
+      return { ok: false, error: 'The OmniDesk phone bridge is not running yet. Open OmniDesk on the phone.' };
+    }
+
+    let status: BridgeStatus;
+    try {
+      status = await this.status();
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Phone bridge unavailable.',
+      };
+    }
+    if (!status.accessibility) {
+      return {
+        ok: false,
+        error: 'Turn on OmniDesk Accessibility on the phone so Omni can see what is on screen.',
+      };
+    }
+
+    try {
+      const ui = await this.call<BridgeUi>('/ui');
+      const tree = typeof ui.tree === 'string' ? ui.tree : '';
+      const activeApp =
+        (typeof ui.activeApp === 'string' && ui.activeApp) ||
+        (typeof status.activeApp === 'string' && status.activeApp) ||
+        tree.match(/\bpkg=([^\s]+)/)?.[1] ||
+        null;
+      return {
+        ok: true,
+        tree,
+        activeApp,
+        width: status.width ?? 1080,
+        height: status.height ?? 2400,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to read the phone screen.',
+      };
+    }
   }
 
   async executeAction(input: AndroidPhoneActionInput): Promise<AndroidPhoneActionResult> {

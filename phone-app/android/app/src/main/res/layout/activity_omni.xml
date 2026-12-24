@@ -58,10 +58,105 @@
         android:id="@+id/statusText"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Pair with your OmniDesk PC to begin."
+        android:text="Scan the PC pairing QR to begin."
         android:textColor="#D7E3E0"
         android:textSize="14sp"
         android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/phoneUpdateStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="Phone updates download automatically. Android asks for one Install tap. Pairing stays on this phone."
+        android:textColor="#9FB3AF"
+        android:textSize="12sp" />
+
+    <LinearLayout
+        android:id="@+id/phoneControlBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_card"
+        android:orientation="vertical"
+        android:padding="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/phoneControlText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Turn on OmniDesk Accessibility to tap and type inside apps. Opening apps, playing music, and drafting email work from voice. Developer options are not required."
+            android:textColor="#F2F7F5"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnPhoneAccessibility"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_button_primary"
+            android:minHeight="48dp"
+            android:text="Turn on Accessibility"
+            android:textColor="#F2F7F5"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/localVoiceBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_card"
+        android:orientation="vertical"
+        android:padding="10dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/localVoiceHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="When this app opens, it listens once, runs the task, then turns the microphone off. Hold to speak is still available."
+            android:textColor="#F2F7F5"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnLocalPtt"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1.4"
+                android:background="@drawable/bg_button_primary"
+                android:minHeight="48dp"
+                android:text="Hold to speak"
+                android:textColor="#F2F7F5"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnLocalLive"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_button_secondary"
+                android:minHeight="48dp"
+                android:text="Live mic: off"
+                android:textColor="#E6EEEC" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/localVoiceStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="#B9C7C4"
+            android:textSize="12sp" />
+    </LinearLayout>
 
     <LinearLayout
         android:id="@+id/taskPanel"
@@ -214,7 +309,7 @@
             android:id="@+id/linkInput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Pairing link or code"
+            android:hint="Pairing QR link or code"
             android:inputType="text"
             android:imeOptions="actionDone"
             android:maxLines="1"
@@ -321,7 +416,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:background="@drawable/bg_button_primary"
-            android:text="Phone bridge (no ADB)"
+            android:text="Phone control details"
             android:textColor="#F2F7F5" />
 
         <LinearLayout

@@ -1,4 +1,4 @@
-# OmniDesk MCP (v2.0.4)
+# OmniDesk MCP (v2.0.5)
 
 OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers from your PC or from the installable Phone Remote app (via QR code on Android/iPhone); toggle live between controlling your PC from your phone and autonomous Phone Self-Control; run voice commands (cloud, Hold-to-Talk, Live Mic, or optional local ASR); and stream your live desktop in 30–60 FPS WebRTC video over Wi-Fi, Tailscale, or Cloudflare HTTPS Tunnel.
 
@@ -6,9 +6,9 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and automatic updates | [**`OmniDesk-MCP-Setup-2.0.4.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.4/OmniDesk-MCP-Setup-2.0.4.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-2.0.4.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.4/OmniDesk-MCP-Portable-2.0.4.exe) |
-| **Checksums** | SHA-256 verification for Windows executables and Android APKs | [**`SHA256SUMS.txt`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.4/SHA256SUMS.txt) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and automatic updates | [**`OmniDesk-MCP-Setup-2.0.5.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.5/OmniDesk-MCP-Setup-2.0.5.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-2.0.5.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.5/OmniDesk-MCP-Portable-2.0.5.exe) |
+| **Checksums** | SHA-256 verification for Windows executables and Android APKs | [**`SHA256SUMS.txt`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.5/SHA256SUMS.txt) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -19,8 +19,17 @@ OmniDesk automatically checks GitHub Releases shortly after startup (plus every 
 
 - **Automatic Startup Detection:** Enabled by default and configurable under **Settings → Updates & Shell → Check for Updates Automatically on Startup** (supports both **Stable** and **Beta** channels).
 - **In-Console & Tray Notifications:** When a newer release is detected, a dismissible banner appears in the Console and the Windows System Tray menu/tooltip updates automatically.
-- **Safe Installed Updates (NSIS):** Click **Download Update** directly from the banner or **Settings → Updates & Shell**, then select **Restart & Install**. If an external MCP host task is mid-flight, installation is safely deferred until idle. All configuration, sessions, and DPAPI-encrypted provider keys under `%APPDATA%\OmniDesk MCP\` are preserved.
-- **Portable Edition:** Startup detection alerts you when a new version is published; close the running copy and replace it with the new `OmniDesk-MCP-Portable-*.exe`.
+- **Automatic install:** **Settings → Updates & Shell → Download and Install Updates Automatically** is on by default. A newer Setup release downloads and installs without **Download** or **Restart & Install**. If an external MCP host task is mid-flight, installation waits until idle. All configuration, sessions, and DPAPI-encrypted provider keys under `%APPDATA%\OmniDesk MCP\` are preserved. Turn the setting off to keep the manual Download and Restart buttons.
+- **Portable Edition:** Startup detection alerts you when a new version is published; close the running copy and replace it with the new `OmniDesk-MCP-Portable-*.exe`. Portable builds do not replace themselves.
+- **Phone app update:** OmniDesk Phone downloads a newer APK when one is published. Android cannot install a normal app silently. The first time, Android may ask to allow installs from OmniDesk Phone, then asks for one **UPDATE** tap. Pairing stays on the phone.
+
+## What's New in v2.0.5
+
+- **Phone connection and self-control.** Pair OmniDesk Phone, then control this PC from the phone. Phone self-control uses Accessibility on the phone. Developer options, USB debugging, and wireless debugging are not required.
+- **Standalone phone voice.** OmniDesk Phone can take a spoken task on the phone without a PC session. Opening the app listens once after the microphone is allowed, runs the task, then turns the microphone off. There is no always-on listener.
+- **Short What's new.** The update screen shows a short list of what changed.
+- **Automatic PC update.** With automatic install on, a newer packaged Setup release downloads and installs without Download or Restart. Phone updates still need the Android **UPDATE** tap.
+- **Android 0.5.5 APKs.** Debug and release APKs are attached to this release. Connect → Phone Remote downloads `OmniDeskPhone-0.5.5-omni-release.apk`.
 
 ## What's New in v2.0.4
 
@@ -62,10 +71,10 @@ OmniDesk automatically checks GitHub Releases shortly after startup (plus every 
 
 | Artifact | Install | Notes |
 | --- | --- | --- |
-| **Release APK** | [`OmniDeskPhone-0.5.3-omni-release.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.4/OmniDeskPhone-0.5.3-omni-release.apk) | Signed demo key; LAN HTTP and HTTPS tunnel pairing |
-| **Debug APK** | [`OmniDeskPhone-0.5.3-omni-debug.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.4/OmniDeskPhone-0.5.3-omni-debug.apk) | Allows cleartext LAN HTTP for trusted-LAN testing |
+| **Release APK** | [`OmniDeskPhone-0.5.5-omni-release.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.5/OmniDeskPhone-0.5.5-omni-release.apk) | Signed demo key; LAN HTTP and HTTPS tunnel pairing |
+| **Debug APK** | [`OmniDeskPhone-0.5.5-omni-debug.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.5/OmniDeskPhone-0.5.5-omni-debug.apk) | Allows cleartext LAN HTTP for trusted-LAN testing |
 
-Install with a file manager (allow unknown sources) or `adb install -r <apk>`. Enable **Accessibility → OmniDesk**, start the bridge on the phone, and pair with the PC under **Connect → Phone Remote**. Scan QR opens the phone camera. The pairing QR includes the PC address, the pairing token, and the 6-digit code. After pairing, the phone keeps the session code and does not ask for it again. The phone tries the LAN address first and the HTTPS tunnel second when the pairing QR includes both. The APK is attached to the v2.0.4 GitHub release, and Connect → Phone Remote offers the same release APK with a download button and QR code.
+Install with a file manager (allow unknown sources) or `adb install -r <apk>`. Enable **Accessibility → OmniDesk** only when the phone asks. Developer options and wireless debugging are not required. Pair with the PC under **Connect → Phone Remote**. Scan QR opens the phone camera. The pairing QR includes the PC address, the pairing token, and the 6-digit code. After pairing, the phone keeps the session code and does not ask for it again. The phone tries the LAN address first and the HTTPS tunnel second when the pairing QR includes both. Opening OmniDesk Phone listens once, then turns the microphone off. A later phone update downloads the APK, and Android still asks for one **UPDATE** tap. The APK is attached to the v2.0.5 GitHub release, and Connect → Phone Remote offers the same release APK with a download button and QR code.
 
 ## What's New in v1.8.0
 
@@ -123,4 +132,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v2.0.4`. The Windows release workflow publishes both executables, the installer blockmap, `latest.yml`, both Android APKs from `phone-app/release-assets`, and `SHA256SUMS.txt` to GitHub Releases so existing Windows installs auto-detect and auto-update on startup. Verify that `latest.yml` names `OmniDesk-MCP-Setup-2.0.4.exe` and that `SHA256SUMS.txt` includes the APK filenames.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v2.0.5`. The Windows release workflow publishes both executables, the installer blockmap, `latest.yml`, both Android APKs from `phone-app/release-assets`, and `SHA256SUMS.txt` to GitHub Releases so existing Windows installs auto-detect and auto-update on startup. Verify that `latest.yml` names `OmniDesk-MCP-Setup-2.0.5.exe` and that `SHA256SUMS.txt` includes the APK filenames.

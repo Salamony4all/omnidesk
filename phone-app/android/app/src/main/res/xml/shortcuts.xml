@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="speak"
+        android:enabled="true"
+        android:icon="@drawable/icon"
+        android:shortcutShortLabel="@string/shortcut_speak_short"
+        android:shortcutLongLabel="@string/shortcut_speak_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.omnidesk.phone"
+            android:targetClass="io.github.kisara115522.diverelay.OmniActivity">
+            <extra
+                android:name="io.github.kisara115522.diverelay.LISTEN_ONCE"
+                android:value="true" />
+        </intent>
+    </shortcut>
+</shortcuts>

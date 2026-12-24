@@ -596,7 +596,7 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
   {
     name: 'android_phone_screen',
     description:
-      'Captures a fresh screenshot of the paired Android phone screen (via ADB / Android Wireless Debugging) so you can see what is currently on the phone and decide where to tap, swipe, or type when controlling the phone itself.',
+      'Inspects the paired Android phone so you can see the active app and what is currently on screen. Uses the OmniDesk phone bridge when it is ready, and falls back to Wireless Debugging only when that extra ADB path is connected.',
     parameters: {
       type: 'object',
       properties: {},
@@ -956,6 +956,9 @@ export function buildBackendSystemInstruction(options: {
   isComputerUseModel?: boolean;
   activeControlTarget?: 'pc' | 'phone';
   androidConnected?: boolean;
+  phonePaired?: boolean;
+  phoneControlReady?: boolean;
+  phoneControlMessage?: string;
 }): string {
   const visionDesc = options.noVision
     ? 'Screenshots are disabled (NO_VISION); use UIAutomation trees, WinRT OCR, or Chrome CDP DOM if desktop inspection is needed.'
@@ -969,12 +972,21 @@ export function buildBackendSystemInstruction(options: {
     ? 'Gemini Computer Use is active: you may use GUI actions (click_at, hover_at, type_text_at, scroll_document, key_combination, navigate) on the 0-999 grid or custom desktop/shell/file/clipboard tools.'
     : 'You have full desktop, browser, shell, clipboard, filesystem, and Android phone self-control tools (observe_screen, smart_click, desktop_action, browser_cdp_control, run_command, clipboard_control, file_system, start_background_server, stop_background_server, android_phone_screen, android_phone_action, pause_for_user) available whenever the user asks you to inspect, open, click, type, run commands, edit files, or automate anything.';
 
+  const phoneReady = Boolean(options.phoneControlReady ?? options.androidConnected);
+  const phonePaired = Boolean(options.phonePaired || phoneReady);
+  const phoneStep =
+    options.phoneControlMessage ||
+    (phonePaired
+      ? 'The phone is already paired. On the phone, tap Turn on Accessibility and enable OmniDesk.'
+      : 'Install OmniDesk Phone, then scan the pairing QR under Connect → Phone Remote.');
   const phoneTargetNote =
     options.activeControlTarget === 'phone'
-      ? options.androidConnected
+      ? phoneReady
         ? 'ACTIVE TARGET IS PHONE (Phone Self-Control mode): the user switched control to their Android phone. Use `android_phone_screen` to inspect the phone screen and `android_phone_action` (tap/swipe/key/type/launch_app on the 0..1000 phone grid) to operate the phone itself one step at a time—do NOT click the Windows desktop unless the user explicitly asks about their PC.'
-        : 'ACTIVE TARGET IS PHONE, but Android Wireless Debugging / USB bridge is not connected yet. Let the user know briefly to pair Android Wireless Debugging once under Connect → Phone Remote (or switch target back to PC).'
-      : null;
+        : phonePaired
+          ? `ACTIVE TARGET IS PHONE. The phone is already paired for Phone Remote, so do not say it is disconnected. Phone self-control is not ready yet. ${phoneStep} Tell the user that one remaining phone step. Do not tell them to pair Wireless Debugging unless they ask for the ADB fallback.`
+          : `ACTIVE TARGET IS PHONE, but no phone is paired yet. ${phoneStep}`
+      : 'If the user asks what is on the phone or which app is active there, call `android_phone_screen`. A paired phone stays connected even while the PC target is selected. If phone self-control is not ready, say that plainly and name the remaining phone step. Never say the phone is disconnected merely because Wireless Debugging is off.';
 
   return [
     'Respond directly, naturally, and freely to whatever the user says.',

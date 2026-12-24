@@ -45,6 +45,7 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
     channel: 'stable',
     launchAtStartup: false,
     autoCheckOnStartup: true,
+    autoInstallUpdates: true,
   },
 };
 
@@ -88,6 +89,7 @@ export class SettingsStore {
       updates: {
         ...this.persisted.updates,
         autoCheckOnStartup: this.persisted.updates.autoCheckOnStartup !== false,
+        autoInstallUpdates: this.persisted.updates.autoInstallUpdates !== false,
       },
       keyStatus: {
         geminiConfigured: Boolean(
@@ -183,6 +185,7 @@ export class SettingsStore {
     }
 
     next.updates.autoCheckOnStartup = next.updates.autoCheckOnStartup !== false;
+    next.updates.autoInstallUpdates = next.updates.autoInstallUpdates !== false;
     next.updates.launchAtStartup = Boolean(next.updates.launchAtStartup);
     next.updates.channel = next.updates.channel === 'beta' ? 'beta' : 'stable';
 

@@ -430,12 +430,28 @@ export interface AndroidAdbStatus {
   checkedAt: string;
 }
 
+export type PhoneControlNextStep = 'install_and_pair' | 'open_phone_app' | 'accessibility' | null;
+
+export interface PhoneControlStatus {
+  paired: boolean;
+  pairedCount: number;
+  adbConnected: boolean;
+  bridgeRegistered: boolean;
+  bridgeReachable: boolean;
+  accessibility: boolean;
+  ready: boolean;
+  activeApp: string | null;
+  nextStep: PhoneControlNextStep;
+  message: string;
+}
+
 export interface ControlTargetState {
   activeTarget: ControlTarget;
   swappedAt: string;
   swappedBy: 'pc' | 'phone' | 'system';
   androidConnected: boolean;
   androidDeviceModel: string | null;
+  phoneControl?: PhoneControlStatus;
 }
 
 export interface AndroidPhoneActionInput {
@@ -478,6 +494,7 @@ export interface RemotePairingPublicState {
   tunnel?: CloudflareTunnelStatus;
   controlTarget?: ControlTargetState;
   androidBridge?: AndroidAdbStatus;
+  phoneControl?: PhoneControlStatus;
   updatedAt: string;
 }
 
@@ -535,6 +552,7 @@ export interface UpdatePreferences {
   channel: 'stable' | 'beta';
   launchAtStartup: boolean;
   autoCheckOnStartup?: boolean;
+  autoInstallUpdates?: boolean;
 }
 
 export interface WorkerSettings {
@@ -637,6 +655,7 @@ export interface ConsoleBootstrapState {
   visionStats: VisionSavingsStats;
   controlTarget?: ControlTargetState;
   androidBridge?: AndroidAdbStatus;
+  phoneControl?: PhoneControlStatus;
 }
 
 export type McpHostId = 'codex' | 'claude' | 'antigravity' | 'cursor';

@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import type {
   AndroidAdbStatus,
+  PhoneControlStatus,
   ArbiterState,
   ChatStreamItem,
   ControlTarget,
@@ -83,6 +84,7 @@ interface RemoteBootstrapPayload {
   visionStats: VisionSavingsStats;
   controlTarget?: ControlTargetState;
   androidBridge?: AndroidAdbStatus;
+  phoneControl?: PhoneControlStatus;
 }
 
 type RemoteTheme = 'light' | 'dark';
@@ -643,6 +645,9 @@ export function PhoneRemoteView() {
     } else if (eventName === 'android_bridge' && data && typeof data === 'object') {
       const androidBridge = data as AndroidAdbStatus;
       setBoot((prev) => (prev ? { ...prev, androidBridge } : prev));
+    } else if (eventName === 'phone_control' && data && typeof data === 'object') {
+      const phoneControl = data as PhoneControlStatus;
+      setBoot((prev) => (prev ? { ...prev, phoneControl } : prev));
     } else if (eventName === 'model' && data && typeof data === 'object') {
       const next = data as { activeModel?: unknown; activeProvider?: unknown };
       setBoot((prev) =>
@@ -2287,14 +2292,15 @@ export function PhoneRemoteView() {
               <span>Phone Self-Control Active</span>
             </div>
             <span className="text-[11px] font-mono text-teal-700 dark:text-teal-300">
-              {boot?.androidBridge?.connected
-                ? boot.androidBridge.deviceModel || 'Bridge ready'
-                : 'ADB bridge offline'}
+              {boot?.phoneControl?.ready || boot?.controlTarget?.androidConnected
+                ? boot.phoneControl?.activeApp || boot.androidBridge?.deviceModel || 'Phone control ready'
+                : 'One step left on this phone'}
             </span>
           </div>
-          {!boot?.androidBridge?.connected && (
+          {!(boot?.phoneControl?.ready || boot?.controlTarget?.androidConnected) && (
             <p className="text-[11px] text-teal-800/90 dark:text-teal-200/80 leading-snug">
-              Pair Android Wireless Debugging once under PC Connect → Phone Remote so AI &amp; voice can open apps and tap on this phone.
+              {boot?.phoneControl?.message ||
+                'This phone is paired. Turn on OmniDesk Accessibility if the app asks, so AI can see and control this phone.'}
             </p>
           )}
         </div>

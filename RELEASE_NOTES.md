@@ -1,4 +1,16 @@
-## OmniDesk MCP v2.0.4
+## OmniDesk MCP v2.0.5
+
+### Phone voice, connection, and automatic update
+
+- **Phone connection and self-control:** Pair OmniDesk Phone and control this PC from the phone. Phone self-control uses Accessibility on the phone. Developer options, USB debugging, and wireless debugging are not required. Pairing and remote authentication stay in place.
+- **Standalone phone voice:** OmniDesk Phone can run a spoken phone task without a PC session. The app listens once after the microphone is allowed, runs the task, and turns the microphone off. There is no always-on listener.
+- **Short What's new:** The update screen shows a short list of what changed in this release.
+- **Automatic PC update:** With **Download and Install Updates Automatically** on, a newer packaged Setup release downloads and installs without **Download** or **Restart & Install**. Settings, pairing, and API keys stay in place. A running MCP task finishes first.
+- **Phone update tap:** OmniDesk Phone downloads a newer APK when one is published. Android cannot install a normal phone app silently. The first update may ask to allow installs from OmniDesk Phone, then Android asks for one **UPDATE** tap.
+- **Android 0.5.5 APKs:** The v2.0.5 release includes `OmniDeskPhone-0.5.5-omni-release.apk` and `OmniDeskPhone-0.5.5-omni-debug.apk`. Connect → Phone Remote downloads the 0.5.5 release APK.
+- **Updater feed:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.5.exe`, so installed v2.0.4 builds can fetch this release.
+
+### Included from v2.0.4
 
 ### Phone chat layout and Android 0.5.3
 
@@ -70,8 +82,10 @@
 
 ### Update on Windows
 
-**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup and displays an **Update available** banner in the Console (and in the Windows System Tray menu). Click **Download Update**, wait for download completion, then click **Restart & Install**—or check manually anytime in **Settings → Updates & Shell → Check Updates**. All settings, encrypted provider keys, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.4.exe`.
+**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup. With **Download and Install Updates Automatically** on, the packaged Setup app downloads and installs the update without **Download** or **Restart & Install**. Turn that setting off to use the manual buttons. All settings, encrypted provider keys, pairing, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.5.exe`.
 
-**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.4.exe`.
+**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.5.exe`.
+
+**Phone app** — OmniDesk Phone downloads a newer APK when one is published. Android still asks for one **UPDATE** tap. A silent phone install is not available.
 
 **Verify checksums** — Compare SHA-256 hashes against `SHA256SUMS.txt` attached to this release.

@@ -229,6 +229,23 @@ test('buildBackendSystemInstruction forbids self-introductions and slash command
   });
   assert.match(phoneSys, /android_phone_screen/i);
   assert.match(phoneSys, /android_phone_action/i);
+
+  const pairedPhoneSys = buildBackendSystemInstruction({
+    environment: 'packaged-exe',
+    noVision: false,
+    autoObserveScreen: true,
+    hasLiveScreenContext: false,
+    activeControlTarget: 'phone',
+    androidConnected: false,
+    phonePaired: true,
+    phoneControlReady: false,
+    phoneControlMessage:
+      'The phone is paired. On the phone, tap Turn on Accessibility and enable OmniDesk.',
+  });
+  assert.match(pairedPhoneSys, /already paired/i);
+  assert.match(pairedPhoneSys, /Accessibility/i);
+  assert.doesNotMatch(pairedPhoneSys, /isn't connected/i);
+  assert.doesNotMatch(pairedPhoneSys, /pair Android Wireless Debugging/i);
 });
 
 test('supportsGoogleLowThinking targets Gemini 3/3.5/4 thinking models and excludes flash-lite/gemma/computer-use', () => {

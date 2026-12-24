@@ -35,6 +35,16 @@ public class AutoControlService extends AccessibilityService {
         return instance != null;
     }
 
+    public static String activePackage() {
+        AutoControlService service = instance;
+        if (service == null) return null;
+        AccessibilityNodeInfo root = service.rootNode();
+        if (root == null) return null;
+        CharSequence pkg = root.getPackageName();
+        root.recycle();
+        return pkg == null ? null : pkg.toString();
+    }
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();

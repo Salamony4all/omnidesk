@@ -3,9 +3,11 @@ package io.github.kisara115522.diverelay;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.IBinder;
 import android.util.DisplayMetrics;
@@ -88,10 +90,24 @@ public class PhoneBridgeService extends Service {
             NotificationChannel channel = new NotificationChannel(CHANNEL, "Phone bridge", NotificationManager.IMPORTANCE_LOW);
             nm.createNotificationChannel(channel);
         }
+        Intent speak = new Intent(this, OmniActivity.class);
+        speak.setAction(Intent.ACTION_VIEW);
+        speak.putExtra(OmniActivity.EXTRA_LISTEN_ONCE, true);
+        speak.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent speakIntent = PendingIntent.getActivity(
+                this,
+                4102,
+                speak,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification notification = new Notification.Builder(this, CHANNEL)
                 .setContentTitle("OmniDesk phone bridge")
-                .setContentText("Local control bridge running")
+                .setContentText("Tap Speak to listen once")
                 .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .setContentIntent(speakIntent)
+                .addAction(new Notification.Action.Builder(
+                        Icon.createWithResource(this, android.R.drawable.ic_btn_speak_now),
+                        "Speak",
+                        speakIntent).build())
                 .build();
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTICE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
@@ -101,28 +117,39 @@ public class PhoneBridgeService extends Service {
     }
 
     private void registerWithDesktop() {
-        try {
-            String base = OmniPairing.base(this);
-            String desktopToken = OmniPairing.token(this);
-            if (base == null || base.isEmpty() || desktopToken == null || desktopToken.isEmpty()) return;
-            JSONObject body = new JSONObject()
-                    .put("url", "http://" + BridgePrefs.localAddress(this) + ":" + PORT)
-                    .put("token", BridgePrefs.token(this))
-                    .put("port", PORT);
-            OkHttpClient client = new OkHttpClient.Builder()
-                    .connectTimeout(5, TimeUnit.SECONDS)
-                    .readTimeout(10, TimeUnit.SECONDS)
-                    .build();
-            Request request = new Request.Builder()
-                    .url(base.replaceAll("/+$", "") + "/api/remote/phone-bridge/register")
-                    .header("Authorization", "Bearer " + desktopToken)
-                    .post(RequestBody.create(body.toString(), MediaType.get("application/json; charset=utf-8")))
-                    .build();
-            try (Response response = client.newCall(request).execute()) {
-                Log.i(TAG, "bridge registration HTTP " + response.code());
+        OkHttpClient client = new OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .build();
+        for (int attempt = 0; attempt < 8 && running; attempt++) {
+            try {
+                String base = OmniPairing.base(this);
+                String desktopToken = OmniPairing.token(this);
+                if (base == null || base.isEmpty() || desktopToken == null || desktopToken.isEmpty()) {
+                    Thread.sleep(1000);
+                    continue;
+                }
+                JSONObject body = new JSONObject()
+                        .put("url", "http://" + BridgePrefs.localAddress(this) + ":" + PORT)
+                        .put("token", BridgePrefs.token(this))
+                        .put("port", PORT);
+                Request request = new Request.Builder()
+                        .url(base.replaceAll("/+$", "") + "/api/remote/phone-bridge/register")
+                        .header("Authorization", "Bearer " + desktopToken)
+                        .post(RequestBody.create(body.toString(), MediaType.get("application/json; charset=utf-8")))
+                        .build();
+                try (Response response = client.newCall(request).execute()) {
+                    Log.i(TAG, "bridge registration HTTP " + response.code());
+                    if (response.isSuccessful()) return;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "bridge registration failed", e);
             }
-        } catch (Exception e) {
-            Log.w(TAG, "bridge registration failed", e);
+            try {
+                Thread.sleep(1500);
+            } catch (InterruptedException ignored) {
+                return;
+            }
         }
     }
 
@@ -214,6 +241,8 @@ public class PhoneBridgeService extends Service {
                     DisplayMetrics dm = getResources().getDisplayMetrics();
                     put(response, "width", dm.widthPixels);
                     put(response, "height", dm.heightPixels);
+                    String activeApp = AutoControlService.activePackage();
+                    if (activeApp != null) put(response, "activeApp", activeApp);
                     put(response, "address", "http://" + BridgePrefs.localAddress(PhoneBridgeService.this) + ":" + PORT);
                     put(response, "port", PORT);
                     return response;
@@ -232,6 +261,8 @@ public class PhoneBridgeService extends Service {
                     }
                     put(response, "ok", true);
                     put(response, "tree", AutoControlService.get().uiTree());
+                    String active = AutoControlService.activePackage();
+                    if (active != null) put(response, "activeApp", active);
                     return response;
                 }
                 JSONObject params = body == null || body.isEmpty() ? new JSONObject() : new JSONObject(body);

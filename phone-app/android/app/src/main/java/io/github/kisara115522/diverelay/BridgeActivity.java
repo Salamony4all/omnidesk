@@ -57,10 +57,10 @@ public class BridgeActivity extends AppCompatActivity {
             status.setText("Bridge running on port " + PhoneBridgeService.PORT + ".");
             status.setTextColor(0xFF1B5E20);
         } else if (accessibility) {
-            status.setText("Accessibility enabled. Start the bridge to expose the local control port.");
+            status.setText("Accessibility is on. Phone control starts automatically.");
             status.setTextColor(0xFF1B5E20);
         } else {
-            status.setText("Accessibility is not enabled. Tap “Enable accessibility” and turn on OmniDesk. No developer options are required.");
+            status.setText("One step left: turn on OmniDesk under Accessibility. No developer options are required.");
             status.setTextColor(0xFF8A1F1F);
         }
 
@@ -72,7 +72,7 @@ public class BridgeActivity extends AppCompatActivity {
     private void startBridge() {
         Intent i = new Intent(this, PhoneBridgeService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startService(i);
+            startForegroundService(i);
         } else {
             startService(i);
         }

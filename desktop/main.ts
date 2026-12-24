@@ -26,6 +26,30 @@ import {
   type BgraBitmapTile,
 } from './desktop-helpers.js';
 
+function applyUpdateProofSidecar(): void {
+  if (!app.isPackaged) return;
+  const candidates = [
+    path.join(path.dirname(process.execPath), 'omnidesk-update-proof.json'),
+    path.join(app.getPath('userData'), 'omnidesk-update-proof.json'),
+  ];
+  const sidecar = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!sidecar) return;
+  try {
+    const cfg = JSON.parse(fs.readFileSync(sidecar, 'utf8')) as {
+      port?: number;
+      dataDir?: string;
+      feedUrl?: string;
+    };
+    if (cfg.port) process.env.PORT = String(cfg.port);
+    if (cfg.dataDir) process.env.OMNIDESK_DATA_DIR = cfg.dataDir;
+    if (cfg.feedUrl) process.env.OMNIDESK_UPDATE_FEED_URL = cfg.feedUrl;
+  } catch {
+    // Ignore a bad proof sidecar and keep the normal desktop defaults.
+  }
+}
+
+applyUpdateProofSidecar();
+
 const DESKTOP_PORT = Number(process.env.PORT || 3840);
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -85,7 +109,12 @@ let embeddedServer: {
       coSupportCursor?: boolean;
       noVision?: boolean;
       keyStatus?: { visionForcedDisabledByEnv?: boolean };
-      updates: { channel: 'stable' | 'beta'; launchAtStartup: boolean; autoCheckOnStartup?: boolean };
+      updates: {
+        channel: 'stable' | 'beta';
+        launchAtStartup: boolean;
+        autoCheckOnStartup?: boolean;
+        autoInstallUpdates?: boolean;
+      };
     };
     getRecentMessages?: (limit?: number) => Array<{
       id: string;
@@ -180,13 +209,14 @@ if (!gotSingleInstanceLock) {
 }
 
 function loadUserAppDataEnv(): void {
-  const dataDir = path.join(app.getPath('appData'), 'OmniDesk MCP');
+  const dataDir = process.env.OMNIDESK_DATA_DIR || path.join(app.getPath('appData'), 'OmniDesk MCP');
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
   process.env.OMNIDESK_DATA_DIR = dataDir;
   process.env.OMNIDESK_DESKTOP = '1';
   process.env.OMNIDESK_PACKAGED = app.isPackaged ? '1' : '0';
+  process.env.OMNIDESK_APP_VERSION = app.getVersion();
   if (app.isPackaged) {
     process.env.OMNIDESK_RESOURCES_DIR = process.resourcesPath;
   }
@@ -363,10 +393,15 @@ function buildTrayMenu(updateActions: TrayUpdateActions): Menu {
 
   const updateMenuItem =
     updateState?.status === 'downloaded' || updateState?.status === 'deferred_busy'
-      ? {
-          label: `Restart & Install v${updateState.latestVersion || 'Update'}`,
-          click: () => updateActions.installNow(),
-        }
+      ? embeddedServer?.runtime.getSettings().updates.autoInstallUpdates !== false
+        ? {
+            label: `Installing v${updateState.latestVersion || 'Update'} automatically`,
+            enabled: false,
+          }
+        : {
+            label: `Restart & Install v${updateState.latestVersion || 'Update'}`,
+            click: () => updateActions.installNow(),
+          }
       : updateState?.status === 'available'
         ? {
             label: `Update Available (v${updateState.latestVersion || 'New'})`,
@@ -378,7 +413,7 @@ function buildTrayMenu(updateActions: TrayUpdateActions): Menu {
           };
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '2.0.4'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '2.0.5'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -464,7 +499,7 @@ function createTray(updateActions: TrayUpdateActions): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '2.0.4'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '2.0.5'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(updateActions));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
@@ -834,6 +869,8 @@ app.whenReady().then(async () => {
     getChannel: () => embeddedServer?.runtime.getSettings().updates.channel ?? 'stable',
     shouldAutoCheckOnStartup: () =>
       embeddedServer?.runtime.getSettings().updates.autoCheckOnStartup !== false,
+    shouldAutoInstallUpdates: () =>
+      embeddedServer?.runtime.getSettings().updates.autoInstallUpdates !== false,
   });
   updaterRef = updater;
 
@@ -967,7 +1004,7 @@ app.whenReady().then(async () => {
     }
     if (tray) {
       const upd = embeddedServer?.runtime.getUpdateState?.();
-      const baseVer = app.getVersion() || '2.0.4';
+      const baseVer = app.getVersion() || '2.0.5';
       if (upd?.status === 'downloaded') {
         tray.setToolTip(
           `OmniDesk MCP v${baseVer} — Update v${upd.latestVersion || ''} ready to install`,

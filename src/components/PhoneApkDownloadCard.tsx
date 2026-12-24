@@ -6,6 +6,9 @@ import {
   PHONE_APK_RELEASE_URL,
 } from '../../shared/phone-apk.ts';
 
+const PHONE_APK_VERSION =
+  PHONE_APK_RELEASE_FILENAME.match(/OmniDeskPhone-(.+)-omni-release\.apk/)?.[1] ?? '';
+
 export function PhoneApkDownloadCard() {
   const [qrSvg, setQrSvg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -58,8 +61,8 @@ export function PhoneApkDownloadCard() {
               Android Phone App
             </div>
             <p className="text-xs text-zinc-500 leading-relaxed">
-              Download the OmniDesk Phone 0.5.0 release APK, then scan the QR code with your
-              phone camera to start the same download on the phone.
+              1. Install OmniDesk Phone {PHONE_APK_VERSION}. Scan the QR with the phone camera
+              to download the same release APK.
             </p>
           </div>
         </div>

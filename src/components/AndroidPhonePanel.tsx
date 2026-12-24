@@ -8,10 +8,12 @@ import {
   Unplug,
   Wifi,
 } from 'lucide-react';
-import type { AndroidAdbStatus, ControlTarget } from '../../shared/types.ts';
+import type { AndroidAdbStatus, ControlTarget, PhoneControlStatus } from '../../shared/types.ts';
 
 interface AndroidPhonePanelProps {
   androidBridge?: AndroidAdbStatus | null;
+  phoneControl?: PhoneControlStatus | null;
+  paired?: boolean;
   activeTarget: ControlTarget;
   compact?: boolean;
   onSwapTarget: (target: ControlTarget) => void;
@@ -19,18 +21,22 @@ interface AndroidPhonePanelProps {
 }
 
 /**
- * Compact, collapsible setup card for the optional Android Wireless Debugging / USB ADB bridge.
- * Enables autonomous Phone Self-Control (AI & voice commands targeting the user's Android phone)
- * without cluttering the PC Console with a manual PC-to-phone screen viewer.
+ * Main phone self-control card. OmniDesk's own phone bridge is the default path.
+ * Wireless Debugging stays available as an explicit ADB fallback.
  */
 export const AndroidPhonePanel: React.FC<AndroidPhonePanelProps> = ({
   androidBridge: initialBridge,
+  phoneControl: initialPhoneControl,
+  paired = false,
   activeTarget,
   compact = true,
   onSwapTarget,
   onBridgeStatusChange,
 }) => {
   const [status, setStatus] = useState<AndroidAdbStatus | null>(initialBridge ?? null);
+  const [phoneControl, setPhoneControl] = useState<PhoneControlStatus | null>(
+    initialPhoneControl ?? null,
+  );
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -49,6 +55,12 @@ export const AndroidPhonePanel: React.FC<AndroidPhonePanelProps> = ({
     }
   }, [initialBridge]);
 
+  useEffect(() => {
+    if (initialPhoneControl) {
+      setPhoneControl(initialPhoneControl);
+    }
+  }, [initialPhoneControl]);
+
   const refreshStatus = useCallback(async () => {
     setBusy(true);
     setError(null);
@@ -59,8 +71,11 @@ export const AndroidPhonePanel: React.FC<AndroidPhonePanelProps> = ({
         setStatus(data.androidBridge);
         onBridgeStatusChangeRef.current?.(data.androidBridge);
       }
+      if (data?.phoneControl) {
+        setPhoneControl(data.phoneControl);
+      }
     } catch {
-      setError('Unable to reach Android phone bridge status endpoint.');
+      setError('Unable to refresh phone control status.');
     } finally {
       setBusy(false);
     }
@@ -87,15 +102,12 @@ export const AndroidPhonePanel: React.FC<AndroidPhonePanelProps> = ({
         onBridgeStatusChange?.(data.androidBridge);
       }
       if (!res.ok || !data?.ok) {
-        setError(data?.message || 'Wireless pairing failed.');
+        setError(data?.message || 'Wireless pair failed.');
       } else {
-        setFeedback(
-          data.message || 'Paired! Now connect with the IP:port shown under Wireless debugging.',
-        );
-        setPairCode('');
+        setFeedback(data.message || 'Phone paired via Wireless Debugging.');
       }
     } catch {
-      setError('Network error during wireless pairing.');
+      setError('Network error pairing Android phone.');
     } finally {
       setBusy(false);
     }
@@ -152,10 +164,18 @@ export const AndroidPhonePanel: React.FC<AndroidPhonePanelProps> = ({
     }
   };
 
+  const ready = Boolean(phoneControl?.ready || status?.connected);
+  const pairedNow = Boolean(paired || phoneControl?.paired);
+  const nextMessage =
+    phoneControl?.message ||
+    (pairedNow
+      ? 'The phone is paired. Open OmniDesk on the phone. If it asks, turn on Accessibility there.'
+      : 'Install OmniDesk Phone and scan the pairing QR above.');
+
   return (
     <section
       data-testid="android-phone-panel"
-      aria-label="Phone Self-Control Bridge setup"
+      aria-label="Phone self-control"
       className={
         compact
           ? 'rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] p-4 space-y-3'
@@ -169,17 +189,18 @@ export const AndroidPhonePanel: React.FC<AndroidPhonePanelProps> = ({
           </div>
           <div className="min-w-0">
             <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-              Phone Self-Control Bridge{' '}
-              <span className="font-normal text-zinc-500">(Optional · Android ADB)</span>
+              Phone self-control
             </div>
             <div className="text-[11px] text-zinc-500 truncate">
-              {status?.connected
-                ? `${status.deviceModel || status.activeSerial} · ${
-                    status.transport === 'wireless' ? 'Wireless ADB ready' : 'USB ADB ready'
-                  }`
-                : status?.adbAvailable
-                  ? 'Pair once so AI & voice on your phone can open apps and act on the phone itself'
-                  : 'Optional: install Android Platform-Tools (adb) to let AI automate your Android phone'}
+              {ready
+                ? phoneControl?.activeApp
+                  ? `Ready · ${phoneControl.activeApp}`
+                  : status?.connected
+                    ? `${status.deviceModel || status.activeSerial} · ADB fallback ready`
+                    : 'Ready through the OmniDesk phone bridge'
+                : pairedNow
+                  ? 'Phone is paired. One step remains on the phone.'
+                  : 'Pair the phone app first. No developer options required.'}
             </div>
           </div>
         </div>
@@ -189,8 +210,8 @@ export const AndroidPhonePanel: React.FC<AndroidPhonePanelProps> = ({
             type="button"
             disabled={busy}
             onClick={() => void refreshStatus()}
-            aria-label="Refresh Android ADB status"
-            title="Refresh Android ADB status"
+            aria-label="Refresh phone control status"
+            title="Refresh phone control status"
             className="p-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
@@ -204,13 +225,23 @@ export const AndroidPhonePanel: React.FC<AndroidPhonePanelProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-500/10"
             >
               <Unplug className="w-3 h-3" />
-              Disconnect
+              Disconnect ADB
             </button>
           )}
         </div>
       </div>
 
-      {/* Active AI / Voice Target Switcher */}
+      <div
+        data-testid="phone-control-next-step"
+        className={`rounded-lg border px-3 py-2 text-[11px] leading-relaxed ${
+          ready
+            ? 'border-emerald-200 dark:border-emerald-500/25 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+            : 'border-amber-200 dark:border-amber-500/25 bg-amber-50/80 dark:bg-amber-500/10 text-amber-900 dark:text-amber-100'
+        }`}
+      >
+        {ready ? 'Phone control is ready. Ask Omni what is on the phone, or switch the target to Phone.' : nextMessage}
+      </div>
+
       <div className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/70 dark:bg-white/[0.03] px-3 py-2 text-[11px]">
         <span className="text-zinc-600 dark:text-zinc-300">
           AI &amp; voice target:{' '}
@@ -246,7 +277,6 @@ export const AndroidPhonePanel: React.FC<AndroidPhonePanelProps> = ({
         </div>
       )}
 
-      {/* Collapsible Wireless Debugging Pair & Connect Section */}
       <div className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/50 dark:bg-white/[0.02] overflow-hidden">
         <button
           type="button"
@@ -256,7 +286,7 @@ export const AndroidPhonePanel: React.FC<AndroidPhonePanelProps> = ({
         >
           <span className="inline-flex items-center gap-1.5">
             <Wifi className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
-            Configure Android Wireless Debugging (Android 11+)
+            Fallback: Android Wireless Debugging
           </span>
           {setupOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
         </button>
@@ -264,7 +294,7 @@ export const AndroidPhonePanel: React.FC<AndroidPhonePanelProps> = ({
         {setupOpen && (
           <div className="px-3 pb-3 pt-2 space-y-3 border-t border-zinc-200/60 dark:border-white/[0.06]">
             <p className="text-[11px] text-zinc-500 leading-relaxed">
-              On your Android phone, open <strong>Settings → Developer options → Wireless debugging</strong>. Once paired, switch to <strong>Phone</strong> mode on your phone app to let AI &amp; voice open apps, tap, swipe, and inspect your phone screen.
+              Optional ADB path. On the phone, open Settings → Developer options → Wireless debugging only if you choose this fallback. OmniDesk phone control does not require it.
             </p>
             {status?.lastError && !status.adbAvailable && (
               <p className="text-[11px] text-amber-700 dark:text-amber-300">{status.lastError}</p>
