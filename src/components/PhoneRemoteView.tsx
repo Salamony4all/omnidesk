@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Check,
+  ChevronDown,
   Copy,
   KeyRound,
   Lock,
@@ -143,6 +144,14 @@ export function PhoneRemoteView() {
   const [remoteEnabledOnHost, setRemoteEnabledOnHost] = useState<boolean | null>(null);
 
   const [boot, setBoot] = useState<RemoteBootstrapPayload | null>(null);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [remoteModels, setRemoteModels] = useState<
+    Array<{ id: string; label: string; tags: string[] }>
+  >([]);
+  const [modelProviderName, setModelProviderName] = useState('');
+  const [modelBusy, setModelBusy] = useState(false);
+  const [modelLoading, setModelLoading] = useState(false);
+  const [modelError, setModelError] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [wsFallbackActive, setWsFallbackActive] = useState(false);
   const [connectedSse, setConnectedSse] = useState(false);
@@ -600,6 +609,18 @@ export function PhoneRemoteView() {
     } else if (eventName === 'android_bridge' && data && typeof data === 'object') {
       const androidBridge = data as AndroidAdbStatus;
       setBoot((prev) => (prev ? { ...prev, androidBridge } : prev));
+    } else if (eventName === 'model' && data && typeof data === 'object') {
+      const next = data as { activeModel?: unknown; activeProvider?: unknown };
+      setBoot((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeModel: typeof next.activeModel === 'string' ? next.activeModel : prev.activeModel,
+              activeProvider:
+                typeof next.activeProvider === 'string' ? next.activeProvider : prev.activeProvider,
+            }
+          : prev,
+      );
     } else if (eventName === 'ai_cursor' && data && typeof data === 'object') {
       const cursorObj = data as { x?: number; y?: number; action?: string };
       if (typeof cursorObj.x === 'number' && typeof cursorObj.y === 'number') {
@@ -1150,6 +1171,7 @@ export function PhoneRemoteView() {
           'ai_cursor',
           'control_target',
           'android_bridge',
+          'model',
         ]) {
           es.addEventListener(evName, (ev) => {
             try {
@@ -1307,6 +1329,74 @@ export function PhoneRemoteView() {
     },
     [remoteFetch, fetchScreenFrame],
   );
+
+  const loadRemoteModels = useCallback(async () => {
+    setModelError(null);
+    setModelLoading(true);
+    try {
+      const res = await remoteFetch('/api/remote/models');
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setModelError(data.error || 'Could not load models from the PC.');
+        return;
+      }
+      setRemoteModels(Array.isArray(data.models) ? data.models : []);
+      setModelProviderName(typeof data.activeProviderName === 'string' ? data.activeProviderName : '');
+      if (typeof data.activeModel === 'string') {
+        setBoot((prev) =>
+          prev
+            ? {
+                ...prev,
+                activeModel: data.activeModel,
+                activeProvider:
+                  typeof data.activeProvider === 'string' ? data.activeProvider : prev.activeProvider,
+              }
+            : prev,
+        );
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message !== 'Unauthorized') {
+        setModelError(err.message);
+      }
+    } finally {
+      setModelLoading(false);
+    }
+  }, [remoteFetch]);
+
+  const handleSelectRemoteModel = async (modelId: string) => {
+    if (!modelId || modelBusy) return;
+    setModelBusy(true);
+    setModelError(null);
+    try {
+      const res = await remoteFetch('/api/remote/model', {
+        method: 'POST',
+        body: JSON.stringify({ selectedModel: modelId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setModelError(data.error || 'Could not change the model.');
+        return;
+      }
+      setRemoteModels(Array.isArray(data.models) ? data.models : remoteModels);
+      setBoot((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeModel: typeof data.activeModel === 'string' ? data.activeModel : modelId,
+              activeProvider:
+                typeof data.activeProvider === 'string' ? data.activeProvider : prev.activeProvider,
+            }
+          : prev,
+      );
+      setModelMenuOpen(false);
+    } catch (err) {
+      if (err instanceof Error && err.message !== 'Unauthorized') {
+        setModelError(err.message);
+      }
+    } finally {
+      setModelBusy(false);
+    }
+  };
 
   const handleSendPrompt = async (customPrompt?: string) => {
     const text = (customPrompt ?? promptInput).trim();
@@ -2421,7 +2511,7 @@ export function PhoneRemoteView() {
               )}
             </div>
             <div className="text-[11px] text-zinc-500 font-mono truncate">
-              {boot ? boot.activeModel || 'Connected' : 'Connecting...'} · {device?.label || 'Phone'}
+              {device?.label || 'Phone'}
             </div>
           </div>
         </div>
@@ -2494,6 +2584,87 @@ export function PhoneRemoteView() {
           </button>
         </div>
       </header>
+
+      <div className="shrink-0 border-b border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] px-3.5 py-1.5">
+        <button
+          type="button"
+          data-testid="remote-model-btn"
+          aria-expanded={modelMenuOpen}
+          aria-haspopup="listbox"
+          disabled={!boot}
+          onClick={() => {
+            setModelMenuOpen((open) => {
+              const next = !open;
+              if (next) void loadRemoteModels();
+              return next;
+            });
+          }}
+          className="w-full min-h-[40px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.03] px-3 text-left disabled:opacity-60"
+        >
+          <span className="min-w-0">
+            <span className="block text-[10px] uppercase tracking-wider text-zinc-400">PC model</span>
+            <span className="block font-mono text-xs text-zinc-900 dark:text-zinc-100 truncate">
+              {boot ? boot.activeModel || 'Choose model' : 'Connecting...'}
+            </span>
+          </span>
+          <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+        </button>
+      </div>
+
+      {modelMenuOpen && (
+        <div
+          data-testid="remote-model-menu"
+          className="shrink-0 border-b border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] max-h-[46vh] overflow-y-auto"
+        >
+          <div className="px-3.5 py-2 flex items-center justify-between gap-2 border-b border-zinc-100 dark:border-white/[0.06]">
+            <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
+              {modelProviderName || 'PC model'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setModelMenuOpen(false)}
+              className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+            >
+              Close
+            </button>
+          </div>
+          {modelError && (
+            <div className="px-3.5 py-2 text-[11px] text-red-600 dark:text-red-400">{modelError}</div>
+          )}
+          {modelLoading ? (
+            <div className="px-3.5 py-3 text-xs text-zinc-500">Loading models from the PC...</div>
+          ) : remoteModels.length === 0 && !modelError ? (
+            <div className="px-3.5 py-3 text-xs text-zinc-500">
+              No models loaded on the PC for this provider.
+            </div>
+          ) : (
+            <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]" role="listbox">
+              {remoteModels.map((model) => {
+                const selected = model.id === boot?.activeModel;
+                return (
+                  <button
+                    key={model.id}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    data-testid={`remote-model-option-${model.id}`}
+                    disabled={modelBusy}
+                    onClick={() => void handleSelectRemoteModel(model.id)}
+                    className={`w-full px-3.5 py-2.5 text-left text-xs flex items-center justify-between gap-2 ${
+                      selected
+                        ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.08] dark:text-white'
+                        : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <span className="font-mono text-[11px] truncate">{model.id}</span>
+                    {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Compact Session Code & 1-Click Revive Bar (survives locked/off screens) */}
       <div

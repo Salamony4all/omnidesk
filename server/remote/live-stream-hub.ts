@@ -148,6 +148,27 @@ export class RemoteLiveStreamHub {
           }
         }
       }
+      if (type === 'providers' && data && typeof data === 'object' && this.clients.size > 0) {
+        const pub = data as { activeModel?: unknown; activeProvider?: unknown };
+        const payload = JSON.stringify({
+          type: 'event',
+          event: 'model',
+          data: {
+            activeModel: typeof pub.activeModel === 'string' ? pub.activeModel : '',
+            activeProvider: typeof pub.activeProvider === 'string' ? pub.activeProvider : '',
+          },
+        });
+        for (const client of this.clients) {
+          if (client.ws.readyState === WebSocket.OPEN) {
+            try {
+              client.ws.send(payload);
+            } catch {
+              // Ignore transient send failure
+            }
+          }
+        }
+        return;
+      }
       if (!forwardedEvents.has(type) || this.clients.size === 0) return;
       if (type === 'ai_cursor' || type === 'actions' || type === 'screen_annotations') {
         this.boostImpulse();

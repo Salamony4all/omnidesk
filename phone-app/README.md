@@ -12,8 +12,8 @@ stream, input, voice and target-swap protocols; it does not define a new remote 
 
 | Artifact | Size | SHA-256 | Signing |
 | --- | ---: | --- | --- |
-| `dist/OmniDeskPhone-0.5.0-omni-debug.apk` | 19,282,974 | `4ec05a8ffd657b72dc076f59adead624947d1d6503f96e9562be52ee695ceba8` | Android debug key; allows cleartext LAN HTTP for testing |
-| `dist/OmniDeskPhone-0.5.0-omni-release.apk` | 16,667,461 | `2c37d7056fb64fb5787f09a88690c02028031bc41c1a28ea1849ce98f674132d` | Demo release key (`android/release.keystore`); secure network config |
+| `dist/OmniDeskPhone-0.5.0-omni-debug.apk` | 19,280,944 | `70da7db46f0ebb963ff30a53a81c8e645a2cbb836641ffda04f0c70409333e0f` | Android debug key; allows cleartext LAN HTTP for testing |
+| `dist/OmniDeskPhone-0.5.0-omni-release.apk` | 12,376,919 | `404f7e6b03de2dd1cf14625067796956a4af839ed5ae2a0a9b585e3c70fef9b3` | Demo release key (`android/release.keystore`); secure network config |
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before

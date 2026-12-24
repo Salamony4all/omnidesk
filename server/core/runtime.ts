@@ -98,7 +98,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = '1.8.0';
+export const OMNIDESK_VERSION = '2.0.0';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -200,7 +200,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v1.8.0 — Installable Android & iPhone PWA via QR code, bidirectional 1-tap PC ⇄ Phone control swap, Android Phone Control Bridge (USB + Wireless Debugging), Hold-to-Talk voice with 350ms dead-man release guard, 300ms stale-tap & auto cancel_drag safety, and Screen Wake Lock.',
+        'OmniDesk MCP v2.0.0 — Phone Remote APK download with QR, phone and tunnel model switching, and unused Skydive guide assets removed from the Android package.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

@@ -6,6 +6,7 @@ import type { PairedRemoteDevice } from '../../shared/types.ts';
 import { normalizeControlTarget, swapControlTarget } from '../../shared/phone-control-guard.ts';
 import { resolveAndroidAppPackage } from '../drivers/android-adb-driver.ts';
 import { clearPhoneBridge, setPhoneBridge } from './phone-bridge-registry.ts';
+import { listRemoteAgentModels, selectRemoteAgentModel } from './remote-models.ts';
 
 interface AuthenticatedRemoteRequest extends Request {
   remoteDevice?: PairedRemoteDevice;
@@ -46,6 +47,8 @@ function getClientIp(req: Request): string {
  *
  * Security boundaries:
  * - Never exposes `/mcp`, `/api/providers`, API keys, or admin settings.
+ * - Model changes go through `/api/remote/models` and `/api/remote/model`, which
+ *   update the same provider-store selection the desktop console uses.
  * - All protected endpoints require a verified `Authorization: Bearer <token>`.
  * - SSE uses single-use 15-second tickets exchanged over Bearer auth so long-lived
  *   session tokens never appear in URLs.
@@ -220,6 +223,14 @@ export function createRemoteControlRouter(
     ]);
 
     const onRuntimeEvent = ({ type, data }: { type: string; data: unknown }) => {
+      if (type === 'providers' && data && typeof data === 'object') {
+        const pub = data as { activeModel?: unknown; activeProvider?: unknown };
+        sendEvent('model', {
+          activeModel: typeof pub.activeModel === 'string' ? pub.activeModel : '',
+          activeProvider: typeof pub.activeProvider === 'string' ? pub.activeProvider : '',
+        });
+        return;
+      }
       if (!allowedEvents.has(type)) return;
       sendEvent(type, data);
     };
@@ -282,6 +293,24 @@ export function createRemoteControlRouter(
       controlTarget: boot.controlTarget,
       androidBridge: boot.androidBridge,
     });
+  });
+
+  // Agent model list for the paired phone. Same provider-store models as the desktop.
+  router.get('/models', requireRemoteAuth, (_req, res) => {
+    res.json({ ok: true, ...listRemoteAgentModels(runtime) });
+  });
+
+  // Change the PC agent model from a paired phone (LAN, Tailscale, or HTTPS tunnel).
+  router.post('/model', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    try {
+      const next = selectRemoteAgentModel(runtime, req.body?.selectedModel);
+      res.json({ ok: true, ...next });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Could not change the model.',
+      });
+    }
   });
 
   // Lightweight live PC screen frame with ETag 304 zero-byte skip when screen is unchanged
