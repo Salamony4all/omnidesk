@@ -37,6 +37,9 @@ win:
         - x64
   # Unsigned personal GitHub Releases default; flip to true after providing CSC_LINK / Authenticode certificate.
   verifyUpdateCodeSignature: false
+  # Skip Authenticode signing/resource editing so unsigned local builds do not
+  # require winCodeSign or an installed certificate.
+  signAndEditExecutable: false
 
 nsis:
   oneClick: false

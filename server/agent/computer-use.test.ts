@@ -198,7 +198,14 @@ test('tool builders emit valid schemas matching WindowsDesktopDriver and Browser
   assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'clipboard_control'));
   assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'file_system'));
   assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'android_phone_screen'));
-  assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'android_phone_action'));
+    assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'android_phone_action'));
+    assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'run_plan'));
+    const runPlanSpec = OMNIDESK_AGENT_TOOL_SPECS.find((t) => t.name === 'run_plan');
+    const planSteps = runPlanSpec?.parameters.properties.steps as {
+      items?: { properties?: { tool?: { enum?: string[] } } };
+    };
+    const planTools = planSteps?.items?.properties?.tool?.enum ?? [];
+    assert.ok(planTools.includes('desktop_action') && planTools.includes('wait') && planTools.includes('observe_screen'));
 });
 
 test('buildBackendSystemInstruction forbids self-introductions and slash commands while explaining live vision', () => {

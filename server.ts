@@ -93,8 +93,9 @@ export async function startOmniDeskServer(options?: {
         ? 0
         : port + 1;
   const remotePairing = new RemotePairingManager({
-    bridgePort: isDesktop || isProd ? remoteBridgePort : port,
-  });
+      bridgePort: isDesktop || isProd ? remoteBridgePort : port,
+      dataDir: process.env.OMNIDESK_DATA_DIR ?? path.resolve(process.cwd(), 'data'),
+    });
   const remoteBridge = new RemoteBridgeServer({
     runtime,
     pairing: remotePairing,

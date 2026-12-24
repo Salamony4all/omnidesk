@@ -913,13 +913,13 @@ export function createDesktopOverlayController(
     setPillVisible: (visible: boolean) => {
       if (pillWindow.isDestroyed()) return;
       if (visible) {
-        pillWindow.showInactive();
-        pillWindow.webContents
-          .executeJavaScript(`window.__animateCapsuleEnter && window.__animateCapsuleEnter();`)
-          .catch(() => {});
-      } else {
-        pillWindow.hide();
-      }
+              pillWindow.showInactive();
+              pillWindow.webContents
+                .executeJavaScript(`window.__animateCapsuleEnter && window.__animateCapsuleEnter();`)
+                .catch(() => {});
+            } else {
+              pillWindow.hide();
+            }
       options.onPillVisibilityChanged?.(visible);
     },
     isPillVisible: () => !pillWindow.isDestroyed() && pillWindow.isVisible(),

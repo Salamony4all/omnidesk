@@ -249,6 +249,21 @@ function showMainConsole(): void {
     createMainWindow(false);
   }
   if (mainWindow) {
+    // A window can be left tiny if it was shrunk outside the normal controls
+    // (or by an older build). Restore the console size on expand instead of
+    // showing a broken 190x60 window on top of the screen.
+    const bounds = mainWindow.getBounds();
+    if (bounds.width < 920 || bounds.height < 620) {
+      const work = screen.getPrimaryDisplay().workArea;
+      const width = Math.min(1320, work.width);
+      const height = Math.min(840, work.height);
+      mainWindow.setBounds({
+        x: work.x + Math.round((work.width - width) / 2),
+        y: work.y + Math.round((work.height - height) / 2),
+        width,
+        height,
+      });
+    }
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
@@ -1003,17 +1018,16 @@ app.whenReady().then(async () => {
     }
   });
   const transitionToCapsule = () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (!mainWindow.isMinimized()) {
-        mainWindow.minimize();
-      }
-      if (mainWindow.isVisible()) {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        // Minimize first so the window leaves the taskbar, then hide it. Checking
+        // isVisible() after minimize() is wrong: a minimized window can still
+        // report visible/minimized and skip hide(), leaving a tiny window behind.
+        if (!mainWindow.isMinimized()) mainWindow.minimize();
         mainWindow.hide();
       }
-    }
-    overlayController?.setPillVisible(true);
-    syncOverlayAndTray();
-  };
+      overlayController?.setPillVisible(true);
+      syncOverlayAndTray();
+    };
   embeddedServer?.runtime.on('window_minimize_capsule', transitionToCapsule);
   embeddedServer?.runtime.on('window_auto_minimize_capsule', transitionToCapsule);
   embeddedServer?.runtime.on('window_expand_console', () => {

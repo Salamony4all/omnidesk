@@ -24,7 +24,8 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
   coSupportCursor: true,
   autoCompactSessions: true,
   hardStopped: false,
-  maxSteps: 50,
+    maxSteps: 50,
+    planToolEnabled: true,
   allowedLocalhostPorts: [3000, 3840, 4173, 5173, 8000, 8080, 9222],
   voice: {
     defaultMode: 'live',
@@ -81,7 +82,8 @@ export class SettingsStore {
       coSupportCursor: this.persisted.coSupportCursor !== false,
       autoCompactSessions: this.persisted.autoCompactSessions !== false,
       hardStopped: Boolean(this.persisted.hardStopped),
-      allowedLocalhostPorts: [...this.persisted.allowedLocalhostPorts],
+            planToolEnabled: this.persisted.planToolEnabled !== false,
+            allowedLocalhostPorts: [...this.persisted.allowedLocalhostPorts],
       voice: { ...this.persisted.voice },
       updates: {
         ...this.persisted.updates,
@@ -119,8 +121,9 @@ export class SettingsStore {
         ? 0
         : Math.min(Math.max(Math.round(parsedMaxSteps) || 50, 1), 200);
     next.smartVisionDelta = next.smartVisionDelta !== false;
-    next.calmPreClickGuard = next.calmPreClickGuard !== false;
-    next.excludeOverlayFromCapture = next.excludeOverlayFromCapture !== false;
+        next.calmPreClickGuard = next.calmPreClickGuard !== false;
+        next.excludeOverlayFromCapture = next.excludeOverlayFromCapture !== false;
+        next.planToolEnabled = next.planToolEnabled !== false;
     next.fastVerifierModel =
       typeof next.fastVerifierModel === 'string'
         ? next.fastVerifierModel

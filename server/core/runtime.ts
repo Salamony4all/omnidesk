@@ -55,6 +55,8 @@ import {
   type DesktopStateArgs,
 } from '../drivers/windows-driver.ts';
 import { AndroidAdbDriver } from '../drivers/android-adb-driver.ts';
+import { AndroidBridgeDriver } from '../drivers/android-bridge-driver.ts';
+import { getPhoneBridge } from '../remote/phone-bridge-registry.ts';
 import { UiCompiler } from '../drivers/ui-compiler.ts';
 import { BackgroundProcessManager, type StartServerArgs } from '../drivers/process-manager.ts';
 import { BrowserCdpDriver, type BrowserCdpArgs, type BrowserCdpResult } from '../drivers/cdp-driver.ts';
@@ -80,6 +82,11 @@ import {
   type GitHubReleaseRecord,
 } from './updater-utils.ts';
 import { executeStepBatch, normalizeRunStepsInput } from './step-batcher.ts';
+import {
+  executePlanWith,
+  normalizePlanInput,
+  type PlanStepRecord,
+} from './plan-executor.ts';
 import { LocalAsrManager } from '../voice/local-asr.ts';
 import { VisionDeltaTracker } from '../drivers/vision-optimizer.ts';
 import { shouldProactivelyMinimizeForPrompt } from '../../shared/remote-ui-utils.ts';
@@ -326,7 +333,10 @@ export class OmniDeskRuntime extends EventEmitter {
       };
     }
     const started = Date.now();
-    const res = await this.androidDriver.executeAction(input);
+        const bridge = getPhoneBridge();
+        const res = bridge
+          ? await new AndroidBridgeDriver().executeAction(input)
+          : await this.androidDriver.executeAction(input);
     this.auditLogger.record({
       source: 'text_chat',
       hostName: actorLabel,
@@ -1744,9 +1754,17 @@ export class OmniDeskRuntime extends EventEmitter {
           }
 
           result = batchSummary;
-          break;
-        }
-        case 'start_background_server': {
+                    break;
+                  }
+                  case 'run_plan': {
+                            result = await this.executePlanTool(
+                              args as Record<string, unknown>,
+                              ctx,
+                              lock.taskId,
+                            );
+                            break;
+                          }
+                  case 'start_background_server': {
           const server = await this.processManager.startBackgroundServer(
             args as unknown as StartServerArgs,
           );
@@ -2104,6 +2122,97 @@ export class OmniDeskRuntime extends EventEmitter {
     });
     throw new Error(reason);
   }
+
+  private async executePlanTool(
+      args: Record<string, unknown>,
+      ctx: ToolExecutionContext,
+      parentTaskId?: string,
+    ): Promise<unknown> {
+      const settings = this.getSettings();
+      if (settings.planToolEnabled === false) {
+        return {
+          ok: false,
+          disabled: true,
+          error: 'run_plan is disabled. Set planToolEnabled to true in settings to use it.',
+        };
+      }
+
+      const plan = normalizePlanInput(args);
+      const startedAt = Date.now();
+      const childCtx: ToolExecutionContext = {
+        ...ctx,
+        parentTaskId: parentTaskId ?? ctx.parentTaskId,
+      };
+      const run = await executePlanWith({
+        plan,
+        executeStep: async (step) => {
+          let tool = step.tool;
+          let stepArgs = step.args;
+          if (step.tool === 'wait') {
+            tool = 'desktop_action';
+            stepArgs = {
+              action: 'wait',
+              wait_ms: Number(step.args.wait_ms) || 500,
+              _skipPostSnapshot: true,
+            };
+          } else if (step.tool === 'observe_screen') {
+            tool = 'get_desktop_state';
+            stepArgs = {
+              include_ui_tree: true,
+              include_screenshot: step.args.include_screenshot !== false,
+              no_vision: step.args.no_vision === true,
+            };
+          }
+
+          const raw = await this.executeTool(tool, stepArgs, childCtx);
+          const result = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+          const verification = result.verification as VerificationOutcome | undefined;
+          let status: PlanStepRecord['status'] = 'completed';
+          if (result.ok === false || result.stoppedReason === 'error') status = 'error';
+          else if (
+            result.stoppedReason === 'deviation' ||
+            (verification && verification.verified !== true)
+          ) {
+            status = 'deviation';
+          } else if (result.stoppedReason === 'aborted') {
+            status = 'error';
+          }
+          const ok = status === 'completed';
+          return {
+            ok,
+            status,
+            summary: String(result.summary ?? step.label ?? `${step.tool} completed.`),
+            verification,
+            error: ok ? undefined : String(result.error ?? result.stoppedReason ?? 'Plan step failed.'),
+          };
+        },
+        verifyFinal: async (expect) => {
+          const verification = await this.uiCompiler.verifyExpectation({
+            expect,
+            provider: this.createObservationProvider(),
+            noVision: isVisionDisabled(settings.noVision),
+          });
+          this.lastVerification = verification;
+          this.broadcast('verification', verification);
+          return verification;
+        },
+      });
+
+      return {
+        ok: run.assessment.complete,
+        complete: run.assessment.complete,
+        goal: plan.goal,
+        ledger: run.records,
+        requirements: run.assessment.requirements,
+        final_expect: plan.final_expect ?? null,
+        final_verification: run.finalVerification ?? null,
+        assessment: run.assessment,
+        stoppedReason: run.stoppedReason,
+        executedSteps: run.records.length,
+        totalSteps: plan.steps.length,
+        durationMs: Date.now() - startedAt,
+      };
+    }
 
   private async runDelegatedDesktopLoop(
     goal: string,

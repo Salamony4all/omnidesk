@@ -684,14 +684,27 @@ export function PhoneRemoteView() {
   );
 
   // Track whether an AI task is currently active
-  const runningSteps = (boot?.recentActions ?? []).filter((a) => a.status === 'running');
-  const taskRunning =
-    boot?.arbiter?.activeController === 'text_chat' ||
-    boot?.arbiter?.activeController === 'live_voice' ||
-    runningSteps.length > 0;
-  useEffect(() => {
-    activeTaskRef.current = taskRunning;
-  }, [taskRunning]);
+    const recentActions = boot?.recentActions ?? [];
+    const runningSteps = recentActions.filter((a) => a.status === 'running');
+    const taskRunning =
+      boot?.arbiter?.activeController === 'text_chat' ||
+      boot?.arbiter?.activeController === 'live_voice' ||
+      runningSteps.length > 0;
+    useEffect(() => {
+      activeTaskRef.current = taskRunning;
+    }, [taskRunning]);
+
+    // Throttle the visible action history to ~4 Hz so rapid tool events do not
+    // flood the phone screen; the live running line still reflects the latest step.
+    const [throttledActions, setThrottledActions] = useState<LiveActionStep[]>(boot?.recentActions ?? []);
+    useEffect(() => {
+      if (!recentActions.length) {
+        setThrottledActions(recentActions);
+        return;
+      }
+      const id = window.setInterval(() => setThrottledActions(recentActions), 250);
+      return () => window.clearInterval(id);
+    }, [recentActions]);
 
   // Primary bidirectional WebSocket stream (`/api/remote/ws?ticket=...`)
   // Delivers binary JPEG frames, low-latency input, RTT measurement, wake/lock auto-revive,
@@ -2045,17 +2058,44 @@ export function PhoneRemoteView() {
         </div>
       )}
 
-      {/* Live Step Progress Strip */}
-      {(runningSteps.length > 0 || taskRunning) && (
-        <div className="bg-white dark:bg-[#111114] border border-emerald-200/80 dark:border-emerald-500/25 rounded-xl px-3.5 py-2.5 flex items-center gap-2 text-xs">
-          <MousePointerClick className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-pulse shrink-0" />
-          <span className="truncate font-medium">
-            {runningSteps.length > 0
-              ? runningSteps[runningSteps.length - 1].label
-              : 'Working on your PC...'}
-          </span>
-        </div>
-      )}
+      {/* Throttled live action stream */}
+            {(runningSteps.length > 0 || taskRunning || recentActions.length > 0) && (
+              <div className="bg-white dark:bg-[#111114] border border-emerald-200/80 dark:border-emerald-500/25 rounded-xl px-3.5 py-2.5 space-y-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <MousePointerClick className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-pulse shrink-0" />
+                  <span className="truncate font-medium">
+                    {runningSteps.length > 0
+                      ? runningSteps[runningSteps.length - 1].label
+                      : recentActions.length > 0
+                        ? 'Action stream'
+                        : 'Working on your PC...'}
+                  </span>
+                  <span className={`ml-auto shrink-0 text-[10px] ${taskRunning ? 'text-emerald-600 dark:text-emerald-400' : recentActions.length > 0 ? 'text-zinc-500' : ''}`}>
+                    {taskRunning ? 'running' : recentActions.length > 0 ? 'idle' : 'done'}
+                  </span>
+                </div>
+                {recentActions.length > 0 && (
+                  <div className="space-y-1">
+                    {throttledActions.slice(-5).map((a) => {
+                      const running = a.status === 'running';
+                      const done = a.status === 'completed';
+                      const bad = a.status === 'blocked' || a.status === 'aborted' || a.status === 'error' || a.status === 'deviation';
+                      return (
+                        <div key={a.id} className="flex items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
+                          <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${running ? 'bg-emerald-500 animate-pulse' : done ? 'bg-emerald-500' : bad ? 'bg-amber-500' : 'bg-zinc-400'}`} />
+                          <span className="truncate">{a.label}</span>
+                          {a.durationMs != null && (
+                            <span className="ml-auto shrink-0 text-[10px] opacity-60">
+                              {Math.round(a.durationMs / 100) / 10}s
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
       {actionError && (
         <div className="rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200/80 dark:border-red-500/25 px-3 py-2 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">

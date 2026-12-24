@@ -12,3 +12,8 @@ coverage/
 *.log
 .env*
 !.env.example
+
+phone-app/android/.gradle/
+phone-app/android/local.properties
+phone-app/android/release.keystore
+*.asar

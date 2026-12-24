@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import QRCode from 'qrcode';
 import type {
@@ -170,6 +172,12 @@ export interface RemotePairingManagerOptions {
   bridgePort: number;
   previewOrigin?: string;
   now?: () => number;
+  /**
+   * When set, enabled state and paired sessions are persisted to
+   * `<dataDir>/remote-sessions.json` and reloaded on restart. Pass a path or
+   * omit to keep the old in-memory-only behavior.
+   */
+  dataDir?: string;
 }
 
 /**
@@ -187,14 +195,78 @@ export class RemotePairingManager extends EventEmitter {
   private challenge: PendingPairingChallenge | null = null;
   private qrSvgCache: { url: string; svg: string } | null = null;
   private sessions = new Map<string, StoredRemoteSession>();
-  private sseTickets = new Map<string, PendingSseTicket>();
-  private exchangeAttempts = new Map<string, number[]>();
+    private sseTickets = new Map<string, PendingSseTicket>();
+    private exchangeAttempts = new Map<string, number[]>();
+    private dataDir: string | null = null;
+    private sessionStorePath: string | null = null;
 
-  constructor(options: RemotePairingManagerOptions) {
-    super();
-    this.bridgePort = options.bridgePort;
-    this.nowFn = options.now ?? (() => Date.now());
-  }
+    constructor(options: RemotePairingManagerOptions) {
+      super();
+      this.bridgePort = options.bridgePort;
+      this.nowFn = options.now ?? (() => Date.now());
+      this.dataDir = options.dataDir ? path.resolve(options.dataDir) : null;
+      if (this.dataDir) {
+        this.sessionStorePath = path.join(this.dataDir, 'remote-sessions.json');
+        this.loadPersistedState();
+      }
+    }
+
+    private loadPersistedState(): void {
+      try {
+        const raw = fs.readFileSync(this.sessionStorePath!, 'utf8');
+        const parsed = JSON.parse(raw) as {
+          enabled?: boolean;
+          selectedHost?: string;
+          sessions?: Array<Record<string, unknown>>;
+        };
+        if (typeof parsed.selectedHost === 'string') this.selectedHost = parsed.selectedHost;
+        if (parsed.sessions) {
+          for (const item of parsed.sessions) {
+            if (!item || typeof item.id !== 'string') continue;
+            const session = item as unknown as StoredRemoteSession;
+            if (!(session.tokenHash instanceof Buffer)) {
+              session.tokenHash = Buffer.from(String(item.tokenHash ?? ''), 'hex');
+            }
+            if (!(session.sessionCodeHash instanceof Buffer)) {
+              session.sessionCodeHash = Buffer.from(String(item.sessionCodeHash ?? ''), 'hex');
+            }
+            if (session.sessionCodeHash.length === 0 || session.tokenHash.length === 0) continue;
+            this.sessions.set(session.id, session);
+          }
+        }
+        if (typeof parsed.enabled === 'boolean') this.enabled = parsed.enabled;
+      } catch {
+        // No prior state, unreadable, or malformed; start clean rather than crash.
+      }
+    }
+
+    private persistState(): void {
+      if (!this.sessionStorePath) return;
+      try {
+        fs.mkdirSync(this.dataDir!, { recursive: true });
+        const payload = {
+          enabled: this.enabled,
+          selectedHost: this.selectedHost,
+          sessions: [...this.sessions.values()].map((session) => ({
+            id: session.id,
+            tokenHash: session.tokenHash.toString('hex'),
+            sessionCode: session.sessionCode,
+            sessionCodeHash: session.sessionCodeHash.toString('hex'),
+            label: session.label,
+            userAgentSummary: session.userAgentSummary,
+            pairedAt: session.pairedAt,
+            lastSeenAt: session.lastSeenAt,
+            remoteIp: session.remoteIp,
+          })),
+        };
+        const tmp = `${this.sessionStorePath}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
+        fs.renameSync(tmp, this.sessionStorePath);
+      } catch (error) {
+        // Pairing data must not take down the host; log and continue.
+        console.error('[remote-pairing] failed to persist session state:', error);
+      }
+    }
 
   getBridgePort(): number {
     return this.bridgePort;
@@ -237,52 +309,54 @@ export class RemotePairingManager extends EventEmitter {
   }
 
   /**
-   * Enables Phone Remote and immediately mints a fresh 5-minute pairing code.
-   */
-  async enable(preferredHost?: string): Promise<RemotePairingPublicState> {
-    this.enabled = true;
-    if (preferredHost) {
-      this.setSelectedHost(preferredHost);
-    }
-    this.rotatePairingChallenge();
-    return this.getPublicState();
-  }
-
-  /**
-   * Disables Phone Remote, invalidates active pairing codes and SSE tickets,
-   * and optionally revokes all paired device sessions (default true).
-   */
-  disable(revokeAllSessions = true): void {
-    this.enabled = false;
-    this.challenge = null;
-    this.qrSvgCache = null;
-    this.sseTickets.clear();
-    if (revokeAllSessions) {
-      for (const id of this.sessions.keys()) {
-        this.emit('device_revoked', id);
+     * Enables Phone Remote and immediately mints a fresh 5-minute pairing code.
+     */
+    async enable(preferredHost?: string): Promise<RemotePairingPublicState> {
+      this.enabled = true;
+      if (preferredHost) {
+        this.setSelectedHost(preferredHost);
       }
-      this.sessions.clear();
+      this.rotatePairingChallenge();
+      this.persistState();
+      return this.getPublicState();
     }
-    this.emit('changed');
-  }
 
-  /**
-   * Generates a fresh 128-bit single-use QR pairing token and a 6-digit manual
-   * backup code valid for 5 minutes.
-   */
-  rotatePairingChallenge(): { qrToken: string; shortCode: string; expiresAt: string } {
-    const qrToken = crypto.randomBytes(16).toString('hex');
-    const shortCode = String(crypto.randomInt(100000, 1000000));
-    const expiresAtMs = this.nowFn() + PAIRING_TTL_MS;
-    this.challenge = { qrToken, shortCode, expiresAtMs };
-    this.qrSvgCache = null;
-    this.emit('changed');
-    return {
-      qrToken,
-      shortCode,
-      expiresAt: new Date(expiresAtMs).toISOString(),
-    };
-  }
+    /**
+     * Disables Phone Remote, invalidates active pairing codes and SSE tickets,
+     * and optionally revokes all paired device sessions (default true).
+     */
+    disable(revokeAllSessions = true): void {
+      this.enabled = false;
+      this.challenge = null;
+      this.qrSvgCache = null;
+      this.sseTickets.clear();
+      if (revokeAllSessions) {
+        for (const id of this.sessions.keys()) {
+          this.emit('device_revoked', id);
+        }
+        this.sessions.clear();
+      }
+      this.persistState();
+      this.emit('changed');
+    }
+
+    /**
+     * Generates a fresh 128-bit single-use QR pairing token and a 6-digit manual
+     * backup code valid for 5 minutes.
+     */
+    rotatePairingChallenge(): { qrToken: string; shortCode: string; expiresAt: string } {
+      const qrToken = crypto.randomBytes(16).toString('hex');
+      const shortCode = String(crypto.randomInt(100000, 1000000));
+      const expiresAtMs = this.nowFn() + PAIRING_TTL_MS;
+      this.challenge = { qrToken, shortCode, expiresAtMs };
+      this.qrSvgCache = null;
+      this.emit('changed');
+      return {
+        qrToken,
+        shortCode,
+        expiresAt: new Date(expiresAtMs).toISOString(),
+      };
+    }
 
   private getActiveChallenge(): PendingPairingChallenge | null {
     if (!this.enabled || !this.challenge) return null;
@@ -352,11 +426,12 @@ export class RemotePairingManager extends EventEmitter {
     }
 
     // Revoke any stale pending tickets and signal live hubs to flush stale half-open sockets
-    this.clearTicketsForDevice(session.id);
-    this.emit('device_revived', session.id);
-    this.emit('changed');
+        this.clearTicketsForDevice(session.id);
+        this.emit('device_revived', session.id);
+        this.emit('changed');
+        this.persistState();
 
-    const wsTicket = this.issueSseTicket(session.id)!;
+        const wsTicket = this.issueSseTicket(session.id)!;
     return {
       token: rawToken,
       device: this.toPublicDevice(session),
@@ -467,7 +542,8 @@ export class RemotePairingManager extends EventEmitter {
       remoteIp,
     };
     this.sessions.set(id, session);
-    this.emit('changed');
+        this.persistState();
+        this.emit('changed');
 
     return {
       ok: true,
@@ -656,10 +732,11 @@ export class RemotePairingManager extends EventEmitter {
   revokeDevice(deviceId: string): boolean {
     const existed = this.sessions.delete(deviceId);
     if (existed) {
-      this.clearTicketsForDevice(deviceId);
-      this.emit('device_revoked', deviceId);
-      this.emit('changed');
-    }
+          this.clearTicketsForDevice(deviceId);
+          this.emit('device_revoked', deviceId);
+          this.emit('changed');
+          this.persistState();
+        }
     return existed;
   }
 

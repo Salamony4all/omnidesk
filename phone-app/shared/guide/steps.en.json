@@ -1,0 +1,191 @@
+[
+  {
+    "title": "Allow Screen Recording on Mac",
+    "image": "step-0",
+    "body": "Download the Mac PKG from GitHub Releases. Open the PKG and leave Skydive Mobile Mic selected for voice. If macOS asks you to verify the developer, check the source and checksum before choosing Open Anyway in Privacy & Security.\n\nOpen Skydive Mobile from Applications. Allow Screen Recording and reopen the app if prompted. The double chevron in the menu bar opens the host panel.",
+    "actions": [
+      "source",
+      "releases"
+    ],
+    "help": [
+      {
+        "title": "Why does the installer ask for an administrator?",
+        "body": "The PKG installs Skydive Mobile in Applications. The optional Skydive Mobile Mic component adds a system audio input for phone audio. For viewing or testing levels only, deselect it under Customize. Open the app after installation. If macOS asks you to verify the developer, compare the SHA-256 checksum before reviewing the installer in Privacy & Security.",
+        "open": "install"
+      },
+      {
+        "title": "Screen Recording · Required for viewing",
+        "body": "Shares the selected display with a paired phone. Open System Settings → Privacy & Security → Screen & System Audio Recording (or Screen Recording) and enable Skydive Mobile. Reopen the app if prompted and select Check Again. Continue when the permission shows a checkmark. Use the double chevron in the menu bar to reopen the panel.",
+        "open": "screen"
+      }
+    ],
+    "android": "Install the APK from the same release. If Android asks, enable Allow from this source for the browser or file manager opening the APK. You can turn it off after installation.",
+    "ios": "Install the iPhone app from your Xcode project. The public iOS package is coming soon."
+  },
+  {
+    "title": "Network and host settings",
+    "image": "host",
+    "examples": [
+      "tailscale",
+      "direct"
+    ],
+    "body": "On the same Wi-Fi, choose Same Network.\n\nTailscale • Connect both devices with the same account. Open DNS Console below, turn on MagicDNS and select HTTPS Certificates → Enable HTTPS. Return to the Mac and choose Tailscale.\n\nDirect IP • For Tailscale without MagicDNS or for Headscale, use the same account on both devices. Select Direct IP on the Mac. Leave the address blank or enter the Mac’s 100.x IPv4 from its Tailscale menu. The Mac provides HTTPS directly.\n\nChoose a display and Meter. Select Start Host → Add Phone and scan a fresh code.",
+    "actions": [
+      "tailscale",
+      "dns"
+    ],
+    "help": [
+      {
+        "title": "Same Network · Local Network access",
+        "body": "Allows local connections between your phone and Mac. Connect both to the same trusted Wi-Fi and select Same Network. Choose Allow when prompted. To restore access, open Privacy & Security → Local Network on the Mac and enable Skydive Mobile or RelayHost if listed. Guest Wi-Fi may isolate devices. Try a network that permits device-to-device traffic. After changing networks, restart the host and pair again.",
+        "open": "local"
+      },
+      {
+        "title": "Away from home · Why allow a VPN?",
+        "body": "Tailscale uses a VPN configuration to connect your devices across networks. Install Tailscale on both devices, sign in as the same user on the same network and approve its VPN configuration. Confirm both show Connected. If approval is pending, ask the network administrator to approve the device. For local Wi-Fi only, select Same Network.",
+        "open": "tailscale"
+      },
+      {
+        "title": "Tailscale hostname · Enable HTTPS",
+        "body": "Choose Tailscale hostname mode for in-app sign-in to a locked Mac. Open your current network’s DNS console. Enable MagicDNS, then choose HTTPS Certificates → Enable HTTPS. Certificate logs publish device DNS names. Rename sensitive devices first. Start the host. If the name is missing, check the selected network and Serve access or use Direct IP.",
+        "open": "dns"
+      },
+      {
+        "title": "Direct IP · Tailscale or Headscale",
+        "body": "Use Direct IP with Headscale or when MagicDNS is off. Use the same account on both devices. Leave the field blank or copy this Mac’s 100.x IPv4 from the Tailscale menu. Start the host and scan again to verify its certificate. For a timeout, unlock the Mac, check both devices are online and ask the administrator to check private access from the phone to TCP port 8443 on the Mac. No router port forwarding is required.",
+        "open": "direct"
+      }
+    ]
+  },
+  {
+    "title": "Generate a pairing code",
+    "image": "add",
+    "body": "When the Mac shows Waiting for phone, select Add Phone. Leave the QR code visible and open Skydive Mobile on your phone.\n\nOne phone can view the desktop at a time. Disconnect the current phone before connecting another.",
+    "actions": [],
+    "help": [
+      {
+        "title": "RelayHost.app requests incoming connections",
+        "body": "RelayHost is the connection helper inside Skydive Mobile. For Same Network or Direct IP, choose Allow so your phone can reach it. If you selected Deny, open System Settings → Network → Firewall → Options. Set RelayHost or Skydive Mobile to Allow incoming connections. Keep the firewall on. Restart the host, scan the code and check that the desktop appears.",
+        "open": "firewall"
+      },
+      {
+        "title": "Host offline, port busy or still waiting",
+        "body": "If the host is offline, select Start Host. For a busy port, stop any duplicate Skydive Mobile host. If another service owns the port, check with its administrator. Waiting for phone means the host is ready. Select Add Phone. If your phone reports Mac busy, disconnect the phone currently watching.",
+        "open": "port"
+      }
+    ]
+  },
+  {
+    "title": "Pair your phone",
+    "image": "pair",
+    "body": "Scan the code on your own Mac. The image below is an example. Verify the address before selecting Connect. Each code is valid once for five minutes.",
+    "android": "Google Play services handles scanning. If unavailable, choose an image or enter the pairing link manually. When asked to paste, confirm the link came from your Mac.",
+    "ios": "Camera reads the code. Local Network connects to your Mac. Use App Settings to restore either permission. Choose an image or paste a link to pair without the camera.",
+    "actions": [
+      "scan",
+      "photo",
+      "settings"
+    ],
+    "help": [
+      {
+        "title": "Invalid code or scan failed",
+        "body": "The camera reads the code on your Mac. The photo picker needs just one complete QR image. For paste, use Copy Pairing Link on your Mac. The full link includes a one-time credential. Send it privately to your own phone. A code works once for five minutes. If it expires or your address, certificate or connection method changes, select Add Phone again.",
+        "open": "pair"
+      }
+    ]
+  },
+  {
+    "title": "Microphone test and input settings",
+    "image": "mic",
+    "body": "Hold Test Mic in portrait. Grant microphone access, then hold it again and check the level as you speak.\n\nOn the Mac, stop the host and select Phone Mic. Start the host and select Use Phone as Mac Input. Keep your normal speakers or headphones for output. On the phone, select Connect Mac.",
+    "android": "In App Settings, choose Permissions → Microphone → Allow only while using the app.",
+    "ios": "Select Enable Mic for the first test. To restore access, enable Microphone in App Settings.",
+    "actions": [
+      "settings"
+    ],
+    "help": [
+      {
+        "title": "Microphone access and voice modes",
+        "body": "Microphone access enables level testing and speech. Meter sends audio to the Mac for a level check. For conversations, set input to Skydive Mobile Mic and keep your speakers or headphones as output. Release to mute in push-to-talk mode. In live mode, tap to start and tap again to mute. A disconnect or backgrounding stops audio. Start it manually after reconnecting.",
+        "open": "sound"
+      },
+      {
+        "title": "Virtual microphone unavailable",
+        "body": "Check that Skydive Mobile Mic was selected in the PKG. Run the installer again and select it under Customize if needed. Use Check Again in step 4 on the Mac. If it is still missing, end listening, stop the host and select Refresh Audio Service. Sound pauses briefly. Check for the new input under Sound.",
+        "open": "driver"
+      }
+    ]
+  },
+  {
+    "title": "Skydive voice controls",
+    "image": "step-4",
+    "body": "On your Mac, open Skydive in ChatGPT. Grant Accessibility to Skydive Mobile, allow Skydive shortcuts in Settings and choose Skydive Mobile Mic as input.\n\nOn your phone, select Skydive → Start Listening. In Push to Talk mode, hold the bottom button to talk and release it to mute. In Live Mic mode, tap the mic to start and tap again to mute. The microphone control sits below the desktop. Changing modes mutes the microphone.\n\nUse End Listening to finish. Check the shortcuts on your Mac. Start sends Option + Space. End sends Shift + Command + Period.",
+    "actions": [],
+    "help": [
+      {
+        "title": "Voice shortcuts and mouse permissions",
+        "body": "Allows Skydive Mobile to send shortcuts and mouse events to the Mac. Skip this for viewing only. Enable Skydive Mobile in System Settings → Privacy & Security → Accessibility. Select Check Again and enable only the shortcuts or mouse controls you want in host Settings. If nothing happens, unlock the Mac, update both apps and verify the shared display.",
+        "open": "access"
+      },
+      {
+        "title": "Skydive cannot see or hear you",
+        "body": "Sign in to ChatGPT for Mac and open Skydive. Grant ChatGPT screen recording for screen context, microphone for speech and Accessibility for desktop actions as needed. Select Skydive Mobile Mic as its input. Muting the phone and ending listening are separate actions. Check the listening indicator on your Mac when done.",
+        "open": "chatgpt"
+      }
+    ]
+  },
+  {
+    "title": "Virtual mouse and display",
+    "image": "access",
+    "body": "In Settings on the Mac, allow mouse control from paired phones and grant Accessibility. On your phone, tap Control and slide one finger to move the pointer. Tap anywhere to click at the pointer. Hold, then slide to drag. Lift to release.\n\nUse two fingers to pan or zoom. Select Fit to reset and Exit Control to return to viewing. In landscape the toolbar hides automatically and the microphone stays at the bottom center.",
+    "actions": [],
+    "help": [
+      {
+        "title": "Virtual mouse not responding",
+        "body": "Update both apps and enable Accessibility and mouse control on the Mac. Mute the microphone, select Control, then slide to position the pointer. Press and hold before dragging. Exit Control to double-tap for zoom.",
+        "open": "mouse"
+      },
+      {
+        "open": "video",
+        "title": "Display unavailable or video decoding failed",
+        "body": "Confirm the selected display is connected and awake. Stop the Mac host, select the display again and set Settings → Video width to 1280. Start the host and select Reconnect on your phone. Increase the width once playback is stable."
+      }
+    ],
+    "android": "Open Screen capture at the bottom of the Android home screen. Allow screenshots and recording separately for the paired home screen, desktop and Mac sign-in window. Select Save. Casting may also display these pages."
+  },
+  {
+    "title": "Restore the connection",
+    "image": "offline",
+    "body": "The last frame stays visible when the connection drops. Audio and desktop control stop. Select Reconnect to resume or Return Home to leave.\n\nIf the connection is unstable, end listening and stop the host. Set video width to 1280 in Settings, start the host and reconnect.",
+    "actions": [
+      "settings"
+    ],
+    "help": [
+      {
+        "title": "Connection fails or the picture disappears",
+        "body": "Keep the Mac awake, the host running and the display connected. Check Wi-Fi or the selected private network on both ends. Pair again after switching modes. Tap Reconnect for a frozen stream. A lock or revoked pairing clears the picture. Unlock or pair again. Start with a lower video width on an unstable connection.",
+        "open": "offline"
+      }
+    ]
+  },
+  {
+    "title": "Sign in to a locked Mac",
+    "image": "remote",
+    "body": "Pair in Tailscale hostname mode and keep your Mac awake. Under Remote Login, open Sharing settings. Allow Screen Sharing for your account only.\n\nSelect Remote Login and verify the Mac address. Sign in to your existing desktop. HD resumes after unlock. Use the Display button to switch monitors. Disconnecting or leaving the app may lock the Mac again.",
+    "android": "Choose Sign In to Mac. An installed AVNC or bVNC viewer is also available under Other Viewers.",
+    "ios": "Choose Sign In to Mac. You can also use a saved connection in Screens 5 if installed.",
+    "actions": [],
+    "help": [
+      {
+        "title": "Screen Sharing · Only for locked sign-in",
+        "body": "Screen Sharing lets you sign in remotely using your Mac account. Pair in Tailscale hostname mode. Open System Settings → General → Sharing → Screen Sharing, choose Only these users and add your own Mac account. Keep the Mac awake and restrict access to trusted networks. Test over cellular with Wi-Fi off. For Direct IP or Same Network, unlock on the Mac first.",
+        "open": "sharing"
+      },
+      {
+        "title": "Mac locks again or asks for another sign-in method",
+        "body": "Check your Mac account’s Screen Sharing access, choose the current desktop and keep the app in the foreground. For viewer loading errors, update Android System WebView or iOS. If the Mac requires another sign-in method, use a trusted external viewer, then select Check & Reconnect. Disconnecting or leaving the app may lock the Mac again.",
+        "open": "login"
+      }
+    ]
+  }
+]

@@ -1,0 +1,325 @@
+package io.github.kisara115522.diverelay;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.IBinder;
+import android.util.DisplayMetrics;
+import android.util.Log;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Local HTTP bridge for the phone. The desktop/client sends short JSON commands and
+ * the accessibility service performs them. Auth is a bearer token shown by the
+ * onboarding screen. No ADB/debugger is involved.
+ */
+public class PhoneBridgeService extends Service {
+    private static final String TAG = "PhoneBridge";
+    public static final int PORT = 8766;
+    private static final String CHANNEL = "phone_bridge";
+    private static final int NOTICE_ID = 4101;
+
+    private ServerSocket server;
+    private ExecutorService clients;
+    private volatile boolean running;
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        startForegroundSafe();
+        if (!running) {
+            running = true;
+            BridgePrefs.setRunning(this, true);
+            clients = Executors.newCachedThreadPool();
+            try {
+                server = new ServerSocket(PORT);
+                Log.i(TAG, "listening on " + BridgePrefs.localAddress(this) + ":" + PORT);
+                Thread registrar = new Thread(this::registerWithDesktop, "phone-bridge-register");
+                registrar.setDaemon(true);
+                registrar.start();
+                Thread accept = new Thread(this::acceptLoop, "phone-bridge-accept");
+                accept.setDaemon(true);
+                accept.start();
+            } catch (IOException e) {
+                Log.e(TAG, "server bind failed", e);
+                running = false;
+                BridgePrefs.setRunning(this, false);
+                stopForeground(true);
+                stopSelf();
+            }
+        }
+        return START_STICKY;
+    }
+
+    private void startForegroundSafe() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL, "Phone bridge", NotificationManager.IMPORTANCE_LOW);
+            nm.createNotificationChannel(channel);
+        }
+        Notification notification = new Notification.Builder(this, CHANNEL)
+                .setContentTitle("OmniDesk phone bridge")
+                .setContentText("Local control bridge running")
+                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                .build();
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTICE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        } else {
+            startForeground(NOTICE_ID, notification);
+        }
+    }
+
+    private void registerWithDesktop() {
+        try {
+            String base = OmniPairing.base(this);
+            String desktopToken = OmniPairing.token(this);
+            if (base == null || base.isEmpty() || desktopToken == null || desktopToken.isEmpty()) return;
+            JSONObject body = new JSONObject()
+                    .put("url", "http://" + BridgePrefs.localAddress(this) + ":" + PORT)
+                    .put("token", BridgePrefs.token(this))
+                    .put("port", PORT);
+            OkHttpClient client = new OkHttpClient.Builder()
+                    .connectTimeout(5, TimeUnit.SECONDS)
+                    .readTimeout(10, TimeUnit.SECONDS)
+                    .build();
+            Request request = new Request.Builder()
+                    .url(base.replaceAll("/+$", "") + "/api/remote/phone-bridge/register")
+                    .header("Authorization", "Bearer " + desktopToken)
+                    .post(RequestBody.create(body.toString(), MediaType.get("application/json; charset=utf-8")))
+                    .build();
+            try (Response response = client.newCall(request).execute()) {
+                Log.i(TAG, "bridge registration HTTP " + response.code());
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "bridge registration failed", e);
+        }
+    }
+
+    private void acceptLoop() {
+        while (running && server != null && !server.isClosed()) {
+            try {
+                Socket socket = server.accept();
+                clients.execute(new ClientHandler(socket));
+            } catch (IOException e) {
+                if (running) Log.w(TAG, "accept failed", e);
+            }
+        }
+    }
+
+    private class ClientHandler implements Runnable {
+        private final Socket socket;
+
+        ClientHandler(Socket socket) {
+            this.socket = socket;
+        }
+
+        @Override
+        public void run() {
+            try (Socket s = socket) {
+                s.setSoTimeout(8000);
+                InputStream in = s.getInputStream();
+                BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+                String requestLine = reader.readLine();
+                if (requestLine == null) return;
+                String[] parts = requestLine.split(" ");
+                if (parts.length < 2) return;
+                String method = parts[0];
+                String path = parts[1].split("\\?")[0];
+
+                Map<String, String> headers = new LinkedHashMap<>();
+                int contentLength = 0;
+                String line;
+                while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                    int colon = line.indexOf(':');
+                    if (colon > 0) {
+                        String name = line.substring(0, colon).trim().toLowerCase();
+                        String value = line.substring(colon + 1).trim();
+                        headers.put(name, value);
+                        if (name.equals("content-length")) {
+                            contentLength = Integer.parseInt(value);
+                        }
+                    }
+                }
+
+                StringBuilder body = new StringBuilder();
+                char[] buf = new char[1024];
+                int remaining = contentLength;
+                while (remaining > 0) {
+                    int read = reader.read(buf, 0, Math.min(buf.length, remaining));
+                    if (read < 0) break;
+                    body.append(buf, 0, read);
+                    remaining -= read;
+                }
+
+                String auth = headers.get("authorization");
+                JSONObject response = handle(method, path, body.toString(), auth);
+                byte[] bytes = response.toString().getBytes(StandardCharsets.UTF_8);
+                PrintStream ps = new PrintStream(s.getOutputStream(), false, StandardCharsets.UTF_8);
+                ps.print("HTTP/1.1 " + response.optInt("status", 200) + " OK\r\n");
+                ps.print("Content-Type: application/json; charset=utf-8\r\n");
+                ps.print("Access-Control-Allow-Origin: *\r\n");
+                ps.print("Content-Length: " + bytes.length + "\r\n");
+                ps.print("Connection: close\r\n\r\n");
+                ps.write(bytes);
+                ps.flush();
+            } catch (Exception e) {
+                Log.w(TAG, "request failed", e);
+            }
+        }
+
+        private JSONObject handle(String method, String path, String body, String auth) throws JSONException {
+            JSONObject response = new JSONObject();
+            try {
+                if (!authorized(auth)) {
+                    put(response, "ok", false);
+                    put(response, "status", 401);
+                    put(response, "error", "unauthorized");
+                    return response;
+                }
+                if ("GET".equals(method) && path.equals("/status")) {
+                    put(response, "ok", true);
+                    put(response, "bridge", "on");
+                    put(response, "accessibility", AutoControlService.isEnabled());
+                    DisplayMetrics dm = getResources().getDisplayMetrics();
+                    put(response, "width", dm.widthPixels);
+                    put(response, "height", dm.heightPixels);
+                    put(response, "address", "http://" + BridgePrefs.localAddress(PhoneBridgeService.this) + ":" + PORT);
+                    put(response, "port", PORT);
+                    return response;
+                }
+                if ("GET".equals(method) && path.equals("/health")) {
+                    put(response, "ok", true);
+                    put(response, "accessibility", AutoControlService.isEnabled());
+                    return response;
+                }
+                if ("GET".equals(method) && path.equals("/ui")) {
+                    if (!AutoControlService.isEnabled()) {
+                        put(response, "ok", false);
+                        put(response, "status", 503);
+                        put(response, "error", "accessibility service not enabled");
+                        return response;
+                    }
+                    put(response, "ok", true);
+                    put(response, "tree", AutoControlService.get().uiTree());
+                    return response;
+                }
+                JSONObject params = body == null || body.isEmpty() ? new JSONObject() : new JSONObject(body);
+                if ("POST".equals(method) && path.equals("/tap")) {
+                    if (!AutoControlService.isEnabled()) return unavailable(response);
+                    double x = params.optDouble("x", 0);
+                    double y = params.optDouble("y", 0);
+                    put(response, "ok", true);
+                    put(response, "result", AutoControlService.get().tap((float) x, (float) y));
+                    return response;
+                }
+                if ("POST".equals(method) && path.equals("/long_press")) {
+                    if (!AutoControlService.isEnabled()) return unavailable(response);
+                    double x = params.optDouble("x", 0);
+                    double y = params.optDouble("y", 0);
+                    put(response, "ok", true);
+                    put(response, "result", AutoControlService.get().longPress((float) x, (float) y));
+                    return response;
+                }
+                if ("POST".equals(method) && path.equals("/swipe")) {
+                    if (!AutoControlService.isEnabled()) return unavailable(response);
+                    float x1 = (float) params.optDouble("x", 0);
+                    float y1 = (float) params.optDouble("y", 0);
+                    float x2 = (float) params.optDouble("toX", params.optDouble("to_x", x1));
+                    float y2 = (float) params.optDouble("toY", params.optDouble("to_y", y1));
+                    int duration = params.optInt("durationMs", 280);
+                    put(response, "ok", true);
+                    put(response, "result", AutoControlService.get().swipe(x1, y1, x2, y2, duration));
+                    return response;
+                }
+                if ("POST".equals(method) && path.equals("/type")) {
+                    if (!AutoControlService.isEnabled()) return unavailable(response);
+                    String text = params.optString("text", "");
+                    put(response, "ok", true);
+                    put(response, "result", AutoControlService.get().type(text));
+                    return response;
+                }
+                if ("POST".equals(method) && path.equals("/launch")) {
+                    if (!AutoControlService.isEnabled()) return unavailable(response);
+                    String pkg = params.optString("package", "");
+                    put(response, "ok", true);
+                    put(response, "result", AutoControlService.get().launch(pkg));
+                    return response;
+                }
+                put(response, "ok", false);
+                put(response, "status", 404);
+                put(response, "error", "unknown endpoint");
+                return response;
+            } catch (JSONException e) {
+                put(response, "ok", false);
+                put(response, "status", 400);
+                put(response, "error", "invalid JSON");
+                return response;
+            } catch (Exception e) {
+                put(response, "ok", false);
+                put(response, "status", 500);
+                put(response, "error", String.valueOf(e.getMessage()));
+                return response;
+            }
+        }
+
+        private JSONObject unavailable(JSONObject response) throws JSONException {
+            put(response, "ok", false);
+            put(response, "status", 503);
+            put(response, "error", "accessibility service not enabled");
+            return response;
+        }
+
+        private void put(JSONObject target, String key, Object value) throws JSONException {
+            target.put(key, value);
+        }
+
+        private boolean authorized(String auth) {
+            if (auth == null) return false;
+            String token = BridgePrefs.token(PhoneBridgeService.this);
+            if (auth.startsWith("Bearer ")) auth = auth.substring(7);
+            return auth.equals(token);
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        BridgePrefs.setRunning(this, false);
+        if (server != null) {
+            try { server.close(); } catch (IOException ignored) {}
+        }
+        if (clients != null) clients.shutdownNow();
+        super.onDestroy();
+    }
+}

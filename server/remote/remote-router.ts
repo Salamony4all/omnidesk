@@ -5,6 +5,7 @@ import type { RemotePairingManager } from './remote-pairing.ts';
 import type { PairedRemoteDevice } from '../../shared/types.ts';
 import { normalizeControlTarget, swapControlTarget } from '../../shared/phone-control-guard.ts';
 import { resolveAndroidAppPackage } from '../drivers/android-adb-driver.ts';
+import { clearPhoneBridge, setPhoneBridge } from './phone-bridge-registry.ts';
 
 interface AuthenticatedRemoteRequest extends Request {
   remoteDevice?: PairedRemoteDevice;
@@ -538,6 +539,38 @@ export function createRemoteControlRouter(
   router.post('/resume', requireRemoteAuth, (_req, res) => {
     runtime.resumeFromHardStop();
     res.json({ ok: true, arbiter: runtime.arbiter.getState() });
+  });
+
+  // Register the phone's local accessibility bridge with the desktop server.
+  // The phone app calls this with its desktop pairing token and the bridge URL/token.
+  router.post('/phone-bridge/register', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const bridgeToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const port = Number(req.body?.port ?? 0);
+    if (!rawUrl || !bridgeToken || !Number.isInteger(port) || port < 1 || port > 65535) {
+      res.status(400).json({ ok: false, error: 'url, token, and a valid port are required.' });
+      return;
+    }
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('bridge URL must be http or https');
+      }
+      setPhoneBridge({
+        url: rawUrl,
+        token: bridgeToken,
+        port,
+        label: req.remoteDevice?.label,
+      });
+      res.json({ ok: true, bridge: { url: rawUrl, port } });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : 'Invalid bridge URL' });
+    }
+  });
+
+  router.post('/phone-bridge/unregister', requireRemoteAuth, (_req, res) => {
+    clearPhoneBridge();
+    res.json({ ok: true, bridge: null });
   });
 
   // Swap active control target between PC and Android Phone (live-synced across PC & Phone)

@@ -474,7 +474,66 @@ export function createOmniDeskMcpServer(
     },
   );
 
-  // 17. Android Phone Screen Capture (for AI phone self-control via USB / Wireless Debugging)
+  // 17. Typed Plan Execution (dependency-ordered ledger + deterministic assessment)
+    server.tool(
+      'run_plan',
+      'Execute a validated, dependency-ordered plan of up to 32 steps in one round-trip and return a ledger plus a deterministic assessment. Each step has id, tool, args, optional depends_on/label/expect/facts. Steps run through the same safety/arbiter gate as normal tools; a failed step stops unless stop_on_error is false. Requirements are satisfied only with a matching verified expectation; unknown evidence is never success.',
+      {
+        goal: z.string().optional().describe('Short goal label for the ledger.'),
+        steps: z
+          .array(
+            z.object({
+              id: z.string().min(1).max(64).describe('Stable step id used by depends_on/requirements.'),
+              tool: z.enum([
+                'observe_screen',
+                'get_desktop_state',
+                'compile_ui',
+                'find_element',
+                'smart_click',
+                'desktop_action',
+                'browser_cdp_control',
+                'clipboard_control',
+                'wait',
+              ]),
+              args: z.record(z.string(), z.unknown()).optional().describe('Arguments for the tool.'),
+              depends_on: z.array(z.string()).optional().describe('Step ids that must complete first.'),
+              label: z.string().optional().describe('Optional human-readable step label.'),
+              expect: expectSchema,
+              facts: z.array(z.string().max(500)).max(20).optional().describe('Facts to carry into the ledger.'),
+            }),
+          )
+          .min(1)
+          .max(32)
+          .describe('Plan steps (1 to 32).'),
+        requirements: z
+          .array(
+            z.object({
+              id: z.string().min(1),
+              text: z.string().min(1),
+              step_ids: z.array(z.string()).optional(),
+              expect: expectSchema,
+              required: z.boolean().optional().default(true),
+            }),
+          )
+          .optional()
+          .describe('Optional requirements to assess against the ledger.'),
+        final_expect: expectSchema,
+        stop_on_error: z.boolean().optional().default(true),
+        host_name: z.string().optional(),
+      },
+      async (args) => {
+        const result = await runtime.executeTool('run_plan', args, {
+          source: 'mcp_host',
+          hostName: getHostName(args.host_name),
+          mode: 'direct',
+        });
+        return {
+          content: [{ type: 'text', text: JSON.stringify(result) }],
+        };
+      },
+    );
+
+    // 18. Android Phone Screen Capture (for AI phone self-control via USB / Wireless Debugging)
   server.tool(
     'android_phone_screen',
     'Capture a fresh screenshot of the paired Android phone screen so you can inspect and control the phone directly.',

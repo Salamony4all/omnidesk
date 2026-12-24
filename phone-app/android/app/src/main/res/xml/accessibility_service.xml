@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeViewClicked|typeViewFocused|typeViewLongClicked|typeViewSelected|typeViewTextChanged|typeWindowContentChanged|typeWindowStateChanged|typeTouchInteractionStart|typeTouchInteractionEnd|typeViewAccessibilityFocused|typeViewAccessibilityFocusCleared"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:canPerformGestures="true"
+    android:canRetrieveWindowContent="true"
+    android:canRequestFilterKeyEvents="false"
+    android:canRequestTouchExplorationMode="false"
+    android:settingsActivity="io.github.kisara115522.diverelay.BridgeActivity" />

@@ -556,8 +556,10 @@ export interface WorkerSettings {
   localScreenBufferMaxFrames: number;
   coSupportCursor: boolean;
   autoCompactSessions: boolean;
-  hardStopped: boolean;
-  maxSteps: number;
+    hardStopped: boolean;
+    maxSteps: number;
+    /** When false, the run_plan tool is still advertised but returns a disabled result. */
+    planToolEnabled?: boolean;
   allowedLocalhostPorts: number[];
   voice: VoiceSettings;
   updates: UpdatePreferences;

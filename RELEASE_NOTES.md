@@ -1,4 +1,12 @@
-## OmniDesk MCP v1.8.0
+## OmniDesk MCP v1.9.0
+
+### Floating capsule fix, Phone Bridge onboarding, and Android 0.5.0 APK
+
+- **Floating capsule fixed:** minimizing now hides the main window before showing the pill; expanding restores a normal console-sized window instead of a broken 190×60 window.
+- **Phone Bridge with no developer options:** a dedicated Android screen enables accessibility, starts the local bridge, and copies its address/token. No USB debugging or wireless debugging is required. Phone Bridge is opened from the main app toolbar and is not a second launcher.
+- **Android 0.5.0 APK rebuilt:** debug and release APKs rebuilt; debug installs and launches on an emulator; release signed with the demo key and attached to this release.
+
+### Included from v1.8.0
 
 ### Installable Phone Remote App via QR, Control PC from Phone, Autonomous Phone Self-Control & Specialized Google Live / Computer Use Models
 
@@ -16,8 +24,8 @@
 
 ### Update on Windows
 
-**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup and displays an **Update available** banner in the Console (and in the Windows System Tray menu). Click **Download Update**, wait for download completion, then click **Restart & Install**—or check manually anytime in **Settings → Updates & Shell → Check Updates**. All settings, encrypted provider keys, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-1.8.0.exe`.
+**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup and displays an **Update available** banner in the Console (and in the Windows System Tray menu). Click **Download Update**, wait for download completion, then click **Restart & Install**—or check manually anytime in **Settings → Updates & Shell → Check Updates**. All settings, encrypted provider keys, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-1.9.0.exe`.
 
-**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-1.8.0.exe`.
+**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-1.9.0.exe`.
 
 **Verify checksums** — Compare SHA-256 hashes against `SHA256SUMS.txt` attached to this release.

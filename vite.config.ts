@@ -50,7 +50,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/**'],
           cleanupOutdatedCaches: true,
-          navigateFallbackDenylist: [/^\/api\//, /^\/mcp/, /^\/ws\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/mcp/, /^\/ws\//, /^\/capsule-overlay$/],
         },
         devOptions: {
           enabled: true,
