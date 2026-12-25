@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.11
+
+### Phone Home/Back control and safer failure handling (Android 0.5.11)
+
+- **Home, Back, Recents on the phone:** Phone Self-Control can now press HOME, BACK, RECENTS and NOTIFICATIONS through the accessibility service, so "go to my phone home screen" works. Install `OmniDeskPhone-0.5.11-omni-release.apk` to get the new `/key` bridge endpoint; older phone apps return a clear "update the phone app" message.
+- **No more false "unknown outcome" lockouts:** When the phone explicitly reports that an action failed, nothing was applied, so OmniDesk no longer blocks the following phone actions with `confirm_interrupted_action`. That guard still applies after a timeout or crash, when the outcome is truly unknown.
+- **Android 0.5.11 APKs:** The release includes `OmniDeskPhone-0.5.11-omni-release.apk` and `OmniDeskPhone-0.5.11-omni-debug.apk`. Pairing and authentication are unchanged.
+- **Updater feed:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.11.exe`, so installed v2.0.10 builds can fetch this release.
+
+### Included from v2.0.10
 ## OmniDesk MCP v2.0.10
 
 ### Pairing QR host fix and Android 0.5.10

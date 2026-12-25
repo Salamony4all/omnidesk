@@ -190,13 +190,36 @@ export class AndroidBridgeDriver {
           await this.call('/launch', { method: 'POST', body: JSON.stringify({ package: pkg.value }) });
           return { ok: true, action: 'launch_app', summary: `Launched ${pkg.value} on phone` };
         }
-        case 'key':
-          return {
-            ok: false,
-            action: 'key',
-            summary: 'Key events are not available on the accessibility bridge yet',
-            error: 'Use tap, swipe, type, or launch_app; key events need a separate input path.',
-          };
+        case 'key': {
+          const keyName = String(input.key ?? '').toUpperCase().replace(/^KEYCODE_/, '');
+          if (!['HOME', 'BACK', 'RECENTS', 'APP_SWITCH', 'NOTIFICATIONS'].includes(keyName)) {
+            return {
+              ok: false,
+              action: 'key',
+              summary: `Unsupported phone key "${input.key ?? ''}"`,
+              error: 'Supported keys: HOME, BACK, RECENTS, NOTIFICATIONS.',
+            };
+          }
+          try {
+            const sent = await this.call<{ result?: string }>('/key', {
+              method: 'POST',
+              body: JSON.stringify({ key: keyName }),
+            });
+            if (sent.result && sent.result !== 'key_sent') {
+              return { ok: false, action: 'key', summary: 'Phone key press did not complete', error: sent.result };
+            }
+            return { ok: true, action: 'key', summary: `Pressed ${keyName} on phone` };
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            const oldApp = /unknown endpoint|Unsupported phone bridge path|HTTP 404/i.test(message);
+            return {
+              ok: false,
+              action: 'key',
+              summary: 'Phone key press failed',
+              error: oldApp ? 'Update the OmniDesk Phone app to the latest version to use HOME/BACK/RECENTS.' : message,
+            };
+          }
+        }
         default:
           return { ok: false, action: input.action, summary: 'Unsupported action', error: 'Unsupported Android action.' };
       }

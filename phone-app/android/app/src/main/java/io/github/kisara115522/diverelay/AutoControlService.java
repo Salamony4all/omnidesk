@@ -368,6 +368,30 @@ public class AutoControlService extends AccessibilityService {
         return null;
     }
 
+    /** System navigation keys via accessibility global actions (HOME, BACK, RECENTS, NOTIFICATIONS). */
+    public String globalKey(String key) {
+        String k = key == null ? "" : key.trim().toUpperCase(java.util.Locale.ROOT).replace("KEYCODE_", "");
+        int action;
+        switch (k) {
+            case "HOME":
+                action = GLOBAL_ACTION_HOME;
+                break;
+            case "BACK":
+                action = GLOBAL_ACTION_BACK;
+                break;
+            case "RECENTS":
+            case "APP_SWITCH":
+                action = GLOBAL_ACTION_RECENTS;
+                break;
+            case "NOTIFICATIONS":
+                action = GLOBAL_ACTION_NOTIFICATIONS;
+                break;
+            default:
+                return "unsupported_key";
+        }
+        return performGlobalAction(action) ? "key_sent" : "key_failed";
+    }
+
     /** Launch an app by package name. */
     public String launch(String packageName) {
         if (packageName == null || packageName.isEmpty()) return "empty_package";

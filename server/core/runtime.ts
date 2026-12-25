@@ -120,7 +120,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.10';
+export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.11';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -240,7 +240,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.10 — Pairing QR drops a stopped Cloudflare host and uses the current PC address.',
+        'OmniDesk MCP v2.0.11 — Pairing QR drops a stopped Cloudflare host and uses the current PC address.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -2202,9 +2202,13 @@ export class OmniDeskRuntime extends EventEmitter {
                     : null;
             if (nodeAction) {
               if (nodeAction === 'set_value' && bound.password) {
+                this.interruptedActions.clear();
+                mutationStarted = false;
                 throw new Error('Refused to set a password field on the phone.');
               }
               if (nodeAction === 'set_value' && typeof args.text !== 'string') {
+                this.interruptedActions.clear();
+                mutationStarted = false;
                 throw new Error('set_value requires text.');
               }
               const nodeRes = await new AndroidBridgeDriver().performNodeAction({
@@ -2234,7 +2238,11 @@ export class OmniDeskRuntime extends EventEmitter {
               { action: 'tap', x: bound.x, y: bound.y },
               ctx.hostName || ctx.source,
             );
-            if (!focus.ok) throw new Error(focus.error || focus.summary);
+            if (!focus.ok) {
+              this.interruptedActions.clear();
+              mutationStarted = false;
+              throw new Error(focus.error || focus.summary);
+            }
           }
           const actionResult = await this.executeAndroidPhoneAction(
             {
@@ -2272,7 +2280,12 @@ export class OmniDeskRuntime extends EventEmitter {
             },
             ctx.hostName || ctx.source,
           );
-          if (!actionResult.ok) throw new Error(actionResult.error || actionResult.summary);
+          if (!actionResult.ok) {
+            // The bridge explicitly reported failure, so nothing was applied: do not block later actions.
+            this.interruptedActions.clear();
+            mutationStarted = false;
+            throw new Error(actionResult.error || actionResult.summary);
+          }
           this.interruptedActions.clear();
           result = {
             ...(actionResult as unknown as Record<string, unknown>),

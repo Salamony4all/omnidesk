@@ -316,6 +316,15 @@ public class PhoneBridgeService extends Service {
                     if (!ok) put(response, "error", result);
                     return response;
                 }
+                if ("POST".equals(method) && path.equals("/key")) {
+                    if (!AutoControlService.isEnabled()) return unavailable(response);
+                    String result = AutoControlService.get().globalKey(params.optString("key", ""));
+                    boolean ok = "key_sent".equals(result);
+                    put(response, "ok", ok);
+                    put(response, "result", result);
+                    if (!ok) put(response, "error", result);
+                    return response;
+                }
                 if ("POST".equals(method) && path.equals("/launch")) {
                     if (!AutoControlService.isEnabled()) return unavailable(response);
                     String pkg = params.optString("package", "");
