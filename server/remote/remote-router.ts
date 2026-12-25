@@ -6,7 +6,7 @@ import type { PairedRemoteDevice } from '../../shared/types.ts';
 import { normalizeControlTarget, parsePhoneControlPhrase, swapControlTarget } from '../../shared/phone-control-guard.ts';
 import { resolveAndroidAppPackage } from '../drivers/android-adb-driver.ts';
 import { clearPhoneBridge, setPhoneBridge } from './phone-bridge-registry.ts';
-import { listRemoteAgentModels, selectRemoteAgentModel } from './remote-models.ts';
+import { listRemoteAgentModels, selectRemoteAgentModel, selectRemoteLiveModel } from './remote-models.ts';
 
 interface AuthenticatedRemoteRequest extends Request {
   remoteDevice?: PairedRemoteDevice;
@@ -300,7 +300,7 @@ export function createRemoteControlRouter(
     });
   });
 
-  // Agent model list for the paired phone. Same provider-store models as the desktop.
+  // Chat models and Live API models for the paired phone. Same lists as the desktop header.
   router.get('/models', requireRemoteAuth, (_req, res) => {
     res.json({ ok: true, ...listRemoteAgentModels(runtime) });
   });
@@ -314,6 +314,19 @@ export function createRemoteControlRouter(
       res.status(400).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Could not change the model.',
+      });
+    }
+  });
+
+  // Change the Gemini Live voice model used by phone and desktop Live sessions.
+  router.post('/live-model', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    try {
+      const next = selectRemoteLiveModel(runtime, req.body?.selectedLiveModel);
+      res.json({ ok: true, ...next });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Could not change the Live model.',
       });
     }
   });

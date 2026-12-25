@@ -155,6 +155,10 @@ export function PhoneRemoteView() {
   const [remoteModels, setRemoteModels] = useState<
     Array<{ id: string; label: string; tags: string[] }>
   >([]);
+  const [remoteLiveModels, setRemoteLiveModels] = useState<
+    Array<{ id: string; label: string; tags: string[] }>
+  >([]);
+  const [activeLiveModel, setActiveLiveModel] = useState('gemini-4-live');
   const [modelProviderName, setModelProviderName] = useState('');
   const [modelBusy, setModelBusy] = useState(false);
   const [modelLoading, setModelLoading] = useState(false);
@@ -1419,6 +1423,10 @@ export function PhoneRemoteView() {
         return;
       }
       setRemoteModels(Array.isArray(data.models) ? data.models : []);
+      setRemoteLiveModels(Array.isArray(data.liveModels) ? data.liveModels : []);
+      if (typeof data.activeLiveModel === 'string' && data.activeLiveModel) {
+        setActiveLiveModel(data.activeLiveModel);
+      }
       setModelProviderName(typeof data.activeProviderName === 'string' ? data.activeProviderName : '');
       if (typeof data.activeModel === 'string') {
         setBoot((prev) =>
@@ -1456,6 +1464,10 @@ export function PhoneRemoteView() {
         return;
       }
       setRemoteModels(Array.isArray(data.models) ? data.models : remoteModels);
+      setRemoteLiveModels(Array.isArray(data.liveModels) ? data.liveModels : remoteLiveModels);
+      if (typeof data.activeLiveModel === 'string' && data.activeLiveModel) {
+        setActiveLiveModel(data.activeLiveModel);
+      }
       setBoot((prev) =>
         prev
           ? {
@@ -1466,6 +1478,33 @@ export function PhoneRemoteView() {
             }
           : prev,
       );
+      setModelMenuOpen(false);
+    } catch (err) {
+      if (err instanceof Error && err.message !== 'Unauthorized') {
+        setModelError(err.message);
+      }
+    } finally {
+      setModelBusy(false);
+    }
+  };
+
+  const handleSelectRemoteLiveModel = async (modelId: string) => {
+    if (!modelId || modelBusy) return;
+    setModelBusy(true);
+    setModelError(null);
+    try {
+      const res = await remoteFetch('/api/remote/live-model', {
+        method: 'POST',
+        body: JSON.stringify({ selectedLiveModel: modelId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setModelError(data.error || 'Could not change the Live model.');
+        return;
+      }
+      setRemoteModels(Array.isArray(data.models) ? data.models : remoteModels);
+      setRemoteLiveModels(Array.isArray(data.liveModels) ? data.liveModels : remoteLiveModels);
+      setActiveLiveModel(typeof data.activeLiveModel === 'string' ? data.activeLiveModel : modelId);
       setModelMenuOpen(false);
     } catch (err) {
       if (err instanceof Error && err.message !== 'Unauthorized') {
@@ -2627,6 +2666,9 @@ export function PhoneRemoteView() {
             <span className="block font-mono text-xs text-zinc-900 dark:text-zinc-100 truncate">
               {boot ? boot.activeModel || 'Choose model' : 'Connecting...'}
             </span>
+            <span className="block font-mono text-[10px] text-emerald-700 dark:text-emerald-400 truncate">
+              Live {activeLiveModel}
+            </span>
           </span>
           <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
         </button>
@@ -2654,7 +2696,7 @@ export function PhoneRemoteView() {
           )}
           {modelLoading ? (
             <div className="px-3.5 py-3 text-xs text-zinc-500">Loading models from the PC...</div>
-          ) : remoteModels.length === 0 && !modelError ? (
+          ) : remoteModels.length === 0 && remoteLiveModels.length === 0 && !modelError ? (
             <div className="px-3.5 py-3 text-xs text-zinc-500">
               No models loaded on the PC for this provider.
             </div>
@@ -2682,6 +2724,37 @@ export function PhoneRemoteView() {
                   </button>
                 );
               })}
+            </div>
+          )}
+          {remoteLiveModels.length > 0 && (
+            <div data-testid="remote-live-models-section">
+              <div className="px-3.5 py-2 text-[10px] font-medium uppercase tracking-wider text-emerald-700 dark:text-emerald-400 border-y border-zinc-100 dark:border-white/[0.06]">
+                Live API · Voice and Screen
+              </div>
+              <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]" role="listbox">
+                {remoteLiveModels.map((model) => {
+                  const selected = model.id === activeLiveModel;
+                  return (
+                    <button
+                      key={model.id}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      data-testid={`remote-live-model-${model.id}`}
+                      disabled={modelBusy}
+                      onClick={() => void handleSelectRemoteLiveModel(model.id)}
+                      className={`w-full px-3.5 py-2.5 text-left text-xs flex items-center justify-between gap-2 ${
+                        selected
+                          ? 'bg-emerald-50 text-zinc-950 dark:bg-emerald-500/[0.08] dark:text-white'
+                          : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <span className="font-mono text-[11px] truncate">{model.id}</span>
+                      {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
