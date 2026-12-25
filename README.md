@@ -1,4 +1,4 @@
-# OmniDesk MCP (v2.0.9)
+# OmniDesk MCP (v2.0.10)
 
 OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers from your PC or from the installable Phone Remote app (via QR code on Android/iPhone); toggle live between controlling your PC from your phone and autonomous Phone Self-Control; run voice commands (cloud, Hold-to-Talk, Live Mic, or optional local ASR); and stream your live desktop in 30–60 FPS WebRTC video over Wi-Fi, Tailscale, or Cloudflare HTTPS Tunnel.
 
@@ -6,9 +6,9 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and automatic updates | [**`OmniDesk-MCP-Setup-2.0.9.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.9/OmniDesk-MCP-Setup-2.0.9.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-2.0.9.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.9/OmniDesk-MCP-Portable-2.0.9.exe) |
-| **Checksums** | SHA-256 verification for Windows executables and Android APKs | [**`SHA256SUMS.txt`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.9/SHA256SUMS.txt) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and automatic updates | [**`OmniDesk-MCP-Setup-2.0.10.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.10/OmniDesk-MCP-Setup-2.0.10.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-2.0.10.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.10/OmniDesk-MCP-Portable-2.0.10.exe) |
+| **Checksums** | SHA-256 verification for Windows executables and Android APKs | [**`SHA256SUMS.txt`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.10/SHA256SUMS.txt) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -29,14 +29,19 @@ Use this when you want a fresh PC app and a fresh phone app.
 
 1. Close OmniDesk on the PC. Uninstall **OmniDesk MCP** from Windows Settings → Apps.
 2. To clear saved settings, pairing, and provider keys, delete `%APPDATA%\OmniDesk MCP\` after the uninstall. Skip this step if you want the new installer to keep those files.
-3. Install [**`OmniDesk-MCP-Setup-2.0.9.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.9/OmniDesk-MCP-Setup-2.0.9.exe). On the SmartScreen prompt, click **More info → Run anyway**.
-4. On the phone, uninstall **OmniDesk Phone**, then install [**`OmniDeskPhone-0.5.9-omni-release.apk`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.9/OmniDeskPhone-0.5.9-omni-release.apk). Allow installs from the file manager if Android asks.
+3. Install [**`OmniDesk-MCP-Setup-2.0.10.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.10/OmniDesk-MCP-Setup-2.0.10.exe). On the SmartScreen prompt, click **More info → Run anyway**.
+4. On the phone, uninstall **OmniDesk Phone**, then install [**`OmniDeskPhone-0.5.10-omni-release.apk`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.10/OmniDeskPhone-0.5.10-omni-release.apk). Allow installs from the file manager if Android asks.
 5. Open OmniDesk on the PC, turn on **Connect → Phone Remote**, and scan the new pairing QR. On the phone, enable **Accessibility → OmniDesk** when the app asks. Developer options and wireless debugging are not required.
 6. Tap the target switch so it says **Phone**, or say **Hey Omni** or **switch to phone**. Commands then control the phone itself. Say **switch to PC** to control the computer again.
 7. Tap **Live Mic** or hold **Hold to Talk**. Gemini Live starts with spoken replies on, and a small movable meter shows both your voice and the AI voice. Drag the meter to move it, or tap it to mute or unmute Gemini.
 8. Open the phone model menu and pick a **Live API** model such as `gemini-4-live`. That choice is separate from the chat model. Stop and start the mic so the next Live session uses the new model.
 
 An in-place update keeps settings. A clean reinstall after deleting the app data folder starts unpaired, with no saved keys.
+
+## What's New in v2.0.10
+
+- **Pairing QR uses a live PC address.** After a Cloudflare tunnel stops, Phone Remote drops the old tunnel hostname. The QR uses the current Wi-Fi address or a newly started tunnel, so the phone does not fail with Unable to resolve host.
+- **Android 0.5.10 APKs.** Debug and release APKs are attached to this release. Connect → Phone Remote downloads `OmniDeskPhone-0.5.10-omni-release.apk`. Pairing and remote authentication stay the same.
 
 ## What's New in v2.0.9
 
@@ -112,10 +117,10 @@ An in-place update keeps settings. A clean reinstall after deleting the app data
 
 | Artifact | Install | Notes |
 | --- | --- | --- |
-| **Release APK** | [`OmniDeskPhone-0.5.9-omni-release.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.9/OmniDeskPhone-0.5.9-omni-release.apk) | Signed demo key; LAN HTTP and HTTPS tunnel pairing |
-| **Debug APK** | [`OmniDeskPhone-0.5.9-omni-debug.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.9/OmniDeskPhone-0.5.9-omni-debug.apk) | Allows cleartext LAN HTTP for trusted-LAN testing |
+| **Release APK** | [`OmniDeskPhone-0.5.10-omni-release.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.10/OmniDeskPhone-0.5.10-omni-release.apk) | Signed demo key; LAN HTTP and HTTPS tunnel pairing |
+| **Debug APK** | [`OmniDeskPhone-0.5.10-omni-debug.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.10/OmniDeskPhone-0.5.10-omni-debug.apk) | Allows cleartext LAN HTTP for trusted-LAN testing |
 
-Install with a file manager (allow unknown sources) or `adb install -r <apk>`. For a clean phone reinstall, uninstall the old OmniDesk Phone first, then install the 0.5.9 release APK and pair again. Enable **Accessibility → OmniDesk** only when the phone asks. Developer options and wireless debugging are not required. Pair with the PC under **Connect → Phone Remote**. Scan QR opens the phone camera. The pairing QR includes the PC address, the pairing token, and the 6-digit code. After pairing, the phone keeps the session code and does not ask for it again. The phone tries the LAN address first and the HTTPS tunnel second when the pairing QR includes both. Opening OmniDesk Phone listens once, then turns the microphone off. Tap **Phone**, or say **Hey Omni** or **switch to phone**, to control the phone itself. Live Mic and Hold to Talk start Gemini Live with spoken replies, and the movable meter shows both voices. The phone model menu lists Gemini Live models separately from chat models. A later phone update downloads the APK, and Android still asks for one **UPDATE** tap. The APK is attached to the v2.0.9 GitHub release, and Connect → Phone Remote offers the same release APK with a download button and QR code.
+Install with a file manager (allow unknown sources) or `adb install -r <apk>`. For a clean phone reinstall, uninstall the old OmniDesk Phone first, then install the 0.5.10 release APK and pair again. Enable **Accessibility → OmniDesk** only when the phone asks. Developer options and wireless debugging are not required. Pair with the PC under **Connect → Phone Remote**. Scan QR opens the phone camera. The pairing QR includes the PC address, the pairing token, and the 6-digit code. After pairing, the phone keeps the session code and does not ask for it again. The phone tries the LAN address first and the HTTPS tunnel second when the pairing QR includes both. Opening OmniDesk Phone listens once, then turns the microphone off. Tap **Phone**, or say **Hey Omni** or **switch to phone**, to control the phone itself. Live Mic and Hold to Talk start Gemini Live with spoken replies, and the movable meter shows both voices. The phone model menu lists Gemini Live models separately from chat models. A later phone update downloads the APK, and Android still asks for one **UPDATE** tap. The APK is attached to the v2.0.10 GitHub release, and Connect → Phone Remote offers the same release APK with a download button and QR code.
 
 ## What's New in v1.8.0
 
@@ -173,4 +178,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v2.0.9`. The Windows release workflow publishes both executables, the installer blockmap, `latest.yml`, both Android APKs from `phone-app/release-assets`, and `SHA256SUMS.txt` to GitHub Releases so existing Windows installs auto-detect and auto-update on startup. Verify that `latest.yml` names `OmniDesk-MCP-Setup-2.0.9.exe` and that `SHA256SUMS.txt` includes the APK filenames.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v2.0.10`. The Windows release workflow publishes both executables, the installer blockmap, `latest.yml`, both Android APKs from `phone-app/release-assets`, and `SHA256SUMS.txt` to GitHub Releases so existing Windows installs auto-detect and auto-update on startup. Verify that `latest.yml` names `OmniDesk-MCP-Setup-2.0.10.exe` and that `SHA256SUMS.txt` includes the APK filenames.

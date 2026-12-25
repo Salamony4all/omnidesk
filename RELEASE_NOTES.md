@@ -1,3 +1,15 @@
+## OmniDesk MCP v2.0.10
+
+### Pairing QR host fix and Android 0.5.10
+
+- **Pairing QR uses a live PC address:** After a Cloudflare tunnel stops, Phone Remote drops the old tunnel hostname. The QR uses the current Wi-Fi address or a newly started tunnel.
+- **Unable to resolve host:** The phone no longer receives a pairing QR whose host is a stopped `trycloudflare.com` name.
+- **Clean reinstall:** Uninstall OmniDesk MCP on the PC and OmniDesk Phone on the phone, then install `OmniDesk-MCP-Setup-2.0.10.exe` and `OmniDeskPhone-0.5.10-omni-release.apk`. Delete `%APPDATA%\OmniDesk MCP\` only if you want settings, pairing, and provider keys cleared. Pair again from **Connect → Phone Remote**.
+- **Android 0.5.10 APKs:** The v2.0.10 release includes `OmniDeskPhone-0.5.10-omni-release.apk` and `OmniDeskPhone-0.5.10-omni-debug.apk`. Connect → Phone Remote downloads the 0.5.10 release APK. Pairing and remote authentication stay the same.
+- **Updater feed:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.10.exe`, so installed v2.0.9 builds can fetch this release.
+
+### Included from v2.0.9
+
 ## OmniDesk MCP v2.0.9
 
 ### Phone Live models, snapshot-bound actions, and Android 0.5.9
