@@ -229,7 +229,7 @@ export class CloudflareTunnelManager extends EventEmitter {
           redirect: 'manual',
           signal: abortController.signal,
           headers: {
-            'User-Agent': 'OmniDesk-MCP/2.0.6',
+            'User-Agent': 'OmniDesk-MCP/2.0.7',
           },
         });
         if (res.status >= 300 && res.status < 400) {

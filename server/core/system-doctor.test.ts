@@ -158,7 +158,7 @@ function createBaseInputs(): SystemDoctorInputs {
   };
 
   return {
-    version: '2.0.6',
+    version: '2.0.7',
     environment: 'packaged-exe' as const,
     platform: 'win32',
     httpPort: 3840,
