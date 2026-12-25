@@ -59,6 +59,7 @@ const PHONE_BRIDGE_PATHS = new Set([
   '/swipe',
   '/type',
   '/launch',
+  '/node_action',
 ]);
 
 /**

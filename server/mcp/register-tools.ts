@@ -545,8 +545,11 @@ export function createOmniDeskMcpServer(
     // 18. Android Phone Screen Capture (for AI phone self-control via USB / Wireless Debugging)
   server.tool(
     'android_phone_screen',
-    'Capture a fresh screenshot of the paired Android phone screen so you can inspect and control the phone directly.',
+    'Read the paired Android phone screen as a snapshot with stable ph_NN element IDs. Use query, offset, and limit to page a large control list. Actions should use that snapshot while it is still fresh.',
     {
+      query: z.string().optional().describe('Optional filter applied before paging'),
+      offset: z.number().int().min(0).optional(),
+      limit: z.number().int().min(1).max(200).optional(),
       host_name: z.string().optional(),
     },
     async (args) => {
@@ -573,7 +576,10 @@ export function createOmniDeskMcpServer(
     'android_phone_action',
     'Execute a control action on the paired Android phone (tap, long_press, swipe, key, type, or launch_app by app name or package ID). Coordinates use 0..1000 normalized phone screen space.',
     {
-      action: z.enum(['tap', 'long_press', 'swipe', 'key', 'type', 'launch_app']),
+      action: z.enum(['tap', 'long_press', 'swipe', 'key', 'type', 'launch_app', 'set_value']),
+      element_id: z.string().optional().describe('Compiled phone element_id from the latest phone snapshot, e.g. ph_01'),
+      label: z.string().optional().describe('Visible phone control label when element_id is omitted'),
+      snapshot_id: z.string().optional().describe('Phone snapshot that produced element_id. Stale snapshots are refused.'),
       x: z.number().min(0).max(1000).optional(),
       y: z.number().min(0).max(1000).optional(),
       to_x: z.number().min(0).max(1000).optional(),

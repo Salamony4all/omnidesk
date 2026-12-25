@@ -496,6 +496,29 @@ export class AndroidAdbDriver {
     }
   }
 
+  async dumpUiXml(): Promise<{ ok: true; xml: string } | { ok: false; error: string }> {
+    const status = await this.getStatus();
+    if (!status.adbAvailable || !status.adbPath) {
+      return { ok: false, error: status.lastError || 'adb not found on this PC.' };
+    }
+    if (!status.connected || !status.activeSerial) {
+      return { ok: false, error: 'No Android device connected. Connect via USB or Wireless Debugging first.' };
+    }
+    const serial = status.activeSerial;
+    const dumpPath = '/data/local/tmp/omnidesk-ui.xml';
+    try {
+      await this.execFn(status.adbPath, ['-s', serial, 'shell', 'uiautomator', 'dump', dumpPath], 8000);
+      const { stdout } = await this.execFn(status.adbPath, ['-s', serial, 'exec-out', 'cat', dumpPath], 8000);
+      const xml = stdout.toString('utf8');
+      if (!xml.includes('<node')) return { ok: false, error: 'Android UI dump returned no controls.' };
+      return { ok: true, xml };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to read the Android UI tree.';
+      this.lastError = msg;
+      return { ok: false, error: msg };
+    }
+  }
+
   async executeAction(input: AndroidPhoneActionInput): Promise<AndroidPhoneActionResult> {
     const status = await this.getStatus();
     if (!status.adbAvailable || !status.adbPath) {

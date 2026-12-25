@@ -100,6 +100,18 @@ import {
 } from './observation-guard.ts';
 import { IdempotencyStore, hashIdempotencyBody } from './idempotency-store.ts';
 import { InterruptedActionStore } from './interrupted-action.ts';
+import {
+  assertPhoneElementStillActionable,
+  assertPhoneSnapshotFresh,
+  compilePhoneSnapshot,
+  findPhoneElement,
+  nodesFromBridgePayload,
+  pagePhoneSnapshot,
+  parseUiAutomatorXml,
+  PhoneSnapshotStore,
+  type PhoneCompiledElement,
+  type PhoneCompiledSnapshot,
+} from './phone-observation.ts';
 
 export interface DesktopUpdateHandlers {
   checkNow: () => Promise<void>;
@@ -176,6 +188,7 @@ export class OmniDeskRuntime extends EventEmitter {
   private lastVerification: VerificationOutcome | null = null;
   private readonly idempotency = new IdempotencyStore();
   private readonly interruptedActions = new InterruptedActionStore();
+  private readonly phoneSnapshots = new PhoneSnapshotStore();
   private lastPlanRecords: PlanStepRecord[] = [];
   private updateState: UpdateState;
   private desktopUpdateHandlers: DesktopUpdateHandlers | null = null;
@@ -1376,7 +1389,11 @@ export class OmniDeskRuntime extends EventEmitter {
       }
     }
 
-    if (this.activeControlTarget === 'phone' && isPcControlTool(toolName)) {
+    const phoneSnapshotInspect =
+      toolName === 'inspect_element' &&
+      typeof args.snapshot_id === 'string' &&
+      args.snapshot_id.startsWith('psnap_');
+    if (this.activeControlTarget === 'phone' && isPcControlTool(toolName) && !phoneSnapshotInspect) {
       const reason =
         'Control is on the phone. This action would control the PC, so it was blocked. Switch back to PC to control the computer.';
       return this.recordAndThrowBlocked(toolName, args, ctx, 'assistant', Date.now(), reason);
@@ -2159,67 +2176,71 @@ export class OmniDeskRuntime extends EventEmitter {
           break;
         }
         case 'android_phone_screen': {
-          const phoneControl = await this.refreshPhoneControlStatus();
-          const adb = this.androidDriver.getCachedStatus();
-          if (adb.connected) {
-            const cap = await this.androidDriver.captureScreenPng();
-            if (cap.ok) {
-              result = {
-                ok: true,
-                mimeType: 'image/png',
-                width: cap.width,
-                height: cap.height,
-                screenshotDataUrl: `data:image/png;base64,${cap.png.toString('base64')}`,
-                summary: `Captured Android phone screen (${cap.width}x${cap.height}).`,
-              };
-              break;
-            }
-          }
-          if (phoneControl.bridgeRegistered || getPhoneBridge()) {
-            const ui = await new AndroidBridgeDriver().captureUi();
-            if (ui.ok) {
-              const tree = ui.tree.slice(0, 8000);
-              result = {
-                ok: true,
-                source: 'phone_bridge',
-                width: ui.width,
-                height: ui.height,
-                activeApp: ui.activeApp,
-                uiTree: tree,
-                summary: ui.activeApp
-                  ? `The phone is showing ${ui.activeApp}.`
-                  : 'Read the current phone screen through the OmniDesk phone bridge.',
-              };
-              break;
-            }
-            result = {
-              ok: false,
-              error: ui.error || phoneControl.message,
-              nextStep: phoneControl.nextStep,
-            };
-            break;
-          }
-          result = {
-            ok: false,
-            error: phoneControl.message,
-            nextStep: phoneControl.nextStep,
-          };
+          const observed = await this.observePhoneScreen(args);
+          result = observed;
           break;
         }
         case 'android_phone_action': {
           const rawAction = String(args.action || '');
-          const allowedActions = new Set(['tap', 'long_press', 'swipe', 'key', 'type', 'launch_app']);
+          const allowedActions = new Set(['tap', 'long_press', 'swipe', 'key', 'type', 'launch_app', 'set_value']);
           if (!allowedActions.has(rawAction)) {
             result = { ok: false, error: `Unsupported Android action: ${rawAction}` };
             break;
           }
+          const bound = await this.bindPhoneAction(args, rawAction);
+          const actionName = rawAction === 'set_value' ? 'type' : rawAction;
           mutationStarted = true;
           this.interruptedActions.begin('android_phone_action', rawAction);
+          if (bound && getPhoneBridge()) {
+            const nodeAction =
+              rawAction === 'tap' && bound.actions.includes('click')
+                ? 'click'
+                : rawAction === 'long_press' && bound.actions.includes('long_press')
+                  ? 'long_press'
+                  : (rawAction === 'type' || rawAction === 'set_value') && bound.actions.includes('set_value')
+                    ? 'set_value'
+                    : null;
+            if (nodeAction) {
+              if (nodeAction === 'set_value' && bound.password) {
+                throw new Error('Refused to set a password field on the phone.');
+              }
+              if (nodeAction === 'set_value' && typeof args.text !== 'string') {
+                throw new Error('set_value requires text.');
+              }
+              const nodeRes = await new AndroidBridgeDriver().performNodeAction({
+                action: nodeAction,
+                name: bound.rawName,
+                className: bound.className,
+                x: bound.bounds.x,
+                y: bound.bounds.y,
+                text: typeof args.text === 'string' ? args.text : undefined,
+              });
+              if (nodeRes.ok) {
+                this.interruptedActions.clear();
+                result = {
+                  ok: true,
+                  action: rawAction,
+                  summary: nodeRes.summary,
+                  element_id: bound.element_id,
+                  snapshot_id: bound.snapshot_id,
+                  execution_status: 'dispatched',
+                };
+                break;
+              }
+            }
+          }
+          if ((rawAction === 'type' || rawAction === 'set_value') && bound) {
+            const focus = await this.executeAndroidPhoneAction(
+              { action: 'tap', x: bound.x, y: bound.y },
+              ctx.hostName || ctx.source,
+            );
+            if (!focus.ok) throw new Error(focus.error || focus.summary);
+          }
           const actionResult = await this.executeAndroidPhoneAction(
             {
-              action: rawAction as 'tap' | 'long_press' | 'swipe' | 'key' | 'type' | 'launch_app',
-              x: typeof args.x === 'number' ? args.x : undefined,
-              y: typeof args.y === 'number' ? args.y : undefined,
+              action: actionName as 'tap' | 'long_press' | 'swipe' | 'key' | 'type' | 'launch_app',
+              x: bound?.x ?? (typeof args.x === 'number' ? args.x : undefined),
+              y: bound?.y ?? (typeof args.y === 'number' ? args.y : undefined),
               toX:
                 typeof args.to_x === 'number'
                   ? args.to_x
@@ -2251,8 +2272,13 @@ export class OmniDeskRuntime extends EventEmitter {
             },
             ctx.hostName || ctx.source,
           );
+          if (!actionResult.ok) throw new Error(actionResult.error || actionResult.summary);
           this.interruptedActions.clear();
-          result = { ...(actionResult as unknown as Record<string, unknown>), execution_status: 'dispatched' };
+          result = {
+            ...(actionResult as unknown as Record<string, unknown>),
+            ...(bound ? { element_id: bound.element_id, snapshot_id: bound.snapshot_id } : {}),
+            execution_status: 'dispatched',
+          };
           break;
         }
         case 'run_command': {
@@ -2319,8 +2345,18 @@ export class OmniDeskRuntime extends EventEmitter {
         }
         case 'inspect_element': {
           const snapshotId = String(args.snapshot_id || '');
-          const compiled = assertSnapshotFresh(this.uiCompiler.getSnapshotById(snapshotId), snapshotId);
           const elementId = String(args.element_id || '');
+          if (snapshotId.startsWith('psnap_') || elementId.startsWith('ph_')) {
+            const phone = assertPhoneSnapshotFresh(this.phoneSnapshots.get(snapshotId), snapshotId);
+            const element = phone.elements.find((item) => item.element_id === elementId) ?? null;
+            result = {
+              ok: Boolean(element),
+              snapshot_id: phone.snapshot_id,
+              element,
+            };
+            break;
+          }
+          const compiled = assertSnapshotFresh(this.uiCompiler.getSnapshotById(snapshotId), snapshotId);
           const element = compiled.elements.find((item) => item.element_id === elementId) ?? null;
           result = {
             ok: Boolean(element),
@@ -2514,6 +2550,133 @@ export class OmniDeskRuntime extends EventEmitter {
       return compiled;
     }
     return last;
+  }
+
+  private async observePhoneScreen(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const phoneControl = await this.refreshPhoneControlStatus();
+    const adb = this.androidDriver.getCachedStatus();
+    let screenshot: Record<string, unknown> | null = null;
+    if (adb.connected) {
+      const cap = await this.androidDriver.captureScreenPng();
+      if (cap.ok) {
+        screenshot = {
+          mimeType: 'image/png',
+          width: cap.width,
+          height: cap.height,
+          screenshotDataUrl: `data:image/png;base64,${cap.png.toString('base64')}`,
+        };
+      }
+    }
+
+    let compiled: PhoneCompiledSnapshot | null = null;
+    let tree = '';
+    if (phoneControl.bridgeRegistered || getPhoneBridge()) {
+      const ui = await new AndroidBridgeDriver().captureUi();
+      if (ui.ok) {
+        tree = ui.tree.slice(0, 8000);
+        compiled = this.phoneSnapshots.remember(
+          compilePhoneSnapshot({
+            nodes: nodesFromBridgePayload(ui),
+            activeApp: ui.activeApp,
+            width: ui.width,
+            height: ui.height,
+            source: 'phone_bridge',
+          }),
+        );
+      } else if (!screenshot && !adb.connected) {
+        return {
+          ok: false,
+          error: ui.error || phoneControl.message,
+          nextStep: phoneControl.nextStep,
+        };
+      }
+    }
+    if (!compiled && adb.connected) {
+      const dump = await this.androidDriver.dumpUiXml();
+      if (dump.ok) {
+        const width = typeof screenshot?.width === 'number' ? screenshot.width : 1080;
+        const height = typeof screenshot?.height === 'number' ? screenshot.height : 2400;
+        compiled = this.phoneSnapshots.remember(
+          compilePhoneSnapshot({
+            nodes: parseUiAutomatorXml(dump.xml),
+            activeApp: null,
+            width,
+            height,
+            source: 'adb',
+          }),
+        );
+      }
+    }
+    if (!compiled && !screenshot) {
+      return {
+        ok: false,
+        error: phoneControl.message,
+        nextStep: phoneControl.nextStep,
+      };
+    }
+    const page = compiled
+      ? pagePhoneSnapshot(compiled, {
+          query: typeof args.query === 'string' ? args.query : undefined,
+          offset: typeof args.offset === 'number' ? args.offset : undefined,
+          limit: typeof args.limit === 'number' ? args.limit : undefined,
+        })
+      : null;
+    return {
+      ok: true,
+      ...(screenshot ?? {}),
+      source: compiled?.source ?? 'adb',
+      width: compiled?.width ?? screenshot?.width,
+      height: compiled?.height ?? screenshot?.height,
+      activeApp: compiled?.activeApp ?? phoneControl.activeApp,
+      ...(page
+        ? {
+            snapshot_id: page.snapshot_id,
+            elements: page.elements,
+            totalElements: page.totalElements,
+            offset: page.offset,
+            limit: page.limit,
+            complete: page.complete,
+          }
+        : {}),
+      ...(tree ? { uiTree: tree } : {}),
+      summary: page
+        ? `Read ${page.totalElements ?? page.elements.length} phone controls (${page.snapshot_id}).`
+        : `Captured Android phone screen (${screenshot?.width}x${screenshot?.height}).`,
+    };
+  }
+
+  private async bindPhoneAction(
+    args: Record<string, unknown>,
+    rawAction: string,
+  ): Promise<PhoneCompiledElement | null> {
+    const elementId = typeof args.element_id === 'string' ? args.element_id.trim() : '';
+    const label = typeof args.label === 'string' ? args.label.trim() : '';
+    const snapshotId = typeof args.snapshot_id === 'string' ? args.snapshot_id.trim() : '';
+    const needsElement = rawAction === 'set_value' || Boolean(elementId || label);
+    if (!needsElement && !snapshotId) return null;
+    if (snapshotId) assertPhoneSnapshotFresh(this.phoneSnapshots.get(snapshotId), snapshotId);
+    if (!needsElement) return null;
+
+    let snapshot = snapshotId
+      ? this.phoneSnapshots.get(snapshotId)
+      : this.phoneSnapshots.getLast();
+    const stale =
+      !snapshot || Date.now() - Date.parse(snapshot.timestamp) > 30_000;
+    if (!snapshotId && (!snapshot || stale)) {
+      await this.observePhoneScreen({});
+      snapshot = this.phoneSnapshots.getLast();
+    }
+    if (!snapshot) throw new Error('Read the phone screen before acting on a phone control.');
+    const found = findPhoneElement(snapshot, elementId || label);
+    if (!found) {
+      throw new Error(`Phone element "${elementId || label}" was not found in ${snapshot.snapshot_id}.`);
+    }
+    const observed = await this.observePhoneScreen({});
+    const live = this.phoneSnapshots.getLast();
+    if (observed.ok === false || !live || live.snapshot_id === snapshot.snapshot_id) {
+      throw new Error('Unable to re-read the phone screen before acting.');
+    }
+    return assertPhoneElementStillActionable(found, live);
   }
 
   private async preflightCompiledElement(
@@ -3168,6 +3331,8 @@ export class OmniDeskRuntime extends EventEmitter {
                 width: phoneW,
                 height: phoneH,
                 ...(typeof rawPhone.activeApp === 'string' ? { activeApp: rawPhone.activeApp } : {}),
+                ...(typeof rawPhone.snapshot_id === 'string' ? { snapshot_id: rawPhone.snapshot_id } : {}),
+                ...(Array.isArray(rawPhone.elements) ? { elements: rawPhone.elements.slice(0, 40) } : {}),
                 ...(typeof rawPhone.uiTree === 'string' ? { uiTree: rawPhone.uiTree } : {}),
                 ...(typeof rawPhone.error === 'string' ? { error: rawPhone.error } : {}),
                 ...(typeof rawPhone.nextStep === 'string' ? { nextStep: rawPhone.nextStep } : {}),

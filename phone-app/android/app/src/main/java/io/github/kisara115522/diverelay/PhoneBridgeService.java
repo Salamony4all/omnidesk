@@ -261,6 +261,7 @@ public class PhoneBridgeService extends Service {
                     }
                     put(response, "ok", true);
                     put(response, "tree", AutoControlService.get().uiTree());
+                    put(response, "nodes", AutoControlService.get().uiNodes());
                     String active = AutoControlService.activePackage();
                     if (active != null) put(response, "activeApp", active);
                     return response;
@@ -298,6 +299,21 @@ public class PhoneBridgeService extends Service {
                     String text = params.optString("text", "");
                     put(response, "ok", true);
                     put(response, "result", AutoControlService.get().type(text));
+                    return response;
+                }
+                if ("POST".equals(method) && path.equals("/node_action")) {
+                    if (!AutoControlService.isEnabled()) return unavailable(response);
+                    String action = params.optString("action", "");
+                    String name = params.optString("name", "");
+                    String className = params.optString("class_name", "");
+                    int x = params.optInt("x", 0);
+                    int y = params.optInt("y", 0);
+                    String text = params.optString("text", "");
+                    String result = AutoControlService.get().nodeAction(action, name, className, x, y, text);
+                    boolean ok = "clicked".equals(result) || "long_clicked".equals(result) || "typed".equals(result);
+                    put(response, "ok", ok);
+                    put(response, "result", result);
+                    if (!ok) put(response, "error", result);
                     return response;
                 }
                 if ("POST".equals(method) && path.equals("/launch")) {

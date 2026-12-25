@@ -277,10 +277,12 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
       name: 'android_phone_screen',
       behavior: Behavior.NON_BLOCKING,
       description:
-        'Capture the paired Android phone screen when controlling the phone itself.',
+        'Read the paired Android phone as a snapshot with ph_NN controls when controlling the phone itself.',
       parameters: {
         type: Type.OBJECT,
-        properties: {},
+        properties: {
+          query: { type: Type.STRING, description: 'Optional filter for phone controls.' },
+        },
       },
     },
     {
@@ -293,8 +295,11 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
         properties: {
           action: {
             type: Type.STRING,
-            description: 'One of: tap, long_press, swipe, key, type, launch_app.',
+            description: 'One of: tap, long_press, swipe, key, type, launch_app, set_value.',
           },
+          element_id: { type: Type.STRING, description: 'Compiled phone element_id, e.g. ph_01.' },
+          label: { type: Type.STRING, description: 'Visible phone control label.' },
+          snapshot_id: { type: Type.STRING, description: 'Phone snapshot that produced the element.' },
           x: { type: Type.NUMBER, description: 'Normalized 0..1000 X coordinate.' },
           y: { type: Type.NUMBER, description: 'Normalized 0..1000 Y coordinate.' },
           to_x: { type: Type.NUMBER, description: 'Normalized 0..1000 swipe destination X.' },

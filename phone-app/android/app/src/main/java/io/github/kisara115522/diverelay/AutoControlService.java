@@ -13,7 +13,12 @@ import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -75,6 +80,15 @@ public class AutoControlService extends AccessibilityService {
         return sb.toString();
     }
 
+    public JSONArray uiNodes() {
+        JSONArray nodes = new JSONArray();
+        AccessibilityNodeInfo root = rootNode();
+        if (root == null) return nodes;
+        collect(root, nodes, 0);
+        root.recycle();
+        return nodes;
+    }
+
     private AccessibilityNodeInfo rootNode() {
         try {
             Method m = AccessibilityService.class.getMethod("getRootInActiveWindow");
@@ -119,16 +133,125 @@ public class AutoControlService extends AccessibilityService {
                 .append(" pkg=").append(node.getPackageName())
                 .append(" cls=").append(node.getClassName())
                 .append(" id=").append(node.getViewIdResourceName())
-                .append(" text=").append(node.getText())
+                .append(" text=").append(node.isPassword() ? "" : node.getText())
                 .append(" desc=").append(node.getContentDescription())
                 .append(" bounds=").append(bounds)
                 .append(" clickable=").append(node.isClickable())
                 .append(" focusable=").append(node.isFocusable())
+                .append(" password=").append(node.isPassword())
+                .append(" editable=").append(node.isEditable())
+                .append(" longclickable=").append(node.isLongClickable())
+                .append(" scrollable=").append(node.isScrollable())
                 .append('\n');
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
                 append(child, sb, depth + 1);
+                child.recycle();
+            }
+        }
+    }
+
+    private void collect(AccessibilityNodeInfo node, JSONArray nodes, int depth) {
+        if (node == null || depth > 24 || nodes.length() >= 200) return;
+        Rect bounds = boundsOf(node);
+        boolean password = node.isPassword();
+        String text = password ? "" : String.valueOf(node.getText() == null ? "" : node.getText());
+        String desc = node.getContentDescription() == null ? "" : node.getContentDescription().toString();
+        String viewId = node.getViewIdResourceName() == null ? "" : node.getViewIdResourceName();
+        boolean useful = bounds.width() > 0 && bounds.height() > 0 && (
+                text.length() > 0 || desc.length() > 0 || viewId.length() > 0
+                        || node.isClickable() || node.isEditable() || node.isLongClickable());
+        if (useful) {
+            try {
+                JSONObject item = new JSONObject();
+                item.put("text", text);
+                item.put("desc", desc);
+                item.put("viewId", viewId);
+                item.put("className", node.getClassName() == null ? "" : node.getClassName().toString());
+                JSONObject box = new JSONObject();
+                box.put("x", bounds.left);
+                box.put("y", bounds.top);
+                box.put("width", bounds.width());
+                box.put("height", bounds.height());
+                item.put("bounds", box);
+                item.put("clickable", node.isClickable());
+                item.put("longClickable", node.isLongClickable());
+                item.put("editable", node.isEditable());
+                item.put("scrollable", node.isScrollable());
+                item.put("password", password);
+                item.put("enabled", node.isEnabled());
+                nodes.put(item);
+            } catch (Exception ignored) {
+            }
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                collect(child, nodes, depth + 1);
+                child.recycle();
+            }
+        }
+    }
+
+    public String nodeAction(String action, String name, String className, int x, int y, String text) {
+        AccessibilityNodeInfo root = rootNode();
+        if (root == null) return "no_window";
+        List<AccessibilityNodeInfo> matches = new ArrayList<AccessibilityNodeInfo>();
+        findMatches(root, name, className, x, y, matches);
+        root.recycle();
+        if (matches.size() != 1) {
+            for (AccessibilityNodeInfo match : matches) match.recycle();
+            return "match_not_unique";
+        }
+        AccessibilityNodeInfo target = matches.get(0);
+        try {
+            if ("set_value".equals(action)) {
+                if (target.isPassword()) return "password_refused";
+                Bundle args = new Bundle();
+                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text == null ? "" : text);
+                boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                return ok ? "typed" : "set_text_failed";
+            }
+            if ("long_press".equals(action)) {
+                boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK);
+                return ok ? "long_clicked" : "long_click_failed";
+            }
+            if ("click".equals(action)) {
+                boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                return ok ? "clicked" : "click_failed";
+            }
+            return "unsupported_action";
+        } finally {
+            target.recycle();
+        }
+    }
+
+    private void findMatches(
+            AccessibilityNodeInfo node,
+            String name,
+            String className,
+            int x,
+            int y,
+            List<AccessibilityNodeInfo> matches
+    ) {
+        if (node == null) return;
+        String text = node.getText() == null ? "" : node.getText().toString();
+        String desc = node.getContentDescription() == null ? "" : node.getContentDescription().toString();
+        String viewId = node.getViewIdResourceName() == null ? "" : node.getViewIdResourceName();
+        String label = text.length() > 0 ? text : (desc.length() > 0 ? desc : viewId);
+        String cls = node.getClassName() == null ? "" : node.getClassName().toString();
+        Rect bounds = boundsOf(node);
+        boolean nameMatches = name == null || name.length() == 0 || name.equals(label) || "[password]".equals(name);
+        boolean classMatches = className == null || className.length() == 0 || className.equals(cls);
+        boolean boundsMatch = Math.abs(bounds.left - x) <= 16 && Math.abs(bounds.top - y) <= 16;
+        if (nameMatches && classMatches && boundsMatch) {
+            matches.add(AccessibilityNodeInfo.obtain(node));
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                findMatches(child, name, className, x, y, matches);
                 child.recycle();
             }
         }

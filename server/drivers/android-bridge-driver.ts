@@ -16,6 +16,7 @@ interface BridgeStatus {
 interface BridgeUi {
   ok: boolean;
   tree?: string;
+  nodes?: unknown;
   activeApp?: string | null;
   error?: string;
 }
@@ -59,7 +60,7 @@ export class AndroidBridgeDriver {
   }
 
   async captureUi(): Promise<
-    | { ok: true; tree: string; activeApp: string | null; width: number; height: number }
+    | { ok: true; tree: string; nodes?: unknown; activeApp: string | null; width: number; height: number }
     | { ok: false; error: string }
   > {
     const bridge = getPhoneBridge();
@@ -94,6 +95,7 @@ export class AndroidBridgeDriver {
       return {
         ok: true,
         tree,
+        nodes: ui.nodes,
         activeApp,
         width: status.width ?? 1080,
         height: status.height ?? 2400,
@@ -140,13 +142,22 @@ export class AndroidBridgeDriver {
         case 'tap': {
           const x = mapX(input.x, 500);
           const y = mapY(input.y, 500);
-          await this.call('/tap', { method: 'POST', body: JSON.stringify({ x, y }) });
+          const tapped = await this.call<{ result?: string }>('/tap', { method: 'POST', body: JSON.stringify({ x, y }) });
+          if (tapped.result && tapped.result !== 'touched') {
+            return { ok: false, action: 'tap', summary: 'Phone tap did not complete', error: tapped.result };
+          }
           return { ok: true, action: 'tap', summary: `Tapped phone at (${x}, ${y})` };
         }
         case 'long_press': {
           const x = mapX(input.x, 500);
           const y = mapY(input.y, 500);
-          await this.call('/long_press', { method: 'POST', body: JSON.stringify({ x, y }) });
+          const pressed = await this.call<{ result?: string }>('/long_press', {
+            method: 'POST',
+            body: JSON.stringify({ x, y }),
+          });
+          if (pressed.result && pressed.result !== 'touched') {
+            return { ok: false, action: 'long_press', summary: 'Phone long-press did not complete', error: pressed.result };
+          }
           return { ok: true, action: 'long_press', summary: `Long-pressed phone at (${x}, ${y})` };
         }
         case 'swipe': {
@@ -155,16 +166,22 @@ export class AndroidBridgeDriver {
           const x2 = mapX(input.toX, 500);
           const y2 = mapY(input.toY, 300);
           const durationMs = Math.max(80, Math.min(3000, Math.round(input.durationMs ?? 280)));
-          await this.call('/swipe', {
+          const swiped = await this.call<{ result?: string }>('/swipe', {
             method: 'POST',
             body: JSON.stringify({ x: x1, y: y1, toX: x2, toY: y2, durationMs }),
           });
+          if (swiped.result && swiped.result !== 'touched') {
+            return { ok: false, action: 'swipe', summary: 'Phone swipe did not complete', error: swiped.result };
+          }
           return { ok: true, action: 'swipe', summary: `Swiped phone (${x1},${y1}) -> (${x2},${y2})` };
         }
         case 'type': {
           const text = input.text ?? '';
           if (!text.trim()) return { ok: false, action: 'type', summary: 'Empty text', error: 'Text cannot be empty.' };
-          await this.call('/type', { method: 'POST', body: JSON.stringify({ text }) });
+          const typed = await this.call<{ result?: string }>('/type', { method: 'POST', body: JSON.stringify({ text }) });
+          if (typed.result && typed.result !== 'typed') {
+            return { ok: false, action: 'type', summary: 'Phone typing did not complete', error: typed.result };
+          }
           return { ok: true, action: 'type', summary: `Typed ${text.length} characters on phone` };
         }
         case 'launch_app': {
@@ -190,6 +207,39 @@ export class AndroidBridgeDriver {
         summary: 'Phone bridge action failed',
         error: err instanceof Error ? err.message : String(err),
       };
+    }
+  }
+
+  async performNodeAction(args: {
+    action: 'click' | 'long_press' | 'set_value';
+    name: string;
+    className: string;
+    x: number;
+    y: number;
+    text?: string;
+  }): Promise<{ ok: boolean; summary: string; unsupported?: boolean }> {
+    try {
+      const result = await this.call<{ ok?: boolean; result?: string; error?: string }>('/node_action', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: args.action,
+          name: args.name,
+          class_name: args.className,
+          x: Math.round(args.x),
+          y: Math.round(args.y),
+          text: args.text ?? '',
+        }),
+      });
+      const detail = result.result || result.error || '';
+      if (result.ok === false) return { ok: false, summary: detail || 'Phone node action failed' };
+      if (detail && !['clicked', 'long_clicked', 'typed'].includes(detail)) {
+        return { ok: false, summary: detail };
+      }
+      return { ok: true, summary: `Phone Accessibility ${args.action} on "${args.name}".` };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const unsupported = /unknown endpoint|Unsupported phone bridge path|HTTP 404/i.test(message);
+      return { ok: false, summary: message, unsupported };
     }
   }
 }
