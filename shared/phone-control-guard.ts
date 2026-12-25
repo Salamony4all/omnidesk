@@ -23,6 +23,49 @@ export function getControlTargetLabel(target: ControlTarget): string {
   return target === 'pc' ? 'Controlling PC' : 'Controlling Phone';
 }
 
+const PC_CONTROL_TOOLS = new Set([
+  'desktop_action',
+  'smart_click',
+  'browser_cdp_control',
+  'run_command',
+  'start_background_server',
+  'stop_background_server',
+  'clipboard_control',
+  'file_system',
+  'run_steps',
+  'run_plan',
+  'observe_screen',
+  'get_desktop_state',
+  'compile_ui',
+  'find_element',
+  'annotate_screen',
+]);
+
+export function isPcControlTool(toolName: string): boolean {
+  return PC_CONTROL_TOOLS.has(toolName);
+}
+
+export interface PhoneControlPhrase {
+  switchTo: 'pc' | 'phone' | null;
+  remainder: string;
+}
+
+/** Wake and switch phrases that move control onto the phone, or back to the PC. */
+export function parsePhoneControlPhrase(raw: string): PhoneControlPhrase {
+  const text = raw.trim();
+  const lower = text.toLowerCase().replace(/[.!?]+$/g, '').trim();
+  if (/^(switch|swap)\s+to\s+(pc|computer|desktop)\b/.test(lower)) {
+    return { switchTo: 'pc', remainder: '' };
+  }
+  const phoneSwitch =
+    /^(?:(?:hey|ok|okay)\s+)?omni\b[,:]?\s*/i.exec(text) ||
+    /^(?:switch|swap)\s+to\s+(?:the\s+)?phone\b[,:]?\s*/i.exec(text) ||
+    /^(?:control|use)\s+(?:the\s+|this\s+|my\s+)?phone\b[,:]?\s*/i.exec(text) ||
+    /^phone control\b[,:]?\s*/i.exec(text);
+  if (!phoneSwitch) return { switchTo: null, remainder: text };
+  return { switchTo: 'phone', remainder: text.slice(phoneSwitch[0].length).trim() };
+}
+
 /**
  * Dead-man heartbeat guard for Hold-to-Talk voice controls (from Skydive-Mobile TalkPress).
  * Ensures the microphone never stays stuck open if a touch gesture drops or the network stalls.

@@ -3,7 +3,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type { OmniDeskRuntime } from '../core/runtime.ts';
 import type { RemotePairingManager } from './remote-pairing.ts';
 import type { PairedRemoteDevice } from '../../shared/types.ts';
-import { normalizeControlTarget, swapControlTarget } from '../../shared/phone-control-guard.ts';
+import { normalizeControlTarget, parsePhoneControlPhrase, swapControlTarget } from '../../shared/phone-control-guard.ts';
 import { resolveAndroidAppPackage } from '../drivers/android-adb-driver.ts';
 import { clearPhoneBridge, setPhoneBridge } from './phone-bridge-registry.ts';
 import { listRemoteAgentModels, selectRemoteAgentModel } from './remote-models.ts';
@@ -434,6 +434,33 @@ export function createRemoteControlRouter(
       return;
     }
 
+    const phrase = parsePhoneControlPhrase(prompt);
+    if (phrase.switchTo === 'pc') {
+      const controlTarget = runtime.setControlTarget('pc', 'phone');
+      res.json({ ok: true, handledLocally: true, summary: 'Swapped control to PC.', controlTarget });
+      return;
+    }
+    if (phrase.switchTo === 'phone') {
+      const controlTarget = runtime.setControlTarget('phone', 'phone');
+      if (!phrase.remainder) {
+        res.json({
+          ok: true,
+          handledLocally: true,
+          summary: 'Swapped control to Phone.',
+          controlTarget,
+        });
+        return;
+      }
+      void runtime.handleConsoleChat(phrase.remainder, []).catch(() => {});
+      res.status(202).json({
+        ok: true,
+        accepted: true,
+        summary: 'Swapped control to Phone.',
+        controlTarget,
+      });
+      return;
+    }
+
     // Dispatch asynchronously; all chat messages and step progress stream live over SSE
     void runtime.handleConsoleChat(prompt, []).catch(() => {
       // Errors are surfaced via runtime chat stream SSE
@@ -644,20 +671,24 @@ export function createRemoteControlRouter(
       return;
     }
 
-    const targetState = runtime.getControlTargetState();
-    const lower = transcript.toLowerCase();
-
-    // Support direct voice target swapping from anywhere
-    if (/^(switch|swap)\s+to\s+phone\b/.test(lower)) {
-      const updated = runtime.setControlTarget('phone', 'phone');
-      res.json({ ok: true, handledLocally: true, summary: 'Swapped control to Phone.', controlTarget: updated });
-      return;
-    }
-    if (/^(switch|swap)\s+to\s+(pc|computer|desktop)\b/.test(lower)) {
+    const phrase = parsePhoneControlPhrase(transcript);
+    if (phrase.switchTo === 'pc') {
       const updated = runtime.setControlTarget('pc', 'phone');
       res.json({ ok: true, handledLocally: true, summary: 'Swapped control to PC.', controlTarget: updated });
       return;
     }
+    if (phrase.switchTo === 'phone') {
+      runtime.setControlTarget('phone', 'phone');
+      if (!phrase.remainder) {
+        const updated = runtime.getControlTargetState();
+        res.json({ ok: true, handledLocally: true, summary: 'Swapped control to Phone.', controlTarget: updated });
+        return;
+      }
+    }
+
+    const spoken = phrase.switchTo === 'phone' ? phrase.remainder : transcript;
+    const targetState = runtime.getControlTargetState();
+    const lower = spoken.toLowerCase();
 
     // If targeting the Android phone via ADB, execute direct quick phone voice commands immediately
     if (targetState.activeTarget === 'phone' && targetState.androidConnected) {
@@ -682,12 +713,12 @@ export function createRemoteControlRouter(
         return;
       }
       if (/^type\s+/.test(lower)) {
-        const textToType = transcript.replace(/^type\s+/i, '').trim();
+        const textToType = spoken.replace(/^type\s+/i, '').trim();
         const result = await runtime.executeAndroidPhoneAction({ action: 'type', text: textToType }, `Phone Voice (${req.remoteDevice!.label})`);
         res.json({ ok: result.ok, handledLocally: true, summary: result.summary, error: result.error });
         return;
       }
-      const openMatch = /^(?:open|launch)\s+([a-z0-9 ._-]{2,48})$/i.exec(transcript);
+      const openMatch = /^(?:open|launch)\s+([a-z0-9 ._-]{2,48})$/i.exec(spoken);
       if (openMatch) {
         const resolved = resolveAndroidAppPackage(openMatch[1]);
         if (resolved.ok) {
@@ -709,7 +740,18 @@ export function createRemoteControlRouter(
       return;
     }
 
-    void runtime.handleConsoleChat(transcript, []).catch(() => {});
+    if (targetState.activeTarget === 'phone' && !targetState.androidConnected) {
+      res.status(409).json({
+        ok: false,
+        error:
+          targetState.phoneControl?.message ||
+          'Phone control is not ready. Open OmniDesk on the phone and turn on Accessibility.',
+        controlTarget: targetState,
+      });
+      return;
+    }
+
+    void runtime.handleConsoleChat(spoken, []).catch(() => {});
     res.status(202).json({
       ok: true,
       accepted: true,
@@ -717,6 +759,7 @@ export function createRemoteControlRouter(
         targetState.activeTarget === 'phone'
           ? 'Voice command dispatched to Phone AI.'
           : 'Voice command dispatched to PC.',
+      controlTarget: targetState,
     });
   });
 

@@ -6,6 +6,8 @@ import {
   swapControlTarget,
   normalizeControlTarget,
   getControlTargetLabel,
+  isPcControlTool,
+  parsePhoneControlPhrase,
 } from './phone-control-guard.ts';
 
 test('ControlTarget swap & normalization helpers work deterministically', () => {
@@ -17,6 +19,22 @@ test('ControlTarget swap & normalization helpers work deterministically', () => 
   assert.equal(normalizeControlTarget(null), null);
   assert.equal(getControlTargetLabel('pc'), 'Controlling PC');
   assert.equal(getControlTargetLabel('phone'), 'Controlling Phone');
+});
+
+test('phone wake and switch phrases select phone control and keep the rest of the command', () => {
+  assert.deepEqual(parsePhoneControlPhrase('Hey Omni, open YouTube'), {
+    switchTo: 'phone',
+    remainder: 'open YouTube',
+  });
+  assert.deepEqual(parsePhoneControlPhrase('switch to phone'), { switchTo: 'phone', remainder: '' });
+  assert.deepEqual(parsePhoneControlPhrase('control this phone open Settings'), {
+    switchTo: 'phone',
+    remainder: 'open Settings',
+  });
+  assert.deepEqual(parsePhoneControlPhrase('switch to PC'), { switchTo: 'pc', remainder: '' });
+  assert.deepEqual(parsePhoneControlPhrase('open YouTube'), { switchTo: null, remainder: 'open YouTube' });
+  assert.equal(isPcControlTool('desktop_action'), true);
+  assert.equal(isPcControlTool('android_phone_action'), false);
 });
 
 test('TalkPressGuard keeps mic active while heartbeats arrive within 350ms and force-releases on stall', () => {

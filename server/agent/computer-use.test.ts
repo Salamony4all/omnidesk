@@ -229,6 +229,7 @@ test('buildBackendSystemInstruction forbids self-introductions and slash command
   });
   assert.match(phoneSys, /android_phone_screen/i);
   assert.match(phoneSys, /android_phone_action/i);
+  assert.doesNotMatch(phoneSys, /take over the desktop mouse/i);
 
   const pairedPhoneSys = buildBackendSystemInstruction({
     environment: 'packaged-exe',

@@ -68,6 +68,15 @@ final class BridgePrefs {
                     return true;
                 }
             }
+            String enabled = android.provider.Settings.Secure.getString(
+                    context.getContentResolver(),
+                    android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if (enabled == null || enabled.isEmpty()) return false;
+            String flat = component.flattenToString();
+            String shortFlat = component.flattenToShortString();
+            for (String entry : enabled.split(":")) {
+                if (flat.equalsIgnoreCase(entry) || shortFlat.equalsIgnoreCase(entry)) return true;
+            }
             return false;
         } catch (Exception e) {
             return false;

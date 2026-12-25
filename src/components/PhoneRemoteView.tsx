@@ -148,6 +148,8 @@ export function PhoneRemoteView() {
 
   const [boot, setBoot] = useState<RemoteBootstrapPayload | null>(null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [remoteModels, setRemoteModels] = useState<
     Array<{ id: string; label: string; tags: string[] }>
   >([]);
@@ -2127,7 +2129,7 @@ export function PhoneRemoteView() {
           </div>
           {recentActions.length > 0 && (
             <div className="space-y-1" data-testid="remote-action-stream">
-              {throttledActions.slice(-8).map((a) => {
+              {throttledActions.slice(-2).map((a) => {
                 const running = a.status === 'running';
                 const done = a.status === 'completed';
                 const bad = a.status === 'blocked' || a.status === 'aborted' || a.status === 'error' || a.status === 'deviation';
@@ -2229,21 +2231,19 @@ export function PhoneRemoteView() {
 
       {/* Throttled live action stream */}
             {!taskRunning && recentActions.length > 0 && (
-              <div className="bg-white dark:bg-[#111114] border border-emerald-200/80 dark:border-emerald-500/25 rounded-xl px-3.5 py-2.5 space-y-2 text-xs">
-                <div className="flex items-center gap-2">
-                  <MousePointerClick className="w-4 h-4 text-emerald-600 dark:text-emerald-400 animate-pulse shrink-0" />
-                  <span className="truncate font-medium">
-                    {runningSteps.length > 0
-                      ? runningSteps[runningSteps.length - 1].label
-                      : recentActions.length > 0
-                        ? 'Action stream'
-                        : 'Working on your PC...'}
-                  </span>
-                  <span className={`ml-auto shrink-0 text-[10px] ${taskRunning ? 'text-emerald-600 dark:text-emerald-400' : recentActions.length > 0 ? 'text-zinc-500' : ''}`}>
-                    {taskRunning ? 'running' : recentActions.length > 0 ? 'idle' : 'done'}
-                  </span>
-                </div>
-                {recentActions.length > 0 && (
+              <div className="bg-white dark:bg-[#111114] border border-emerald-200/80 dark:border-emerald-500/25 rounded-xl px-3.5 py-2 space-y-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setActionsOpen((open) => !open)}
+                  aria-expanded={actionsOpen}
+                  className="w-full flex items-center gap-2 text-left"
+                >
+                  <MousePointerClick className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span className="truncate font-medium">Recent actions</span>
+                  <span className="ml-auto shrink-0 text-[10px] text-zinc-500">{actionsOpen ? 'Hide' : `${recentActions.length}`}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 shrink-0 text-zinc-400 ${actionsOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {actionsOpen && (
                   <div className="space-y-1">
                     {throttledActions.slice(-5).map((a) => {
                       const running = a.status === 'running';
@@ -2665,7 +2665,25 @@ export function PhoneRemoteView() {
         </div>
       </header>
 
-      <div className="shrink-0 border-b border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] px-3.5 py-1.5">
+      {!isWideLayout && (
+        <div className="shrink-0 border-b border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] px-3 py-1.5">
+          <button
+            type="button"
+            data-testid="phone-controls-btn"
+            aria-expanded={controlsOpen}
+            onClick={() => setControlsOpen((open) => !open)}
+            className="w-full min-h-[40px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.03] px-3 text-left"
+          >
+            <span className="min-w-0 truncate text-xs font-medium">
+              {boot?.activeModel || 'Controls'}
+              {activeSessionCode ? ` · ${activeSessionCode}` : ''}
+            </span>
+            <ChevronDown className={`w-3.5 h-3.5 shrink-0 text-zinc-400 ${controlsOpen ? 'rotate-180' : ''}`} />
+          </button>
+        </div>
+      )}
+
+      <div className={`shrink-0 border-b border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] px-3.5 py-1.5 ${!isWideLayout && !controlsOpen ? 'hidden' : ''}`}>
         <button
           type="button"
           data-testid="remote-model-btn"
@@ -2749,7 +2767,7 @@ export function PhoneRemoteView() {
       {/* Compact Session Code & 1-Click Revive Bar (survives locked/off screens) */}
       <div
         data-testid="phone-session-bar"
-        className={`shrink-0 border-b px-3.5 py-1.5 flex items-center justify-between gap-2 text-xs ${
+        className={`${!isWideLayout && !controlsOpen ? 'hidden' : ''} shrink-0 border-b px-3.5 py-1.5 flex items-center justify-between gap-2 text-xs ${
           !wsConnected && !connectedSse
             ? 'bg-amber-50/90 dark:bg-amber-500/10 border-amber-200/80 dark:border-amber-500/25'
             : 'bg-zinc-50/90 dark:bg-[#0D0D10] border-zinc-200/70 dark:border-white/[0.06]'
@@ -2838,7 +2856,7 @@ export function PhoneRemoteView() {
       )}
 
       {/* Portrait Stream Toggle & Focus Mode Bar (hidden on wide/landscape layout) */}
-      {!isWideLayout && (
+      {!isWideLayout && (controlsOpen || screenStreaming) && (
         <nav
           aria-label="Remote layout view"
           className="shrink-0 bg-white dark:bg-[#111114] border-b border-zinc-200/70 dark:border-white/[0.06] px-3.5 py-1.5"

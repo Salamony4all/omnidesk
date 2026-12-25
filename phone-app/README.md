@@ -4,7 +4,7 @@ Native Android client for OmniDesk. It reuses the PC app's existing pairing, Web
 stream, input, voice and target-swap protocols; it does not define a new remote protocol.
 
 - Package: `com.omnidesk.phone`
-- Version: `0.5.5-omni` (versionCode 16)
+- Version: `0.5.6-omni` (versionCode 17)
 - minSdk 29 / targetSdk 36 / compileSdk 36
 - App label: `OmniDesk Phone`
 
@@ -12,13 +12,15 @@ stream, input, voice and target-swap protocols; it does not define a new remote 
 
 | Artifact | Size | SHA-256 | Signing |
 | --- | ---: | --- | --- |
-| `dist/OmniDeskPhone-0.5.5-omni-debug.apk` | 15,017,018 | `a5c7f08492bb0349d7777d6fd7bea075c7e0c95b41422f56dcdcf3c2704048d5` | Android debug key; allows cleartext LAN HTTP for testing |
-| `dist/OmniDeskPhone-0.5.5-omni-release.apk` | 12,413,895 | `21266fe7be2f4c5547ea6081db109a5fe47a5b42db62e6fd143a2a4569d57baa` | Demo release key (`android/release.keystore`); LAN HTTP and HTTPS tunnel pairing |
+| `dist/OmniDeskPhone-0.5.6-omni-debug.apk` | 15,022,926 | `6bee8d1bf02d3e3500368db3e62fddca1a4b3d56844a763eec3cebbeae6ad048` | Android debug key; allows cleartext LAN HTTP for testing |
+| `dist/OmniDeskPhone-0.5.6-omni-release.apk` | 12,417,991 | `0386e87a637b0446c951a41685e89e5de33682bb73c256d7381c23a914f2aa6f` | Demo release key (`android/release.keystore`); LAN HTTP and HTTPS tunnel pairing |
 
-The v2.0.5 GitHub release attaches these APKs:
+The v2.0.6 GitHub release attaches these APKs:
 
-- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.5/OmniDeskPhone-0.5.5-omni-release.apk`
-- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.5/OmniDeskPhone-0.5.5-omni-debug.apk`
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.6/OmniDeskPhone-0.5.6-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.6/OmniDeskPhone-0.5.6-omni-debug.apk`
+
+For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.6 release APK, enable Accessibility when asked, and pair again from the PC QR.
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before
@@ -47,9 +49,11 @@ which enables accessibility and starts the local bridge without USB/wireless deb
   action list. The native screen shows the same working panel.
 - **Live screen:** binary JPEG frames from the WS; tap/drag/type/hotkey/scroll input,
   with move coalescing, the stale-tap guard and drag cancel.
-- **Voice:** push-to-talk and live microphone; transcripts are sent to
-  `/api/remote/voice-command`.
-- **Target switching:** PC ↔ Phone via `/api/remote/target`.
+- **Voice:** push-to-talk and live microphone. While the target is PC, transcripts go to
+  `/api/remote/voice-command`. While the target is Phone, the spoken task runs on the phone.
+  **Hey Omni**, **switch to phone**, or **control this phone** switches to phone control.
+  **switch to PC** switches back.
+- **Target switching:** PC ↔ Phone via `/api/remote/target`. Phone target keeps commands on the phone.
 - **Session handling:** lock-screen/offline handling, reconnect and the PC's
   revoke/revive flow; re-pair when the token is rejected.
 - The app sends `stream_config` with `paused:false` and `forceFrame:true` when the

@@ -25,6 +25,7 @@ import type {
   VisionSavingsStats,
   WorkerSettings,
 } from '../../shared/types.ts';
+import { isPcControlTool } from '../../shared/phone-control-guard.ts';
 import {
   findProtectedRectHit,
   normalizePointToOverlaySpace,
@@ -99,7 +100,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.5';
+export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.6';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -214,7 +215,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.5 — Phone voice listens once, and the packaged PC app installs updates automatically.',
+        'OmniDesk MCP v2.0.6 — Phone control stays on the phone, and the phone chat uses dropdown menus.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -1346,6 +1347,12 @@ export class OmniDeskRuntime extends EventEmitter {
       });
       this.broadcast('audit', this.auditLogger.list(80));
       return { ok: true, aborted: true, state };
+    }
+
+    if (this.activeControlTarget === 'phone' && isPcControlTool(toolName)) {
+      const reason =
+        'Control is on the phone. This action would control the PC, so it was blocked. Switch back to PC to control the computer.';
+      return this.recordAndThrowBlocked(toolName, args, ctx, 'assistant', Date.now(), reason);
     }
 
     const requiresForeground =
@@ -2745,6 +2752,7 @@ export class OmniDeskRuntime extends EventEmitter {
       // the first desktop screenshot when the user requests a hands-on desktop/app
       // task so the model immediately sees the unobstructed target desktop.
       if (
+        this.activeControlTarget !== 'phone' &&
         (isCuModel || shouldProactivelyMinimizeForPrompt(prompt)) &&
         this.windowsDriver.getRuntimeMode() !== 'unix-host'
       ) {
@@ -2761,7 +2769,10 @@ export class OmniDeskRuntime extends EventEmitter {
       let screenContextText = '';
       let priorScreenDataUrls: string[] = [];
 
-      if (settings.autoObserveScreen || useRollingBuffer || isCuModel) {
+      if (
+        this.activeControlTarget !== 'phone' &&
+        (settings.autoObserveScreen || useRollingBuffer || isCuModel)
+      ) {
         const observed = await this.captureChatScreenContext(noVision, useRollingBuffer);
         snapshot = noVision ? null : observed.snapshot;
         screenContextText = observed.contextText;

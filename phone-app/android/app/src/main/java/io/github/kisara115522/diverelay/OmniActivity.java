@@ -86,6 +86,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private TextView localVoiceStatus;
     private Button btnLocalPtt;
     private Button btnLocalLive;
+    private View chatToolsBar;
+    private TextView chatToolsStatus;
+    private Button btnChatMenu;
+    private boolean chatMenuOpen;
     private Button btnPairConnect;
     private Button btnScan;
     private Button btnPairShow;
@@ -230,6 +234,9 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         localVoiceStatus = findViewById(R.id.localVoiceStatus);
         btnLocalPtt = findViewById(R.id.btnLocalPtt);
         btnLocalLive = findViewById(R.id.btnLocalLive);
+        chatToolsBar = findViewById(R.id.chatToolsBar);
+        chatToolsStatus = findViewById(R.id.chatToolsStatus);
+        btnChatMenu = findViewById(R.id.btnChatMenu);
         btnPairConnect = findViewById(R.id.btnPairConnect);
         btnScan = findViewById(R.id.btnScan);
         btnPairShow = findViewById(R.id.btnPairShow);
@@ -289,6 +296,14 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         btnBridge.setOnClickListener(v -> startActivity(new Intent(this, BridgeActivity.class)));
         btnPhoneAccessibility.setOnClickListener(v ->
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+        if (btnChatMenu != null) {
+            btnChatMenu.setOnClickListener(v -> {
+                chatMenuOpen = !chatMenuOpen;
+                btnChatMenu.setText(chatMenuOpen ? "Close" : "Menu");
+                updateLocalVoiceBar();
+                if (modeBar != null) modeBar.setVisibility(chatMode && chatMenuOpen ? View.VISIBLE : View.GONE);
+            });
+        }
         btnDisconnect.setOnClickListener(v -> disconnect());
         View.OnTouchListener pttTouch = (v, event) -> {
             switch (event.getActionMasked()) {
@@ -568,6 +583,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         controls.setVisibility(View.GONE);
         chatWebView.setVisibility(View.GONE);
         showNativeChrome(true);
+        chatMenuOpen = false;
+        if (chatToolsBar != null) chatToolsBar.setVisibility(View.GONE);
         btnMode.setEnabled(false);
         btnMode.setText("Pair to begin");
         if (modeBar != null) modeBar.setVisibility(View.GONE);
@@ -614,11 +631,13 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         chatWebView.setVisibility(View.VISIBLE);
         showNativeChrome(false);
         updatePhoneControlBar();
+        if (chatToolsBar != null) chatToolsBar.setVisibility(View.VISIBLE);
+        if (btnChatMenu != null) btnChatMenu.setText(chatMenuOpen ? "Close" : "Menu");
         updateLocalVoiceBar();
         if (topBar != null) topBar.setVisibility(View.GONE);
         btnMode.setEnabled(true);
         btnMode.setText("Native screen");
-        if (modeBar != null) modeBar.setVisibility(View.VISIBLE);
+        if (modeBar != null) modeBar.setVisibility(chatMenuOpen ? View.VISIBLE : View.GONE);
         updateModePill("Chat");
         statusText.setText("Chat with Omni");
         applyRootPadding();
@@ -641,6 +660,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         controls.setVisibility(View.VISIBLE);
         chatWebView.setVisibility(View.GONE);
         showNativeChrome(true);
+        chatMenuOpen = false;
+        if (chatToolsBar != null) chatToolsBar.setVisibility(View.GONE);
         updateLocalVoiceBar();
         if (modeBar != null) modeBar.setVisibility(View.GONE);
         btnMode.setEnabled(true);
@@ -1128,7 +1149,22 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         boolean pcSession = token != null && !token.isEmpty() && baseUrl != null && !baseUrl.isEmpty();
         boolean sleep = sleepAfterTranscript;
         sleepAfterTranscript = false;
-        if (!pcSession) {
+        PhonePhrase phrase = parsePhonePhrase(text);
+        if (phrase.switchToPc) {
+            if (!pcSession) {
+                voiceText("Pair with the PC before switching control back to the PC.");
+                return;
+            }
+            switchTargetThen("pc", null, sleep);
+            return;
+        }
+        if (phrase.switchToPhone) {
+            if (pcSession) switchTargetThen("phone", phrase.remainder, sleep);
+            else if (phrase.remainder.isEmpty()) voiceText("Controlling this phone.");
+            else runLocalVoice(phrase.remainder, sleep);
+            return;
+        }
+        if (!pcSession || "phone".equals(target)) {
             runLocalVoice(text, sleep);
             return;
         }
@@ -1154,6 +1190,74 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                 runOnUiThread(() -> {
                     voiceText("PC is not connected. Running this on the phone.");
                     runLocalVoice(text, sleep);
+                });
+            }
+        }).start();
+    }
+
+    private static final class PhonePhrase {
+        final boolean switchToPhone;
+        final boolean switchToPc;
+        final String remainder;
+
+        PhonePhrase(boolean switchToPhone, boolean switchToPc, String remainder) {
+            this.switchToPhone = switchToPhone;
+            this.switchToPc = switchToPc;
+            this.remainder = remainder;
+        }
+    }
+
+    private static PhonePhrase parsePhonePhrase(String raw) {
+        String text = raw == null ? "" : raw.trim();
+        String lower = text.toLowerCase(java.util.Locale.US).replaceAll("[.!?]+$", "").trim();
+        if (lower.matches("(switch|swap)\\s+to\\s+(pc|computer|desktop)")) {
+            return new PhonePhrase(false, true, "");
+        }
+        java.util.regex.Matcher wake = java.util.regex.Pattern
+                .compile("(?i)^(?:(?:hey|ok|okay)\\s+)?omni\\b[,:]?\\s*")
+                .matcher(text);
+        java.util.regex.Matcher swap = java.util.regex.Pattern
+                .compile("(?i)^(?:switch|swap)\\s+to\\s+(?:the\\s+)?phone\\b[,:]?\\s*")
+                .matcher(text);
+        java.util.regex.Matcher control = java.util.regex.Pattern
+                .compile("(?i)^(?:control|use)\\s+(?:the\\s+|this\\s+|my\\s+)?phone\\b[,:]?\\s*")
+                .matcher(text);
+        java.util.regex.Matcher phoneControl = java.util.regex.Pattern
+                .compile("(?i)^phone control\\b[,:]?\\s*")
+                .matcher(text);
+        java.util.regex.Matcher hit = wake.find() ? wake : swap.find() ? swap : control.find() ? control : phoneControl.find() ? phoneControl : null;
+        if (hit == null) return new PhonePhrase(false, false, text);
+        return new PhonePhrase(true, false, text.substring(hit.end()).trim());
+    }
+
+    private void switchTargetThen(String next, String remainder, boolean sleep) {
+        voiceText("phone".equals(next) ? "Switching to this phone…" : "Switching to the PC…");
+        new Thread(() -> {
+            try {
+                JSONObject response = OmniPairing.setTarget(this, baseUrl, token, next);
+                runOnUiThread(() -> {
+                    JSONObject ct = response.optJSONObject("controlTarget");
+                    String t = ct == null ? next : ct.optString("activeTarget", next);
+                    if (t != null && !t.isEmpty()) target = t;
+                    updateTargetButton();
+                    updateOverlay();
+                    if ("phone".equals(target) && remainder != null && !remainder.isEmpty()) {
+                        runLocalVoice(remainder, sleep);
+                    } else {
+                        voiceText(("phone".equals(target) ? "Controlling this phone." : "Controlling the PC.")
+                                + (sleep ? " Microphone off." : ""));
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    if ("phone".equals(next)) {
+                        target = "phone";
+                        updateTargetButton();
+                        if (remainder != null && !remainder.isEmpty()) runLocalVoice(remainder, sleep);
+                        else voiceText("Controlling this phone.");
+                    } else {
+                        voiceText("Target switch failed: " + safe(e.getMessage()));
+                    }
                 });
             }
         }).start();
@@ -1397,7 +1501,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         if (phoneUpdateChecked) return;
         phoneUpdateChecked = true;
         PhoneAppUpdate.check(this, message -> {
-            if (phoneUpdateStatus != null) phoneUpdateStatus.setText(message);
+            if (phoneUpdateStatus == null) return;
+            phoneUpdateStatus.setText(message);
+            boolean quiet = message == null || message.toLowerCase().contains("up to date");
+            phoneUpdateStatus.setVisibility(quiet ? View.GONE : View.VISIBLE);
         });
     }
 
@@ -1436,17 +1543,21 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         boolean accessibility = BridgePrefs.accessibilityEnabled(this);
         boolean paired = token != null && !token.isEmpty();
         if (phoneControlText != null) {
-            phoneControlText.setText(paired
-                    ? "Turn on OmniDesk Accessibility so this PC can see and control the phone, and so voice can tap and type. Developer options are not required."
-                    : "Turn on OmniDesk Accessibility to tap and type inside apps. Opening apps, playing music, and drafting email work from voice. Developer options are not required.");
+            phoneControlText.setText("Accessibility is off. Turn it on to control this phone.");
         }
         phoneControlBar.setVisibility(!accessibility ? View.VISIBLE : View.GONE);
     }
 
     private void updateLocalVoiceBar() {
         if (localVoiceBar == null) return;
-        boolean show = !nativeMode;
+        boolean show = !nativeMode && (!chatMode || chatMenuOpen);
         localVoiceBar.setVisibility(show ? View.VISIBLE : View.GONE);
+        View hint = findViewById(R.id.localVoiceHint);
+        if (hint != null) hint.setVisibility(chatMode ? View.GONE : View.VISIBLE);
+        if (chatToolsStatus != null && localVoiceStatus != null) {
+            CharSequence status = localVoiceStatus.getText();
+            chatToolsStatus.setText(status == null ? "" : status);
+        }
     }
 
     @Override
@@ -1470,6 +1581,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private void voiceText(String message) {
         if (voiceText != null) voiceText.setText(message);
         if (localVoiceStatus != null) localVoiceStatus.setText(message);
+        if (chatToolsStatus != null) chatToolsStatus.setText(message);
     }
 
     private static String speechErrorMessage(int error) {
