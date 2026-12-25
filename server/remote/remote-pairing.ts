@@ -308,6 +308,7 @@ export class RemotePairingManager extends EventEmitter {
     if (!trimmed || /[\s/\\?#]/.test(trimmed)) return;
     this.selectedHost = trimmed;
     this.qrSvgCache = null;
+    this.persistState();
     this.emit('changed');
   }
 
@@ -316,8 +317,19 @@ export class RemotePairingManager extends EventEmitter {
     if (this.selectedHost.toLowerCase() === host.trim().toLowerCase()) {
       this.selectedHost = '';
       this.qrSvgCache = null;
+      this.persistState();
       this.emit('changed');
     }
+  }
+
+  /** Drop a saved host that is no longer reachable, such as a stopped Cloudflare tunnel. */
+  dropUnavailableSelectedHost(interfaces: RemoteLanInterface[]): void {
+    if (!this.selectedHost) return;
+    if (interfaces.some((item) => item.address === this.selectedHost)) return;
+    this.selectedHost = '';
+    this.qrSvgCache = null;
+    this.persistState();
+    this.emit('changed');
   }
 
   /**
@@ -817,6 +829,7 @@ export class RemotePairingManager extends EventEmitter {
         // Ignore malformed tunnel URL
       }
     }
+    this.dropUnavailableSelectedHost(interfaces);
     const active = this.getActiveChallenge();
 
     let hostUrl = '';

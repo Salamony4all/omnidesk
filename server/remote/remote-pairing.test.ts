@@ -156,6 +156,16 @@ describe('remote-pairing', () => {
     }
   });
 
+  it('drops a saved Cloudflare host that is no longer in the live interface list', async () => {
+    const manager = new RemotePairingManager({ bridgePort: 3841 });
+    await manager.enable();
+    manager.setSelectedHost('deck-ferrari-suspended-ship.trycloudflare.com');
+    const state = await manager.getPublicState();
+    assert.notEqual(state.selectedHost, 'deck-ferrari-suspended-ship.trycloudflare.com');
+    assert.ok(!state.pairingUrl?.includes('deck-ferrari-suspended-ship.trycloudflare.com'));
+    assert.ok(!state.pairingUrl?.startsWith('http://deck-ferrari-suspended-ship.trycloudflare.com:3841'));
+  });
+
   it('summarizes mobile user agents cleanly', () => {
     assert.equal(summarizeUserAgent('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1)'), 'iPhone');
     assert.equal(summarizeUserAgent('Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro Build/AP3A)'), 'Android (Pixel 9 Pro)');
