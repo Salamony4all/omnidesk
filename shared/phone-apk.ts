@@ -1,5 +1,5 @@
-/** Official Android companion APK attached to the v2.0.7 GitHub release. */
+/** Official Android companion APK attached to the v2.0.8 GitHub release. */
 export const PHONE_APK_RELEASE_URL =
-  'https://github.com/Salamony4all/omnidesk/releases/download/v2.0.7/OmniDeskPhone-0.5.7-omni-release.apk';
+  'https://github.com/Salamony4all/omnidesk/releases/download/v2.0.8/OmniDeskPhone-0.5.8-omni-release.apk';
 
-export const PHONE_APK_RELEASE_FILENAME = 'OmniDeskPhone-0.5.7-omni-release.apk';
+export const PHONE_APK_RELEASE_FILENAME = 'OmniDeskPhone-0.5.8-omni-release.apk';

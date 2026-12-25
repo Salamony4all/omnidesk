@@ -574,7 +574,7 @@ export class WorkerBrain {
         new GoogleGenAI({
           apiKey,
           httpOptions: {
-            headers: { 'User-Agent': 'OmniDesk-MCP/2.0.7' },
+            headers: { 'User-Agent': 'OmniDesk-MCP/2.0.8' },
             timeout: CLOUD_STEP_TIMEOUT_MS,
           },
         }));
