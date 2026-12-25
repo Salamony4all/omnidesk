@@ -8,6 +8,7 @@ import { PriorityArbiter } from '../core/arbiter.ts';
 import {
   attachLiveVoiceSession,
   buildLiveFunctionDeclarations,
+  buildLiveSystemInstruction,
   resolveLiveSessionModel,
   supportsLiveThinkingConfig,
 } from './live-voice-bridge.ts';
@@ -103,6 +104,19 @@ test('screen sharing stays passive across host takeover and closes on emergency 
   arbiter.abortActive('stop');
   assert.equal(socket.readyState, 3);
   assert.equal(arbiter.listenerCount('voice_yield'), 0);
+});
+
+test('Live system instruction switches to phone self-control when the phone is the target', () => {
+  const phone = buildLiveSystemInstruction('phone');
+  assert.match(phone, /ACTIVE TARGET IS PHONE/);
+  assert.match(phone, /android_phone_screen/);
+  assert.match(phone, /android_phone_action/);
+  assert.match(phone, /Do not call desktop_action/);
+
+  const pc = buildLiveSystemInstruction('pc');
+  assert.match(pc, /android_phone_screen/);
+  assert.match(pc, /desktop_action/);
+  assert.doesNotMatch(pc, /ACTIVE TARGET IS PHONE/);
 });
 
 test('Live function declarations expose full control surface with aligned schemas', () => {

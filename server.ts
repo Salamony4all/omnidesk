@@ -21,6 +21,7 @@ import { RemotePairingManager } from './server/remote/remote-pairing.ts';
 import { createRemoteControlRouter } from './server/remote/remote-router.ts';
 import { RemoteBridgeServer } from './server/remote/remote-bridge.ts';
 import { RemoteLiveStreamHub } from './server/remote/live-stream-hub.ts';
+import { RemoteLiveVoiceHub } from './server/remote/remote-live-voice.ts';
 import { CloudflareTunnelManager } from './server/remote/cloudflare-tunnel.ts';
 import {
   connectTailscaleOnHost,
@@ -100,6 +101,10 @@ export async function startOmniDeskServer(options?: {
     runtime,
     pairing: remotePairing,
     distDir,
+  });
+  const mainRemoteLiveVoiceHub = new RemoteLiveVoiceHub({
+    runtime,
+    pairing: remotePairing,
   });
   const mainRemoteLiveHub = new RemoteLiveStreamHub({
     runtime,
@@ -1007,6 +1012,10 @@ export async function startOmniDeskServer(options?: {
       mainRemoteLiveHub.handleUpgrade(request, socket, head);
       return;
     }
+    if (pathname === '/api/remote/live') {
+      mainRemoteLiveVoiceHub.handleUpgrade(request, socket, head);
+      return;
+    }
     if (pathname === '/ws/live') {
       const originCheck = isSameOriginRequest(request.headers);
       if (!originCheck.allowed) {
@@ -1054,6 +1063,7 @@ export async function startOmniDeskServer(options?: {
     await cloudflareTunnel.stop().catch(() => {});
     remotePairing.disable(true);
     await mainRemoteLiveHub.close().catch(() => {});
+    await mainRemoteLiveVoiceHub.close().catch(() => {});
     await remoteBridge.stop().catch(() => {});
     runtime.dispose();
 

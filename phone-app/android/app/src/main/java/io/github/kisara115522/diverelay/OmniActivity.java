@@ -22,13 +22,18 @@ import android.speech.SpeechRecognizer;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.PermissionRequest;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -106,6 +111,13 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private EditText linkInput;
     private EditText baseInput;
     private WebView chatWebView;
+    private PermissionRequest pendingWebMicRequest;
+    private TextView voiceOrb;
+    private boolean voiceOrbDragging;
+    private float voiceOrbDownX;
+    private float voiceOrbDownY;
+    private float voiceOrbStartX;
+    private float voiceOrbStartY;
     private Button btnMode;
     private TextView modePill;
     private View topBar;
@@ -265,9 +277,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         btnZoomInTop = findViewById(R.id.btnZoomInTop);
         btnZoomFitTop = findViewById(R.id.btnZoomFitTop);
         btnZoomOutTop = findViewById(R.id.btnZoomOutTop);
-        chatWebView.getSettings().setJavaScriptEnabled(true);
-        chatWebView.getSettings().setDomStorageEnabled(true);
-        chatWebView.setWebViewClient(new WebViewClient() { });
+        configureChatWebView(chatWebView);
         btnMode.setOnClickListener(v -> toggleMode());
         btnScreenAction.setOnClickListener(v -> {
             if (chatMode) showNativeMode();
@@ -368,8 +378,16 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
         if (requestCode == REQ_MIC) {
             if (granted) {
+                if (pendingWebMicRequest != null) {
+                    pendingWebMicRequest.grant(pendingWebMicRequest.getResources());
+                    pendingWebMicRequest = null;
+                }
                 if (pendingOnceListen) requestOnceListen();
             } else {
+                if (pendingWebMicRequest != null) {
+                    pendingWebMicRequest.deny();
+                    pendingWebMicRequest = null;
+                }
                 pendingOnceListen = false;
                 voiceText("Allow the microphone, then open OmniDesk again or hold to speak.");
             }
@@ -678,9 +696,9 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     private void loadChatWeb() {
         if (baseUrl == null || token == null || chatWebView == null) return;
-        chatWebView.getSettings().setJavaScriptEnabled(true);
-        chatWebView.getSettings().setDomStorageEnabled(true);
+        configureChatWebView(chatWebView);
         chatWebView.addJavascriptInterface(new PhoneBridgeJs(), "OmniPhoneBridge");
+        chatWebView.addJavascriptInterface(new PhoneLiveNativeJs(), "OmniPhoneLiveNative");
         chatWebView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
@@ -690,6 +708,17 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         // Load the chat shell without putting the bearer token or session code in the URL.
         // The page adopts the already-issued session, so the user is not asked to type the code.
         chatWebView.loadUrl(baseUrl + "/remote");
+    }
+
+    private final class PhoneLiveNativeJs {
+        @android.webkit.JavascriptInterface
+        public void onLevels(final double userLevel, final double aiLevel, final boolean active, final boolean muted) {
+            runOnUiThread(() -> {
+                liveMic = active && !pttActive;
+                if (!active) setLiveMicLabel("Live mic: off");
+                updateVoiceOrb((float) userLevel, (float) aiLevel, active, muted);
+            });
+        }
     }
 
     private final class PhoneBridgeJs {
@@ -1091,8 +1120,113 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     // ---- voice ----
 
+    private boolean useWebLiveVoice() {
+        return chatWebLoaded && chatWebView != null && token != null;
+    }
+
+    private void evalWebLive(String script) {
+        if (chatWebView == null) return;
+        chatWebView.evaluateJavascript(script, null);
+    }
+
+    private void configureChatWebView(WebView view) {
+        if (view == null) return;
+        WebSettings settings = view.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        view.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                runOnUiThread(() -> {
+                    boolean wantsMic = false;
+                    for (String resource : request.getResources()) {
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) wantsMic = true;
+                    }
+                    if (!wantsMic) {
+                        request.deny();
+                        return;
+                    }
+                    if (!hasMicPermission()) {
+                        pendingWebMicRequest = request;
+                        ActivityCompat.requestPermissions(OmniActivity.this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+                        return;
+                    }
+                    request.grant(request.getResources());
+                });
+            }
+        });
+    }
+
+    private void ensureVoiceOrb() {
+        if (voiceOrb != null) return;
+        TextView orb = new TextView(this);
+        orb.setGravity(Gravity.CENTER);
+        orb.setTextColor(Color.WHITE);
+        orb.setTextSize(11);
+        orb.setBackgroundColor(0xE6111114);
+        orb.setPadding(dp(6), dp(6), dp(6), dp(6));
+        orb.setText("You\nAI");
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(72), dp(72));
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.leftMargin = dp(16);
+        params.topMargin = dp(120);
+        ((ViewGroup) getWindow().getDecorView()).addView(orb, params);
+        orb.setOnTouchListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    voiceOrbDragging = false;
+                    voiceOrbDownX = event.getRawX();
+                    voiceOrbDownY = event.getRawY();
+                    voiceOrbStartX = v.getX();
+                    voiceOrbStartY = v.getY();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    float dx = event.getRawX() - voiceOrbDownX;
+                    float dy = event.getRawY() - voiceOrbDownY;
+                    if (Math.hypot(dx, dy) > dp(6)) voiceOrbDragging = true;
+                    v.setX(voiceOrbStartX + dx);
+                    v.setY(voiceOrbStartY + dy);
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    if (!voiceOrbDragging) evalWebLive("window.OmniPhoneLive && window.OmniPhoneLive.toggleAiMute()");
+                    return true;
+                default:
+                    return true;
+            }
+        });
+        voiceOrb = orb;
+        orb.setVisibility(View.GONE);
+    }
+
+    private void updateVoiceOrb(float userLevel, float aiLevel, boolean active, boolean muted) {
+        ensureVoiceOrb();
+        boolean webVisible = chatWebView != null && chatWebView.getVisibility() == View.VISIBLE;
+        if (!active || webVisible) {
+            voiceOrb.setVisibility(View.GONE);
+            return;
+        }
+        int userBars = Math.max(1, Math.round(userLevel * 4));
+        int aiBars = muted ? 0 : Math.max(1, Math.round(aiLevel * 4));
+        voiceOrb.setText("You " + userBars + "\nAI " + (muted ? "off" : aiBars));
+        voiceOrb.setVisibility(View.VISIBLE);
+    }
+
     private void toggleLive() {
         if (onceListen) finishOnceListen(null);
+        if (useWebLiveVoice()) {
+            if (!hasMicPermission()) {
+                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+                return;
+            }
+            liveMic = !liveMic;
+            setLiveMicLabel(liveMic ? "Live mic: on" : "Live mic: off");
+            evalWebLive(liveMic
+                    ? "window.OmniPhoneLive && window.OmniPhoneLive.start()"
+                    : "window.OmniPhoneLive && window.OmniPhoneLive.stop()");
+            voiceText(liveMic ? "Gemini Live is listening." : "Gemini Live stopped.");
+            return;
+        }
         if (liveMic) {
             liveMic = false;
             stopListening();
@@ -1111,6 +1245,16 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private void startPtt() {
         if (onceListen) finishOnceListen(null);
         if (pttActive || liveMic) return;
+        if (useWebLiveVoice()) {
+            if (!hasMicPermission()) {
+                ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+                return;
+            }
+            pttActive = true;
+            evalWebLive("window.OmniPhoneLive && window.OmniPhoneLive.start()");
+            voiceText("Gemini Live is listening. Release to stop.");
+            return;
+        }
         if (!hasMicPermission()) {
             ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
             return;
@@ -1122,6 +1266,11 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private void stopPtt() {
         if (!pttActive) return;
         pttActive = false;
+        if (useWebLiveVoice() && !liveMic) {
+            evalWebLive("window.OmniPhoneLive && window.OmniPhoneLive.stop()");
+            voiceText("Gemini Live stopped.");
+            return;
+        }
         stopListening();
     }
 
@@ -1164,6 +1313,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         onceListen = false;
         handler.removeCallbacks(onceListenTimeout);
         stopListening();
+        evalWebLive("window.OmniPhoneLive && window.OmniPhoneLive.stop()");
+        if (voiceOrb != null) voiceOrb.setVisibility(View.GONE);
         setLiveMicLabel("Live mic: off");
     }
 

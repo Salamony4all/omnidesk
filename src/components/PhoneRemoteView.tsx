@@ -65,6 +65,8 @@ import {
   type RemoteAiCursorState,
   type ScreenFrameState,
 } from './RemoteScreenStage.tsx';
+import { PhoneVoiceOrb } from './PhoneVoiceOrb.tsx';
+import { usePhoneLiveVoice } from '../hooks/usePhoneLiveVoice.ts';
 
 interface RemoteBootstrapPayload {
   ok: boolean;
@@ -194,8 +196,6 @@ export function PhoneRemoteView() {
 
   const pttGuardRef = useRef(new TalkPressGuard(350));
   const pttHeartbeatTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const pttTranscriptRef = useRef<string>('');
-  const pttRecognitionRef = useRef<{ stop: () => void } | null>(null);
   const liveMicActiveRef = useRef<boolean>(false);
   const micTestCleanupRef = useRef<(() => void) | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
@@ -1629,134 +1629,42 @@ export function PhoneRemoteView() {
     }
   };
 
-  const dispatchVoiceTranscript = useCallback(
-    async (spokenRaw: string) => {
-      const spoken = spokenRaw.trim();
-      if (!spoken) return;
-      setPttStatus('Sending voice command...');
-      try {
-        const res = await remoteFetch('/api/remote/voice-command', {
-          method: 'POST',
-          body: JSON.stringify({ transcript: spoken }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          setActionError(data?.error || 'Voice command failed.');
-          setPttStatus(null);
-        } else {
-          if (data?.controlTarget) {
-            setBoot((prev) => (prev ? { ...prev, controlTarget: data.controlTarget } : prev));
-          }
-          setPttStatus(data?.summary || 'Voice command sent.');
-          setTimeout(() => {
-            setPttStatus((prev) =>
-              prev === (data?.summary || 'Voice command sent.') ? null : prev,
-            );
-          }, 2200);
-        }
-      } catch {
-        setActionError('Unable to send voice command.');
-        setPttStatus(null);
-      }
-    },
-    [remoteFetch],
-  );
+  const phoneLive = usePhoneLiveVoice({
+    remoteFetch,
+    onStatus: setPttStatus,
+    onError: setActionError,
+  });
 
   const stopLiveMic = useCallback(() => {
     liveMicActiveRef.current = false;
     setLiveMicActive(false);
-    if (pttRecognitionRef.current) {
-      try {
-        pttRecognitionRef.current.stop();
-      } catch {
-        // Ignore
-      }
-      pttRecognitionRef.current = null;
-    }
+    setPttActive(false);
+    phoneLive.stop();
     setPttTranscript('');
-    setPttStatus(null);
-  }, []);
+  }, [phoneLive.stop]);
 
   const stopPttAndDispatch = useCallback(
-    async (dispatchTranscript: boolean) => {
+    async (_dispatchTranscript: boolean) => {
       if (pttHeartbeatTimerRef.current) {
         clearInterval(pttHeartbeatTimerRef.current);
         pttHeartbeatTimerRef.current = null;
       }
-      const wasActive = pttGuardRef.current.release();
+      pttGuardRef.current.release();
       setPttActive(false);
-      if (pttRecognitionRef.current) {
-        try {
-          pttRecognitionRef.current.stop();
-        } catch {
-          // Ignore
-        }
-        pttRecognitionRef.current = null;
-      }
-      const spoken = pttTranscriptRef.current.trim();
-      pttTranscriptRef.current = '';
+      phoneLive.stop();
       setPttTranscript('');
-      if (!wasActive || !dispatchTranscript || !spoken) return;
-      await dispatchVoiceTranscript(spoken);
     },
-    [dispatchVoiceTranscript],
+    [phoneLive.stop],
   );
 
   const startHoldToTalk = () => {
     if (pttActive || liveMicActive || !tokenRef.current) return;
     setActionError(null);
-    const SpeechRecCtor =
-      (window as unknown as Record<string, unknown>).SpeechRecognition ||
-      (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
-
-    if (typeof SpeechRecCtor !== 'function') {
-      setActionError(
-        'Voice speech recognition requires HTTPS (use Start Anywhere Tunnel QR) or Chrome on Android.',
-      );
-      return;
-    }
-
     pttGuardRef.current.press(Date.now());
     setPttActive(true);
-    pttTranscriptRef.current = '';
-    setPttTranscript('');
-    setPttStatus('Listening... release to send');
+    setPttStatus('Gemini Live is listening. Release to stop.');
+    void phoneLive.start();
 
-    try {
-      const rec = new (SpeechRecCtor as new () => {
-        continuous: boolean;
-        interimResults: boolean;
-        lang: string;
-        onresult: ((ev: { results: ArrayLike<{ isFinal?: boolean; 0: { transcript: string } }> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      })();
-      rec.continuous = true;
-      rec.interimResults = true;
-      rec.lang = 'en-US';
-      rec.onresult = (ev) => {
-        const parts: string[] = [];
-        for (let i = 0; i < ev.results.length; i += 1) {
-          parts.push(ev.results[i][0]?.transcript || '');
-        }
-        const combined = parts.join(' ').trim();
-        pttTranscriptRef.current = combined;
-        setPttTranscript(combined);
-      };
-      rec.onerror = () => {
-        void stopPttAndDispatch(false);
-      };
-      rec.start();
-      pttRecognitionRef.current = rec;
-    } catch {
-      void stopPttAndDispatch(false);
-      setActionError('Could not start microphone speech recognition.');
-      return;
-    }
-
-    // Dead-man heartbeat (Skydive-Mobile TalkPress pattern): auto-releases if finger/tab stalls
     if (pttHeartbeatTimerRef.current) clearInterval(pttHeartbeatTimerRef.current);
     pttHeartbeatTimerRef.current = setInterval(() => {
       if (document.hidden || !pttGuardRef.current.heartbeat(Date.now())) {
@@ -1766,77 +1674,17 @@ export function PhoneRemoteView() {
   };
 
   const toggleLiveMic = () => {
-    if (liveMicActiveRef.current) {
+    if (liveMicActiveRef.current || phoneLive.activeRef.current) {
       stopLiveMic();
       return;
     }
     if (!tokenRef.current) return;
     setActionError(null);
-    const SpeechRecCtor =
-      (window as unknown as Record<string, unknown>).SpeechRecognition ||
-      (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
-
-    if (typeof SpeechRecCtor !== 'function') {
-      setActionError(
-        'Live Mic speech recognition requires HTTPS (use Start Anywhere Tunnel QR) or Chrome on Android.',
-      );
-      return;
-    }
-
     liveMicActiveRef.current = true;
     setLiveMicActive(true);
     setPttTranscript('');
-    setPttStatus('Live Mic active — speak naturally, tap mic to mute');
-
-    const startContinuousSession = () => {
-      if (!liveMicActiveRef.current || document.hidden) return;
-      try {
-        const rec = new (SpeechRecCtor as new () => {
-          continuous: boolean;
-          interimResults: boolean;
-          lang: string;
-          onresult: ((ev: { resultIndex?: number; results: ArrayLike<{ isFinal?: boolean; 0: { transcript: string } }> }) => void) | null;
-          onerror: (() => void) | null;
-          onend: (() => void) | null;
-          start: () => void;
-          stop: () => void;
-        })();
-        rec.continuous = true;
-        rec.interimResults = true;
-        rec.lang = 'en-US';
-        rec.onresult = (ev) => {
-          const startIdx = typeof ev.resultIndex === 'number' ? ev.resultIndex : 0;
-          let interim = '';
-          for (let i = startIdx; i < ev.results.length; i += 1) {
-            const res = ev.results[i];
-            const text = res[0]?.transcript?.trim() || '';
-            if (!text) continue;
-            if (res.isFinal) {
-              setPttTranscript('');
-              void dispatchVoiceTranscript(text);
-            } else {
-              interim += (interim ? ' ' : '') + text;
-            }
-          }
-          if (interim) setPttTranscript(interim);
-        };
-        rec.onerror = () => {
-          stopLiveMic();
-        };
-        rec.onend = () => {
-          if (liveMicActiveRef.current && !document.hidden) {
-            setTimeout(startContinuousSession, 250);
-          }
-        };
-        rec.start();
-        pttRecognitionRef.current = rec;
-      } catch {
-        stopLiveMic();
-        setActionError('Could not start Live Mic speech recognition.');
-      }
-    };
-
-    startContinuousSession();
+    setPttStatus('Starting Gemini Live…');
+    void phoneLive.start();
   };
 
   const handleTestMic = async () => {
@@ -1915,10 +1763,53 @@ export function PhoneRemoteView() {
     }
   };
 
+  useEffect(() => {
+    liveMicActiveRef.current = phoneLive.active && voiceMode === 'live';
+    setLiveMicActive(liveMicActiveRef.current);
+    if (!phoneLive.active) setPttActive(false);
+    if (phoneLive.transcript) setPttTranscript(phoneLive.transcript);
+  }, [phoneLive.active, phoneLive.transcript, voiceMode]);
+
+  useEffect(() => {
+    const api = {
+      start: () => {
+        if (!tokenRef.current) return 'unpaired';
+        setVoiceMode('live');
+        liveMicActiveRef.current = true;
+        setLiveMicActive(true);
+        void phoneLive.start();
+        return 'ok';
+      },
+      stop: () => {
+        stopLiveMic();
+        return 'ok';
+      },
+      toggle: () => {
+        if (phoneLive.activeRef.current) {
+          stopLiveMic();
+          return 'stopped';
+        }
+        setVoiceMode('live');
+        liveMicActiveRef.current = true;
+        setLiveMicActive(true);
+        void phoneLive.start();
+        return 'started';
+      },
+      toggleAiMute: () => {
+        phoneLive.toggleAiMute();
+        return phoneLive.aiMuted ? 'unmuted' : 'muted';
+      },
+    };
+    (window as unknown as { OmniPhoneLive?: typeof api }).OmniPhoneLive = api;
+    return () => {
+      delete (window as unknown as { OmniPhoneLive?: typeof api }).OmniPhoneLive;
+    };
+  }, [phoneLive.activeRef, phoneLive.aiMuted, phoneLive.start, phoneLive.toggleAiMute, stopLiveMic]);
+
   // Auto-mute Live Mic when tab hides or session is hard-stopped/disconnected
   useEffect(() => {
     const onVis = () => {
-      if (document.hidden && liveMicActiveRef.current) {
+      if (document.hidden && (liveMicActiveRef.current || phoneLive.activeRef.current)) {
         stopLiveMic();
       }
     };
@@ -1927,21 +1818,14 @@ export function PhoneRemoteView() {
       document.removeEventListener('visibilitychange', onVis);
       micTestCleanupRef.current?.();
       if (pttHeartbeatTimerRef.current) clearInterval(pttHeartbeatTimerRef.current);
-      if (pttRecognitionRef.current) {
-        try {
-          pttRecognitionRef.current.stop();
-        } catch {
-          // Ignore
-        }
-      }
     };
-  }, [stopLiveMic]);
+  }, [phoneLive.activeRef, stopLiveMic]);
 
   useEffect(() => {
-    if (boot?.arbiter?.hardStopped && liveMicActiveRef.current) {
+    if (boot?.arbiter?.hardStopped && (liveMicActiveRef.current || phoneLive.activeRef.current)) {
       stopLiveMic();
     }
-  }, [boot?.arbiter?.hardStopped, stopLiveMic]);
+  }, [boot?.arbiter?.hardStopped, phoneLive.activeRef, stopLiveMic]);
 
   const activeSessionCode = device?.sessionCode
     ? formatRemoteSessionCode(device.sessionCode)
@@ -2433,7 +2317,7 @@ export function PhoneRemoteView() {
 
   const composerForm = (
     <div className="shrink-0 bg-white dark:bg-[#111114] border-t border-zinc-200/80 dark:border-white/[0.08]">
-      {/* Voice Mode Bar: Hold-to-Talk vs. Continuous Live Mic (always starts muted) + Test Mic */}
+      {/* Voice Mode Bar: Hold-to-Talk vs. Continuous Live Mic + Test Mic */}
       <div className="px-3 pt-2 flex items-center justify-between gap-2 text-[11px]">
         <div className="inline-flex items-center rounded-lg bg-zinc-100 dark:bg-white/[0.06] p-0.5 shrink-0">
           <button
@@ -2441,7 +2325,7 @@ export function PhoneRemoteView() {
             data-testid="voice-mode-ptt-btn"
             aria-pressed={voiceMode === 'ptt'}
             onClick={() => {
-              if (liveMicActiveRef.current) stopLiveMic();
+              if (liveMicActiveRef.current || phoneLive.active) stopLiveMic();
               setVoiceMode('ptt');
             }}
             className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
@@ -2537,8 +2421,8 @@ export function PhoneRemoteView() {
             onPointerLeave={() => {
               if (pttActive) void stopPttAndDispatch(true);
             }}
-            aria-label="Hold to talk voice command"
-            title="Hold to Talk (dead-man auto-release when finger lifts)"
+            aria-label="Hold to talk with Gemini Live"
+            title="Hold to talk. Gemini Live speaks and controls while the mic is held."
             className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors shrink-0 select-none touch-none ${
               pttActive
                 ? 'bg-rose-600 text-white border-rose-500 scale-95'
@@ -2554,8 +2438,8 @@ export function PhoneRemoteView() {
             disabled={hardStopped}
             aria-pressed={liveMicActive}
             onClick={toggleLiveMic}
-            aria-label={liveMicActive ? 'Mute live microphone' : 'Start live microphone'}
-            title={liveMicActive ? 'Tap to mute live mic' : 'Tap to start live voice commands'}
+            aria-label={liveMicActive ? 'Stop Gemini Live microphone' : 'Start Gemini Live microphone'}
+            title={liveMicActive ? 'Tap to stop Gemini Live' : 'Tap to start Gemini Live with spoken replies'}
             className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors shrink-0 ${
               liveMicActive
                 ? 'bg-rose-600 text-white border-rose-500'
@@ -3003,6 +2887,14 @@ export function PhoneRemoteView() {
           {composerForm}
         </div>
       )}
+      <PhoneVoiceOrb
+        visible={phoneLive.active || phoneLive.connecting}
+        userLevel={phoneLive.userLevel}
+        aiLevel={phoneLive.aiLevel}
+        aiMuted={phoneLive.aiMuted}
+        connecting={phoneLive.connecting}
+        onToggleAiMute={phoneLive.toggleAiMute}
+      />
     </div>
   );
 }

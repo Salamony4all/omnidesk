@@ -6,6 +6,7 @@ import type { OmniDeskRuntime } from '../core/runtime.ts';
 import type { RemotePairingManager } from './remote-pairing.ts';
 import { createRemoteControlRouter } from './remote-router.ts';
 import { RemoteLiveStreamHub } from './live-stream-hub.ts';
+import { RemoteLiveVoiceHub } from './remote-live-voice.ts';
 
 /**
  * Isolated opt-in LAN HTTP server for Phone Remote Control.
@@ -14,7 +15,8 @@ import { RemoteLiveStreamHub } from './live-stream-hub.ts';
  * and serves ONLY:
  *   1. `/api/remote/*` (strictly authenticated via pairing code / Bearer session token)
  *   2. `/api/remote/ws` (ticket-authenticated live binary desktop stream & instant input)
- *   3. Static SPA frontend assets and `/remote` route for mobile browsers
+ *   3. `/api/remote/live` (ticket-authenticated Gemini Live voice for the paired phone)
+ *   4. Static SPA frontend assets and `/remote` route for mobile browsers
  *
  * The primary OmniDesk MCP server (`127.0.0.1:3840`) — including `/mcp`,
  * `/api/providers`, `/api/settings`, and `/api/remote-admin/*` — stays strictly
@@ -26,6 +28,7 @@ export class RemoteBridgeServer {
   private readonly distDir: string;
   private server: http.Server | null = null;
   private liveStreamHub: RemoteLiveStreamHub | null = null;
+  private liveVoiceHub: RemoteLiveVoiceHub | null = null;
   private startPromise: Promise<void> | null = null;
 
   constructor(options: {
@@ -112,9 +115,15 @@ export class RemoteBridgeServer {
       runtime: this.runtime,
       pairing: this.pairing,
     });
+    const liveVoiceHub = new RemoteLiveVoiceHub({
+      runtime: this.runtime,
+      pairing: this.pairing,
+    });
 
     server.on('upgrade', (request, socket, head) => {
-      const handled = liveStreamHub.handleUpgrade(request, socket, head);
+      const handled =
+        liveStreamHub.handleUpgrade(request, socket, head) ||
+        liveVoiceHub.handleUpgrade(request, socket, head);
       if (!handled) {
         socket.destroy();
       }
@@ -124,6 +133,7 @@ export class RemoteBridgeServer {
       const onError = (err: NodeJS.ErrnoException) => {
         server.off('listening', onListening);
         void liveStreamHub.close().catch(() => {});
+        void liveVoiceHub.close().catch(() => {});
         this.pairing.setBridgeStatus(
           false,
           err.code === 'EADDRINUSE'
@@ -140,6 +150,7 @@ export class RemoteBridgeServer {
         }
         this.server = server;
         this.liveStreamHub = liveStreamHub;
+        this.liveVoiceHub = liveVoiceHub;
         this.pairing.setBridgeStatus(true, null);
         resolve();
       };
@@ -151,9 +162,14 @@ export class RemoteBridgeServer {
 
   async stop(): Promise<void> {
     const hub = this.liveStreamHub;
+    const liveVoiceHub = this.liveVoiceHub;
     this.liveStreamHub = null;
+    this.liveVoiceHub = null;
     if (hub) {
       await hub.close().catch(() => {});
+    }
+    if (liveVoiceHub) {
+      await liveVoiceHub.close().catch(() => {});
     }
     const srv = this.server;
     this.server = null;
