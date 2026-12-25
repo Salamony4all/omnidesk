@@ -38,6 +38,7 @@ const PC_CONTROL_TOOLS = new Set([
   'get_desktop_state',
   'compile_ui',
   'find_element',
+  'inspect_element',
   'annotate_screen',
 ]);
 

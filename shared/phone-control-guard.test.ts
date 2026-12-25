@@ -34,6 +34,7 @@ test('phone wake and switch phrases select phone control and keep the rest of th
   assert.deepEqual(parsePhoneControlPhrase('switch to PC'), { switchTo: 'pc', remainder: '' });
   assert.deepEqual(parsePhoneControlPhrase('open YouTube'), { switchTo: null, remainder: 'open YouTube' });
   assert.equal(isPcControlTool('desktop_action'), true);
+  assert.equal(isPcControlTool('inspect_element'), true);
   assert.equal(isPcControlTool('android_phone_action'), false);
 });
 

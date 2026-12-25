@@ -81,47 +81,50 @@ export function buildRollingMemorySummary(
   existingSummary: string,
   messagesToCompact: ChatStreamItem[],
 ): string {
-  const bullets: string[] = [];
+  const objectives: string[] = [];
+  const verified: string[] = [];
+  const failed: string[] = [];
+  const unresolved: string[] = [];
 
   if (existingSummary.trim()) {
-    const existingLines = existingSummary
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
-    bullets.push(...existingLines);
+    unresolved.push(existingSummary.trim());
   }
-
-  let toolCount = 0;
-  const notableTools: string[] = [];
 
   for (const m of messagesToCompact) {
     if (m.toolCall) {
-      toolCount += 1;
-      if (notableTools.length < 4 && m.text.trim()) {
-        notableTools.push(condenseLine(m.text, 70));
+      const line = condenseLine(m.text || m.toolCall.name, 110);
+      if (m.toolCall.status === 'completed' && m.toolCall.verification?.verified !== false) {
+        if (verified.length < 8) verified.push(line);
+      } else if (m.toolCall.status === 'error' || m.toolCall.status === 'deviation' || m.toolCall.verification?.verified === false) {
+        if (failed.length < 6) failed.push(line);
+      } else if (unresolved.length < 6) {
+        unresolved.push(line);
       }
       continue;
     }
-    if (m.role === 'user' && m.text.trim()) {
-      bullets.push(`- User asked: ${condenseLine(m.text, 130)}`);
-    } else if (m.role === 'assistant' && m.text.trim()) {
-      bullets.push(`- Outcome: ${condenseLine(m.text, 150)}`);
+    if (m.role === 'user' && m.text.trim() && objectives.length < 4) {
+      objectives.push(condenseLine(m.text, 140));
+    } else if (m.role === 'assistant' && m.text.trim() && verified.length < 8) {
+      verified.push(condenseLine(m.text, 140));
     }
   }
 
-  if (toolCount > 0 && notableTools.length > 0) {
-    bullets.push(`- Actions (${toolCount}): ${notableTools.join('; ')}`);
-  }
+  const sections = [
+    objectives.length ? `Objective: ${objectives.join(' | ')}` : '',
+    verified.length ? `Verified progress: ${verified.join(' | ')}` : '',
+    unresolved.length ? `Unresolved: ${unresolved.join(' | ')}` : '',
+    failed.length ? `Failed approaches: ${failed.join(' | ')}` : '',
+  ].filter(Boolean);
+  const bullets = sections.length > 0 ? sections : ['Objective: earlier turns were compacted.'];
 
-  // Keep the most recent summary bullets within MAX_SUMMARY_CHARS
+  // Keep the handoff sections in order, starting with the objective.
   const kept: string[] = [];
   let charTotal = 0;
-  for (let i = bullets.length - 1; i >= 0; i -= 1) {
-    const line = bullets[i];
+  for (const line of bullets) {
     if (charTotal + line.length + 1 > MAX_SUMMARY_CHARS && kept.length > 0) {
       break;
     }
-    kept.unshift(line);
+    kept.push(line);
     charTotal += line.length + 1;
   }
 
@@ -420,6 +423,40 @@ export class SessionStore {
    * Builds a token-budgeted conversation history + rolling memory block for the
    * active session, automatically compacting older turns when thresholds are crossed.
    */
+  recallCompactedContext(
+    sessionId?: string,
+    options?: { offset?: number; limit?: number },
+  ): {
+    sessionId: string;
+    offset: number;
+    limit: number;
+    total: number;
+    complete: boolean;
+    messages: Array<{ role: string; text: string; toolName?: string; status?: string }>;
+  } {
+    const session = sessionId
+      ? this.sessions.find((item) => item.id === sessionId) ?? this.getActiveSession()
+      : this.getActiveSession();
+    const cutoff = Math.min(Math.max(session.compactedUntilIndex || 0, 0), session.messages.length);
+    const archived = session.messages.slice(0, cutoff);
+    const offset = Math.max(0, Math.floor(options?.offset ?? 0));
+    const limit = Math.max(1, Math.min(20, Math.floor(options?.limit ?? 6)));
+    const slice = archived.slice(offset, offset + limit);
+    return {
+      sessionId: session.id,
+      offset,
+      limit,
+      total: archived.length,
+      complete: offset + slice.length >= archived.length,
+      messages: slice.map((message) => ({
+        role: message.role,
+        text: message.text.slice(0, 1500),
+        toolName: message.toolCall?.name,
+        status: message.toolCall?.status,
+      })),
+    };
+  }
+
   prepareModelContext(options?: { autoCompact?: boolean }): SessionModelContext {
     const session = this.getActiveSession();
     const autoRes = this.autoCompactIfNeeded(session.id, options?.autoCompact !== false);
@@ -443,7 +480,7 @@ export class SessionStore {
     }
 
     const memoryBlock = session.rollingSummary.trim()
-      ? `Earlier session memory (compacted for token efficiency):\n${session.rollingSummary.trim()}`
+      ? `Earlier session memory (compacted handoff; read recall_context for the archived turns):\n${session.rollingSummary.trim()}`
       : '';
 
     return {

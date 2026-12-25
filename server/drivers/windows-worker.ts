@@ -9,6 +9,7 @@ export type WindowsWorkerOp =
   | 'desktop_inspect'
   | 'desktop_action'
   | 'winrt_ocr'
+  | 'uia_action'
   | 'shutdown';
 
 export interface WorkerRequestEnvelope {

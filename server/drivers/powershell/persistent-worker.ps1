@@ -562,6 +562,26 @@ function Get-VirtualScreenBounds {
     return [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 }
 
+function Get-UiAutomationActions {
+    param($Element)
+    $actions = @()
+    try {
+        $pattern = $null
+        if ($Element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $actions += 'invoke' }
+    } catch {}
+    try {
+        $pattern = $null
+        if ($Element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) { $actions += 'toggle' }
+    } catch {}
+    try {
+        $pattern = $null
+        if ($Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+            if (-not $pattern.Current.IsReadOnly) { $actions += 'set_value' }
+        }
+    } catch {}
+    return $actions
+}
+
 function Invoke-DesktopInspect {
     param($payload)
     $fgHandle = [OmniDeskPersistentWin32]::GetForegroundWindow()
@@ -615,7 +635,7 @@ function Invoke-DesktopInspect {
                 $uiaWatch = [System.Diagnostics.Stopwatch]::StartNew()
                 $condition = [System.Windows.Automation.Condition]::TrueCondition
                 $descendants = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
-                $maxNodes = 65
+                $maxNodes = 200
                 $idx = 0
                 for ($i = 0; $i -lt $descendants.Count -and $idx -lt $maxNodes; $i++) {
                     if ($uiaWatch.ElapsedMilliseconds -gt 4000) { break }
@@ -656,6 +676,7 @@ function Invoke-DesktopInspect {
                         }
                         enabled     = [bool]$el.Current.IsEnabled
                         focused     = [bool]$el.Current.HasKeyboardFocus
+                        actions     = @(Get-UiAutomationActions $el)
                     }
                 }
             }
@@ -779,6 +800,76 @@ function New-WindowOcrCapture {
     }
     $gfx.Dispose()
     return @{ Bitmap = $bmp; X = $rect.Left; Y = $rect.Top }
+}
+
+function Invoke-UiAutomationAction {
+    param($payload)
+    $windowTitle = [string]$payload.window_title
+    $name = [string]$payload.name
+    $controlType = [string]$payload.control_type
+    $action = [string]$payload.action
+    $text = [string]$payload.text
+    $targetX = if ($null -ne $payload.x) { [int]$payload.x } else { $null }
+    $targetY = if ($null -ne $payload.y) { [int]$payload.y } else { $null }
+    $window = [OmniDeskPersistentWin32]::ListTopWindows() | Where-Object {
+        $_.Title.IndexOf($windowTitle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+        $_.ProcessName.IndexOf($windowTitle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+    } | Select-Object -First 1
+    if (-not $window) { return [ordered]@{ ok = $false; summary = "No open window matched '$windowTitle'." } }
+    if ($window.Minimized) { return [ordered]@{ ok = $false; summary = "Window '$($window.Title)' is minimized." } }
+
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($window.Handle)
+    $descendants = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    $matches = @()
+    for ($i = 0; $i -lt $descendants.Count; $i++) {
+        $el = $descendants.Item($i)
+        $elName = [string]$el.Current.Name
+        $elType = ([string]$el.Current.ControlType.ProgrammaticName) -replace '^ControlType\.', ''
+        if ($elName -ne $name) { continue }
+        if ($controlType -and $elType -ne $controlType) { continue }
+        $rect = $el.Current.BoundingRectangle
+        if ($null -ne $targetX -and $null -ne $targetY) {
+            if ([Math]::Abs([int]$rect.X - $targetX) -gt 16 -or [Math]::Abs([int]$rect.Y - $targetY) -gt 16) { continue }
+        }
+        $matches += $el
+    }
+    if ($matches.Count -ne 1) {
+        return [ordered]@{ ok = $false; summary = "UI Automation match for '$name' was not unique." }
+    }
+    $target = $matches[0]
+    if ([bool]$target.Current.IsPassword -and $action -eq 'set_value') {
+        return [ordered]@{ ok = $false; summary = 'Refused to set a password field through UI Automation.' }
+    }
+    try {
+        switch ($action) {
+            'invoke' {
+                $pattern = $null
+                if (-not $target.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+                    throw "Element '$name' does not advertise Invoke."
+                }
+                $pattern.Invoke()
+            }
+            'toggle' {
+                $pattern = $null
+                if (-not $target.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+                    throw "Element '$name' does not advertise Toggle."
+                }
+                $pattern.Toggle()
+            }
+            'set_value' {
+                $pattern = $null
+                if (-not $target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+                    throw "Element '$name' does not advertise SetValue."
+                }
+                if ($pattern.Current.IsReadOnly) { throw "Element '$name' is read-only." }
+                $pattern.SetValue($text)
+            }
+            default { throw "Unsupported UI Automation action '$action'." }
+        }
+        return [ordered]@{ ok = $true; action = $action; summary = "UI Automation $action on '$name'." }
+    } catch {
+        return [ordered]@{ ok = $false; summary = $_.Exception.Message }
+    }
 }
 
 function Invoke-WinRtOcr {
@@ -1175,6 +1266,7 @@ while ($true) {
             'desktop_inspect' { Invoke-DesktopInspect -payload $payload }
             'desktop_action'  { Invoke-DesktopAction -payload $payload }
             'winrt_ocr'       { Invoke-WinRtOcr -payload $payload }
+            'uia_action'      { Invoke-UiAutomationAction -payload $payload }
             'shutdown'        { $null }
             default           { throw "Unsupported worker op: $op" }
         }

@@ -111,6 +111,11 @@ test('SessionStore auto-compacts long sessions into rolling memory and tracks sa
     assert.equal(ran.summary.contextStats.activeTurns, 4);
     assert.equal(ran.summary.contextStats.compactedTurns, 4);
     assert.ok(Boolean(ran.summary.contextStats.lastAutoCompactedAt));
+
+    const recalled = store.recallCompactedContext(store.getActiveSessionId(), { offset: 0, limit: 2 });
+    assert.ok(recalled.total > 0);
+    assert.equal(recalled.messages.length, 2);
+    assert.equal(recalled.complete, false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -177,6 +177,7 @@ export interface UIElementNode {
   className?: string;
   enabled: boolean;
   focused?: boolean;
+  actions?: string[];
 }
 
 export interface OcrTextBlock {
@@ -197,6 +198,7 @@ export interface CompiledElement {
   isPassword?: boolean;
   enabled: boolean;
   focused?: boolean;
+  actions?: string[];
 }
 
 export type ObservationTier = 'read_tree' | 'detect_webview' | 'winrt_ocr' | 'screenshot';
@@ -214,6 +216,10 @@ export interface CompiledUiSnapshot {
   elements: CompiledElement[];
   ocrLines: string[];
   resolution: { width: number; height: number };
+  totalElements?: number;
+  offset?: number;
+  limit?: number;
+  complete?: boolean;
 }
 
 export interface WindowInfo {

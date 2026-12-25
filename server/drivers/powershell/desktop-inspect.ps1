@@ -156,6 +156,26 @@ foreach ($w in $topWindows) {
     }
 }
 
+function Get-UiAutomationActions {
+    param($Element)
+    $actions = @()
+    try {
+        $pattern = $null
+        if ($Element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) { $actions += 'invoke' }
+    } catch {}
+    try {
+        $pattern = $null
+        if ($Element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) { $actions += 'toggle' }
+    } catch {}
+    try {
+        $pattern = $null
+        if ($Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+            if (-not $pattern.Current.IsReadOnly) { $actions += 'set_value' }
+        }
+    } catch {}
+    return $actions
+}
+
 $uiTree = @()
 if ($payload.include_ui_tree -ne $false) {
     $targetHandle = $fgHandle
@@ -190,7 +210,7 @@ if ($payload.include_ui_tree -ne $false) {
             $uiaWatch = [System.Diagnostics.Stopwatch]::StartNew()
             $condition = [System.Windows.Automation.Condition]::TrueCondition
             $descendants = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
-            $maxNodes = 65
+            $maxNodes = 200
             $idx = 0
             for ($i = 0; $i -lt $descendants.Count -and $idx -lt $maxNodes; $i++) {
                 if ($uiaWatch.ElapsedMilliseconds -gt 4000) { break }
@@ -236,6 +256,7 @@ if ($payload.include_ui_tree -ne $false) {
                     }
                     enabled     = [bool]$el.Current.IsEnabled
                     focused     = [bool]$el.Current.HasKeyboardFocus
+                    actions     = @(Get-UiAutomationActions $el)
                 }
             }
         }

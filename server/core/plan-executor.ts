@@ -71,6 +71,7 @@ export interface PlanStepRecord {
   ok: boolean;
   summary: string;
   facts: string[];
+  args?: Record<string, unknown>;
   verification?: VerificationOutcome;
   error?: string;
 }
@@ -389,13 +390,28 @@ export async function executePlanWith(params: {
   plan: NormalizedPlan;
   executeStep: (step: NormalizedPlanStep) => Promise<PlanStepExecutionResult>;
   verifyFinal?: (expect: ExpectationSpec) => Promise<VerificationOutcome>;
+  reuseVerified?: PlanStepRecord[];
 }): Promise<PlanRunResult> {
   const records: PlanStepRecord[] = [];
   let stoppedReason: PlanRunResult['stoppedReason'] = 'completed';
+  const reusable = new Map((params.reuseVerified ?? []).map((record) => [record.id, record]));
 
   for (const index of params.plan.order) {
     if (stoppedReason !== 'completed' && params.plan.stop_on_error) break;
     const step = params.plan.steps[index];
+    const previous = reusable.get(step.id);
+    if (
+      previous?.ok &&
+      previous.verification?.verified === true &&
+      previous.tool === step.tool &&
+      (!previous.args || isDeepStrictEqual(previous.args, step.args))
+    ) {
+      records.push({
+        ...previous,
+        summary: `Reused verified step "${step.id}". ${previous.summary}`,
+      });
+      continue;
+    }
     let result: PlanStepExecutionResult;
     try {
       result = await params.executeStep(step);
@@ -418,6 +434,7 @@ export async function executePlanWith(params: {
       ok: result.ok,
       summary: result.summary,
       facts: step.facts ?? [],
+      args: step.args,
       verification: result.verification,
       error: result.ok ? undefined : result.error ?? result.summary,
     });

@@ -190,8 +190,11 @@ test('tool builders emit valid schemas matching WindowsDesktopDriver and Browser
       deskActions.includes('wait') &&
       deskActions.includes('move') &&
       deskActions.includes('hover') &&
-      deskActions.includes('middle_click'),
+      deskActions.includes('middle_click') &&
+      deskActions.includes('set_value'),
   );
+  assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'compile_ui'));
+  assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'confirm_interrupted_action'));
   assert.ok('delta' in (deskSpec?.parameters.properties ?? {}));
   assert.ok('delta_x' in (deskSpec?.parameters.properties ?? {}));
   assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'run_command'));

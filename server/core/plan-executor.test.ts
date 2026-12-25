@@ -255,3 +255,56 @@ test('executePlanWith runs the final verifier and reports completion', async () 
   assert.equal(run.assessment.complete, true);
   assert.equal(run.finalVerification?.verified, true);
 });
+
+test('executePlanWith reuses a previously verified step and still runs the rest', async () => {
+  const plan = normalizePlanInput({
+    steps: [
+      { id: 'open', tool: 'desktop_action', args: { action: 'focus_window' } },
+      { id: 'save', tool: 'desktop_action', args: { action: 'hotkey', keys: 'Ctrl+S' } },
+    ],
+  });
+  const executed: string[] = [];
+  const run = await executePlanWith({
+    plan,
+    reuseVerified: [
+      {
+        id: 'open',
+        tool: 'desktop_action',
+        status: 'completed',
+        ok: true,
+        summary: 'focused',
+        facts: [],
+        verification: verified({ title_contains: 'Demo' }),
+      },
+    ],
+    executeStep: async (step) => {
+      executed.push(step.id);
+      return { ok: true, summary: 'saved', verification: verified({ text_present: 'saved' }) };
+    },
+  });
+  assert.deepEqual(executed, ['save']);
+  assert.match(run.records[0].summary, /Reused verified step/);
+  assert.equal(run.records.length, 2);
+
+  const changed: string[] = [];
+  await executePlanWith({
+    plan,
+    reuseVerified: [
+      {
+        id: 'open',
+        tool: 'desktop_action',
+        status: 'completed',
+        ok: true,
+        summary: 'focused',
+        facts: [],
+        args: { action: 'focus_window', window_title: 'Other' },
+        verification: verified({ title_contains: 'Demo' }),
+      },
+    ],
+    executeStep: async (step) => {
+      changed.push(step.id);
+      return { ok: true, summary: 'ran', verification: verified({ text_present: 'saved' }) };
+    },
+  });
+  assert.deepEqual(changed, ['open', 'save']);
+});

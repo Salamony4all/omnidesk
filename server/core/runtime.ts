@@ -92,6 +92,14 @@ import {
 import { LocalAsrManager } from '../voice/local-asr.ts';
 import { VisionDeltaTracker } from '../drivers/vision-optimizer.ts';
 import { shouldProactivelyMinimizeForPrompt } from '../../shared/remote-ui-utils.ts';
+import type { CompiledElement, CompiledUiSnapshot } from '../../shared/types.ts';
+import {
+  assertElementStillActionable,
+  assertSnapshotFresh,
+  pageCompiledSnapshot,
+} from './observation-guard.ts';
+import { IdempotencyStore, hashIdempotencyBody } from './idempotency-store.ts';
+import { InterruptedActionStore } from './interrupted-action.ts';
 
 export interface DesktopUpdateHandlers {
   checkNow: () => Promise<void>;
@@ -116,6 +124,7 @@ const FOREGROUND_DESKTOP_ACTIONS = new Set([
   'scroll',
   'type',
   'hotkey',
+  'set_value',
 ]);
 
 export interface ToolExecutionContext {
@@ -165,6 +174,9 @@ export class OmniDeskRuntime extends EventEmitter {
   private activeAnnotations: ScreenAnnotation[] = [];
   private annotationExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   private lastVerification: VerificationOutcome | null = null;
+  private readonly idempotency = new IdempotencyStore();
+  private readonly interruptedActions = new InterruptedActionStore();
+  private lastPlanRecords: PlanStepRecord[] = [];
   private updateState: UpdateState;
   private desktopUpdateHandlers: DesktopUpdateHandlers | null = null;
   private startupUpdateTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1349,6 +1361,21 @@ export class OmniDeskRuntime extends EventEmitter {
       return { ok: true, aborted: true, state };
     }
 
+    const idempotencyKey = typeof args.idempotency_key === 'string' ? args.idempotency_key.trim() : '';
+    const mutatingTool = this.isMutatingTool(toolName, args);
+    const idempotencyScope = `${ctx.source}:${ctx.hostName ?? 'local'}`;
+    const idempotencyHash = idempotencyKey ? hashIdempotencyBody(toolName, args) : '';
+    if (idempotencyKey && mutatingTool) {
+      const existing = this.idempotency.lookup(idempotencyScope, idempotencyKey, idempotencyHash);
+      if (existing?.status === 'completed') return existing.result;
+      if (existing?.status === 'unknown') {
+        throw new Error(
+          existing.error ??
+            `Previous request ${idempotencyKey} has an unknown outcome. Inspect the screen before sending a new action.`,
+        );
+      }
+    }
+
     if (this.activeControlTarget === 'phone' && isPcControlTool(toolName)) {
       const reason =
         'Control is on the phone. This action would control the PC, so it was blocked. Switch back to PC to control the computer.';
@@ -1467,6 +1494,7 @@ export class OmniDeskRuntime extends EventEmitter {
       startedAt: liveActionStartedAt,
     });
 
+    let mutationStarted = false;
     try {
       lock.signal.throwIfAborted();
 
@@ -1532,6 +1560,8 @@ export class OmniDeskRuntime extends EventEmitter {
           ? (args.expect as ExpectationSpec)
           : undefined;
 
+      if (mutatingTool) this.interruptedActions.assertClearForMutation();
+
       switch (toolName) {
         case 'get_desktop_state': {
           const snap = await this.windowsDriver.getDesktopState({
@@ -1560,19 +1590,16 @@ export class OmniDeskRuntime extends EventEmitter {
           this.broadcast('compiledUi', compiled);
           const snap = this.windowsDriver.getLastSnapshot();
           if (snap) this.broadcast('snapshot', snap);
-          result = compiled;
+          result = pageCompiledSnapshot(compiled, {
+            offset: typeof args.offset === 'number' ? args.offset : undefined,
+            limit: typeof args.limit === 'number' ? args.limit : undefined,
+            query: typeof args.query === 'string' ? args.query : undefined,
+          });
           break;
         }
         case 'find_element': {
           const query = String(args.query || '');
-          let compiled = this.uiCompiler.getLastCompiled();
-          if (!compiled || typeof args.window_title === 'string') {
-            compiled = await this.uiCompiler.compileUi(this.createObservationProvider(), {
-              windowTitle: typeof args.window_title === 'string' ? args.window_title : undefined,
-              noVision,
-            });
-            this.broadcast('compiledUi', compiled);
-          }
+          let compiled = await this.resolveCompiledSnapshot(args, noVision);
           const found = this.uiCompiler.findElement(query, compiled);
           result = {
             ok: Boolean(found.bestMatch),
@@ -1588,14 +1615,8 @@ export class OmniDeskRuntime extends EventEmitter {
             typeof args.element_id === 'string' ? args.element_id.trim() : '';
           const label = typeof args.label === 'string' ? args.label.trim() : '';
           const clickAction = args.double_click === true ? 'double_click' : 'click';
-          let compiled = this.uiCompiler.getLastCompiled();
-          if (!compiled || typeof args.window_title === 'string') {
-            compiled = await this.uiCompiler.compileUi(this.createObservationProvider(), {
-              windowTitle: typeof args.window_title === 'string' ? args.window_title : undefined,
-              noVision,
-            });
-            this.broadcast('compiledUi', compiled);
-          }
+          let compiled = await this.resolveCompiledSnapshot(args, noVision);
+          assertSnapshotFresh(compiled, compiled.snapshot_id);
           let el = elementId
             ? compiled.elements.find((item) => item.element_id === elementId) ?? null
             : null;
@@ -1607,6 +1628,7 @@ export class OmniDeskRuntime extends EventEmitter {
               `Element matching "${elementId || label}" was not found in compiled snapshot ${compiled.snapshot_id}.`,
             );
           }
+          el = await this.preflightCompiledElement(el, compiled, noVision);
           if (ctx.source === 'text_chat' || ctx.source === 'live_voice') {
             this.emit('window_auto_minimize_capsule');
           }
@@ -1627,13 +1649,50 @@ export class OmniDeskRuntime extends EventEmitter {
           });
           await this.runCalmPreClickGuard(lock.signal, clickAction);
           lock.signal.throwIfAborted();
-          const clickRes = await this.windowsDriver.performAction({
-            action: clickAction,
-            x: cx,
-            y: cy,
-            element_id: el.element_id,
-            restore_cursor: shouldRestoreUserCursor(clickAction, settings.coSupportCursor),
-          });
+          mutationStarted = true;
+          this.interruptedActions.begin('smart_click', `Click ${el.rawName || label || elementId}`);
+          const uiAction =
+            clickAction === 'click' && el.actions?.includes('invoke')
+              ? 'invoke'
+              : clickAction === 'click' && el.actions?.includes('toggle')
+                ? 'toggle'
+                : null;
+          let clickRes: Record<string, unknown>;
+          if (uiAction) {
+            const uiRes = await this.windowsDriver.performUiAction({
+              action: uiAction,
+              windowTitle: compiled.activeWindow,
+              name: el.rawName,
+              controlType: el.controlType,
+              x: el.bounds.x,
+              y: el.bounds.y,
+            });
+            clickRes = uiRes.ok
+              ? { ...uiRes, execution_status: 'dispatched' }
+              : {
+                  ...(await this.windowsDriver.performAction({
+                    action: clickAction,
+                    x: cx,
+                    y: cy,
+                    element_id: el.element_id,
+                    restore_cursor: shouldRestoreUserCursor(clickAction, settings.coSupportCursor),
+                  })),
+                  execution_status: 'dispatched',
+                  uiAutomationFallback: uiRes.summary,
+                };
+          } else {
+            clickRes = {
+              ...(await this.windowsDriver.performAction({
+                action: clickAction,
+                x: cx,
+                y: cy,
+                element_id: el.element_id,
+                restore_cursor: shouldRestoreUserCursor(clickAction, settings.coSupportCursor),
+              })),
+              execution_status: 'dispatched',
+            };
+          }
+          this.interruptedActions.clear();
 
           if (expectSpec) {
             verification = await this.uiCompiler.verifyExpectation({
@@ -1663,15 +1722,115 @@ export class OmniDeskRuntime extends EventEmitter {
           const actionArgs: DesktopActionArgs = { ...(args as unknown as DesktopActionArgs) };
           const compiledId = actionArgs.element_id || actionArgs.element_ref;
           const snapForCoords = this.windowsDriver.getLastSnapshot();
-          if (compiledId && this.uiCompiler.getLastCompiled()) {
-            const matched = this.uiCompiler
-              .getLastCompiled()!
-              .elements.find((el) => el.element_id === compiledId);
-            if (matched) {
-              actionArgs.x = Math.round(matched.bounds.x + matched.bounds.width / 2);
-              actionArgs.y = Math.round(matched.bounds.y + matched.bounds.height / 2);
-              actionArgs.coord_space = 'screen_px';
+          const boundSnapshot =
+            compiledId || typeof args.snapshot_id === 'string'
+              ? await this.resolveCompiledSnapshot(args, noVision)
+              : this.uiCompiler.getLastCompiled();
+          if (compiledId && boundSnapshot) {
+            const matched = boundSnapshot.elements.find((el) => el.element_id === compiledId);
+            if (!matched) {
+              throw new Error(
+                `Element ${compiledId} was not found in compiled snapshot ${boundSnapshot.snapshot_id}.`,
+              );
             }
+            const live = await this.preflightCompiledElement(matched, boundSnapshot, noVision);
+            actionArgs.x = Math.round(live.bounds.x + live.bounds.width / 2);
+            actionArgs.y = Math.round(live.bounds.y + live.bounds.height / 2);
+            actionArgs.coord_space = 'screen_px';
+            if (actionArgs.action === 'set_value') {
+              if (live.isPassword) throw new Error('Refused to set a password field.');
+              if (typeof actionArgs.text !== 'string') throw new Error('set_value requires text.');
+              mutationStarted = true;
+              this.interruptedActions.begin('desktop_action', `Set value on ${live.rawName}`);
+              const setRes = await this.windowsDriver.performUiAction({
+                action: 'set_value',
+                windowTitle: boundSnapshot.activeWindow,
+                name: live.rawName,
+                controlType: live.controlType,
+                x: live.bounds.x,
+                y: live.bounds.y,
+                text: actionArgs.text,
+              });
+              if (!setRes.ok) throw new Error(setRes.summary);
+              this.interruptedActions.clear();
+              if (expectSpec) {
+                verification = await this.uiCompiler.verifyExpectation({
+                  expect: expectSpec,
+                  provider: this.createObservationProvider(),
+                  noVision,
+                });
+                this.lastVerification = verification;
+                this.broadcast('verification', verification);
+              }
+              result = {
+                ...setRes,
+                execution_status: 'dispatched',
+                snapshot_id: boundSnapshot.snapshot_id,
+                ...(verification
+                  ? {
+                      verified: verification.verified,
+                      status: verification.status,
+                      verification,
+                    }
+                  : {}),
+              };
+              break;
+            }
+            const uiAction =
+              actionArgs.action === 'click' && live.actions?.includes('invoke')
+                ? 'invoke'
+                : actionArgs.action === 'click' && live.actions?.includes('toggle')
+                  ? 'toggle'
+                  : null;
+            if (uiAction) {
+              const protectedHit = findProtectedRectHit(
+                { x: actionArgs.x!, y: actionArgs.y! },
+                this.getProtectedUiBounds(),
+              );
+              if (protectedHit) {
+                throw new Error(
+                  `Self-Click Protection: Refused synthetic click inside OmniDesk's own Confirm / Control UI (${protectedHit.label ?? 'protected panel'}).`,
+                );
+              }
+              mutationStarted = true;
+              this.interruptedActions.begin('desktop_action', `Click ${live.rawName}`);
+              const uiRes = await this.windowsDriver.performUiAction({
+                action: uiAction,
+                windowTitle: boundSnapshot.activeWindow,
+                name: live.rawName,
+                controlType: live.controlType,
+                x: live.bounds.x,
+                y: live.bounds.y,
+              });
+              if (uiRes.ok) {
+                this.interruptedActions.clear();
+                if (expectSpec) {
+                  verification = await this.uiCompiler.verifyExpectation({
+                    expect: expectSpec,
+                    provider: this.createObservationProvider(),
+                    noVision,
+                  });
+                  this.lastVerification = verification;
+                  this.broadcast('verification', verification);
+                }
+                result = {
+                  ...uiRes,
+                  execution_status: 'dispatched',
+                  element_id: live.element_id,
+                  snapshot_id: boundSnapshot.snapshot_id,
+                  ...(verification
+                    ? {
+                        verified: verification.verified,
+                        status: verification.status,
+                        verification,
+                      }
+                    : {}),
+                };
+                break;
+              }
+            }
+          } else if (actionArgs.action === 'set_value') {
+            throw new Error('set_value requires element_id from a compiled snapshot.');
           } else if (
             typeof actionArgs.x === 'number' &&
             typeof actionArgs.y === 'number' &&
@@ -1769,7 +1928,12 @@ export class OmniDeskRuntime extends EventEmitter {
           }
 
           await this.runCalmPreClickGuard(lock.signal, actionArgs.action);
+          if (actionArgs.action !== 'wait') {
+            mutationStarted = true;
+            this.interruptedActions.begin('desktop_action', String(actionArgs.action));
+          }
           const actRes = await this.windowsDriver.performAction(actionArgs, lock.signal);
+          if (actionArgs.action !== 'wait') this.interruptedActions.clear();
           lock.signal.throwIfAborted();
 
           if (expectSpec) {
@@ -1793,6 +1957,7 @@ export class OmniDeskRuntime extends EventEmitter {
 
           result = {
             ...actRes,
+            execution_status: 'dispatched',
             ...(verification
               ? {
                   verified: verification.verified,
@@ -2048,6 +2213,8 @@ export class OmniDeskRuntime extends EventEmitter {
             result = { ok: false, error: `Unsupported Android action: ${rawAction}` };
             break;
           }
+          mutationStarted = true;
+          this.interruptedActions.begin('android_phone_action', rawAction);
           const actionResult = await this.executeAndroidPhoneAction(
             {
               action: rawAction as 'tap' | 'long_press' | 'swipe' | 'key' | 'type' | 'launch_app',
@@ -2084,7 +2251,8 @@ export class OmniDeskRuntime extends EventEmitter {
             },
             ctx.hostName || ctx.source,
           );
-          result = actionResult;
+          this.interruptedActions.clear();
+          result = { ...(actionResult as unknown as Record<string, unknown>), execution_status: 'dispatched' };
           break;
         }
         case 'run_command': {
@@ -2149,6 +2317,38 @@ export class OmniDeskRuntime extends EventEmitter {
           );
           break;
         }
+        case 'inspect_element': {
+          const snapshotId = String(args.snapshot_id || '');
+          const compiled = assertSnapshotFresh(this.uiCompiler.getSnapshotById(snapshotId), snapshotId);
+          const elementId = String(args.element_id || '');
+          const element = compiled.elements.find((item) => item.element_id === elementId) ?? null;
+          result = {
+            ok: Boolean(element),
+            snapshot_id: compiled.snapshot_id,
+            element,
+          };
+          break;
+        }
+        case 'recall_context': {
+          result = this.sessionStore.recallCompactedContext(undefined, {
+            offset: typeof args.offset === 'number' ? args.offset : 0,
+            limit: typeof args.limit === 'number' ? args.limit : 6,
+          });
+          break;
+        }
+        case 'confirm_interrupted_action': {
+          const pending = this.interruptedActions.current();
+          this.interruptedActions.clear();
+          result = {
+            ok: true,
+            cleared: Boolean(pending),
+            previous: pending,
+            summary: pending
+              ? `Cleared interrupted ${pending.toolName}. Inspect the screen before the next mutation.`
+              : 'No interrupted action was waiting.',
+          };
+          break;
+        }
         default:
           throw new Error(`Unknown OmniDesk tool: ${toolName}`);
       }
@@ -2197,9 +2397,18 @@ export class OmniDeskRuntime extends EventEmitter {
         },
       });
 
+      if (idempotencyKey && mutatingTool) {
+        this.idempotency.rememberCompleted(idempotencyScope, idempotencyKey, idempotencyHash, result);
+      }
       return result;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (mutationStarted) {
+        this.interruptedActions.markUnknown(msg);
+        if (idempotencyKey && mutatingTool) {
+          this.idempotency.rememberUnknown(idempotencyScope, idempotencyKey, idempotencyHash, msg);
+        }
+      }
       const durationMs = Date.now() - startMs;
       const failStatus = lock.signal.aborted ? 'aborted' : 'error';
 
@@ -2279,6 +2488,47 @@ export class OmniDeskRuntime extends EventEmitter {
     throw new Error(reason);
   }
 
+  private isMutatingTool(toolName: string, args: Record<string, unknown>): boolean {
+    if (toolName === 'smart_click' || toolName === 'android_phone_action') return true;
+    if (toolName === 'desktop_action') return args.action !== 'wait';
+    return false;
+  }
+
+  private async resolveCompiledSnapshot(
+    args: Record<string, unknown>,
+    noVision: boolean,
+  ): Promise<CompiledUiSnapshot> {
+    const snapshotId = typeof args.snapshot_id === 'string' ? args.snapshot_id.trim() : '';
+    if (snapshotId) {
+      return assertSnapshotFresh(this.uiCompiler.getSnapshotById(snapshotId), snapshotId);
+    }
+    const last = this.uiCompiler.getLastCompiled();
+    const windowTitle = typeof args.window_title === 'string' ? args.window_title : undefined;
+    const stale = !last || Date.now() - Date.parse(last.timestamp) > 30_000;
+    if (!last || windowTitle || stale) {
+      const compiled = await this.uiCompiler.compileUi(this.createObservationProvider(), {
+        windowTitle,
+        noVision,
+      });
+      this.broadcast('compiledUi', compiled);
+      return compiled;
+    }
+    return last;
+  }
+
+  private async preflightCompiledElement(
+    element: CompiledElement,
+    snapshot: CompiledUiSnapshot,
+    noVision: boolean,
+  ): Promise<CompiledElement> {
+    const live = await this.uiCompiler.compileUi(this.createObservationProvider(), {
+      windowTitle: snapshot.activeWindow,
+      noVision,
+    });
+    this.broadcast('compiledUi', live);
+    return assertElementStillActionable(element, live);
+  }
+
   private async executePlanTool(
       args: Record<string, unknown>,
       ctx: ToolExecutionContext,
@@ -2301,6 +2551,7 @@ export class OmniDeskRuntime extends EventEmitter {
       };
       const run = await executePlanWith({
         plan,
+        reuseVerified: args.reuse_verified === true ? this.lastPlanRecords : undefined,
         executeStep: async (step) => {
           let tool = step.tool;
           let stepArgs = step.args;
@@ -2354,6 +2605,7 @@ export class OmniDeskRuntime extends EventEmitter {
         },
       });
 
+      this.lastPlanRecords = run.records;
       return {
         ok: run.assessment.complete,
         complete: run.assessment.complete,
@@ -3046,10 +3298,12 @@ function summarizeResult(
     : '';
 
   if (toolName === 'compile_ui') {
-    const count = Array.isArray(r.elements) ? r.elements.length : 0;
+    const shown = Array.isArray(r.elements) ? r.elements.length : 0;
+    const total = typeof r.totalElements === 'number' ? r.totalElements : shown;
     const steps = Array.isArray(r.ladderStepsUsed) ? r.ladderStepsUsed.join(' -> ') : 'read_tree';
     const cdpNote = r.cdpRecommended ? ' · WebView2/Chromium detected (CDP recommended)' : '';
-    return `Compiled ${count} stable elements (${r.snapshot_id}) via ${steps}${cdpNote}.`;
+    const pageNote = total !== shown ? ` (showing ${shown} of ${total})` : '';
+    return `Compiled ${total} stable elements (${r.snapshot_id}) via ${steps}${cdpNote}${pageNote}.`;
   }
   if (toolName === 'find_element') {
     const best = r.bestMatch as { element_id?: string; rawName?: string } | null;

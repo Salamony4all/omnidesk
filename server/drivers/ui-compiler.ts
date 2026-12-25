@@ -164,6 +164,7 @@ export class UiCompiler {
         isPassword: node.isPassword,
         enabled: node.enabled,
         focused: node.focused,
+        actions: node.actions,
       });
     }
 

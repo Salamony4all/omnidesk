@@ -32,6 +32,9 @@ export function createOmniDeskMcpServer(
       window_title: z.string().optional().describe('Optional partial title of window to compile'),
       force_ocr: z.boolean().optional().default(false).describe('Force WinRT OCR fusion even when UIA tree is populated'),
       allow_screenshot_fallback: z.boolean().optional().default(false),
+      query: z.string().optional().describe('Optional filter applied before paging'),
+      offset: z.number().int().min(0).optional(),
+      limit: z.number().int().min(1).max(200).optional().describe('Page size. Omit to return the full compiled snapshot.'),
       host_name: z.string().optional(),
     },
     async (args) => {
@@ -53,6 +56,7 @@ export function createOmniDeskMcpServer(
     {
       query: z.string().describe('Element label, role, or el_NN ID to locate'),
       window_title: z.string().optional(),
+      snapshot_id: z.string().optional().describe('Retained snapshot_id. Stale or missing snapshots are refused.'),
       host_name: z.string().optional(),
     },
     async (args) => {
@@ -74,6 +78,8 @@ export function createOmniDeskMcpServer(
     {
       label: z.string().describe('Visible control label or compiled element_id (e.g. "Run Build Task" or "el_03")'),
       window_title: z.string().optional(),
+      snapshot_id: z.string().optional().describe('Snapshot that produced the element. Stale snapshots are refused.'),
+      idempotency_key: z.string().optional().describe('Retry key. The same key and body returns the first result.'),
       expect: expectSchema,
       host_name: z.string().optional(),
     },
@@ -131,6 +137,7 @@ export function createOmniDeskMcpServer(
         'minimize_window',
         'maximize_window',
         'launch_app',
+        'set_value',
         'wait',
       ]),
       x: z.number().optional(),
@@ -142,7 +149,8 @@ export function createOmniDeskMcpServer(
       wait_ms: z.number().optional(),
       element_id: z.string().optional().describe('Stable compiled element_id from compile_ui (e.g. el_03)'),
       element_ref: z.string().optional().describe('Legacy element ref from get_desktop_state'),
-      snapshot_id: z.string().optional().describe('Optional snapshot_id from compile_ui'),
+      snapshot_id: z.string().optional().describe('Snapshot that produced element_id. Stale snapshots are refused.'),
+      idempotency_key: z.string().optional().describe('Retry key. The same key and body returns the first result.'),
       text: z.string().optional(),
       keys: z.string().optional().describe('Hotkey combo e.g. Ctrl+S, Alt+Left, Win+D (Win+L and Ctrl+Alt+Del are hard-blocked)'),
       window_title: z.string().optional(),
@@ -519,6 +527,7 @@ export function createOmniDeskMcpServer(
           .describe('Optional requirements to assess against the ledger.'),
         final_expect: expectSchema,
         stop_on_error: z.boolean().optional().default(true),
+        reuse_verified: z.boolean().optional().describe('Reuse a previous plan step when the same id, tool, and args already verified.'),
         host_name: z.string().optional(),
       },
       async (args) => {
@@ -574,7 +583,8 @@ export function createOmniDeskMcpServer(
       key: z
         .enum(['HOME', 'BACK', 'APP_SWITCH', 'ENTER', 'DEL', 'VOLUME_UP', 'VOLUME_DOWN', 'WAKEUP'])
         .optional(),
-      package_name: z.string().max(128).optional(),
+        package_name: z.string().max(128).optional(),
+      idempotency_key: z.string().optional().describe('Retry key. The same key and body returns the first result.'),
       host_name: z.string().optional(),
     },
     async (args) => {
@@ -586,6 +596,58 @@ export function createOmniDeskMcpServer(
       return {
         content: [{ type: 'text', text: JSON.stringify(result) }],
       };
+    },
+  );
+
+  server.tool(
+    'inspect_element',
+    'Read one compiled element from a retained snapshot, including advertised UI Automation actions.',
+    {
+      snapshot_id: z.string(),
+      element_id: z.string(),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('inspect_element', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+    },
+  );
+
+  server.tool(
+    'recall_context',
+    'Read archived turns from the compacted session history. This is history, not a new observation.',
+    {
+      offset: z.number().int().min(0).optional().default(0),
+      limit: z.number().int().min(1).max(20).optional().default(6),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('recall_context', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+    },
+  );
+
+  server.tool(
+    'confirm_interrupted_action',
+    'Clear an interrupted mutation after inspecting the screen. Required before repeating a click, type, or phone action whose outcome was unknown.',
+    {
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('confirm_interrupted_action', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'direct',
+      });
+      return { content: [{ type: 'text', text: JSON.stringify(result) }] };
     },
   );
 

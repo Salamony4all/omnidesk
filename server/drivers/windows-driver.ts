@@ -77,6 +77,7 @@ export interface DesktopActionArgs {
     | 'minimize_window'
     | 'maximize_window'
     | 'launch_app'
+    | 'set_value'
     | 'wait';
   x?: number;
   y?: number;
@@ -210,7 +211,7 @@ export class WindowsDesktopDriver {
   }
 
   private async tryWorkerCall<T>(
-    op: 'idle_ms' | 'get_foreground' | 'desktop_inspect' | 'desktop_action' | 'winrt_ocr',
+    op: 'idle_ms' | 'get_foreground' | 'desktop_inspect' | 'desktop_action' | 'winrt_ocr' | 'uia_action',
     payload: Record<string, unknown>,
     timeoutMs: number,
   ): Promise<T | null> {
@@ -724,6 +725,58 @@ export class WindowsDesktopDriver {
       return Array.isArray(parsed.blocks) ? parsed.blocks : [];
     } catch (err) {
       throw formatPowershellError(err, 'winrt-ocr.ps1');
+    }
+  }
+
+  async performUiAction(args: {
+    action: 'invoke' | 'toggle' | 'set_value';
+    windowTitle: string;
+    name: string;
+    controlType: string;
+    x: number;
+    y: number;
+    text?: string;
+  }): Promise<{ ok: boolean; action: string; summary: string }> {
+    this.assertWindowsHost('UI Automation action');
+    const payload = {
+      action: args.action,
+      window_title: args.windowTitle,
+      name: args.name,
+      control_type: args.controlType,
+      x: Math.round(args.x),
+      y: Math.round(args.y),
+      text: args.text ?? '',
+    };
+    const fast = await this.tryWorkerCall<Record<string, unknown>>('uia_action', payload, 12_000);
+    if (fast) {
+      return {
+        ok: Boolean(fast.ok),
+        action: args.action,
+        summary: typeof fast.summary === 'string' ? fast.summary : `UI Automation ${args.action}`,
+      };
+    }
+    const scriptPath = resolvePowershellScriptPath('uia-action.ps1');
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+        {
+          env: {
+            ...sanitizeChildEnv(),
+            OMNIDESK_PAYLOAD_JSON: JSON.stringify(payload),
+          },
+          windowsHide: true,
+          timeout: 12_000,
+        },
+      );
+      const parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
+      return {
+        ok: Boolean(parsed.ok),
+        action: args.action,
+        summary: typeof parsed.summary === 'string' ? parsed.summary : `UI Automation ${args.action}`,
+      };
+    } catch (err) {
+      throw formatPowershellError(err, 'uia-action.ps1');
     }
   }
 

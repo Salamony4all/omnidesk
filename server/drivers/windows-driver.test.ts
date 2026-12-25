@@ -57,7 +57,7 @@ test('switching and restoring keep both existing windows accessible', {
 test('Windows helpers preserve Unicode in JSON on OEM consoles', {
   skip: process.platform !== 'win32',
 }, () => {
-  for (const name of ['desktop-inspect', 'desktop-action', 'winrt-ocr']) {
+  for (const name of ['desktop-inspect', 'desktop-action', 'winrt-ocr', 'uia-action']) {
     const source = readFileSync(path.resolve('server/drivers/powershell', name + '.ps1'), 'utf8');
     // Exercise only the output setup so the test never captures or controls the desktop.
     const setup = source.match(/^\[Console\]::OutputEncoding\s*=.*$/mi)?.[0];
