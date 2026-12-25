@@ -71,6 +71,18 @@ test('Windows helpers preserve Unicode in JSON on OEM consoles', {
   }
 });
 
+test('WinRT OCR honors window_title instead of reading the whole desktop', () => {
+  const worker = readFileSync(path.resolve('server/drivers/powershell/persistent-worker.ps1'), 'utf8');
+  const fallback = readFileSync(path.resolve('server/drivers/powershell/winrt-ocr.ps1'), 'utf8');
+  assert.match(worker, /'winrt_ocr'\s+\{\s*Invoke-WinRtOcr -payload \$payload\s*\}/);
+  assert.match(worker, /function Invoke-WinRtOcr \{\s*param\(\$payload\)/);
+  assert.match(worker, /PrintWindow/);
+  assert.match(worker, /\$payload\.window_title/);
+  assert.match(fallback, /OMNIDESK_PAYLOAD_JSON/);
+  assert.match(fallback, /window_title/);
+  assert.match(fallback, /PrintWindow/);
+});
+
 test('resolvePowershellScriptPath prefers OMNIDESK_RESOURCES_DIR when set', () => {
   const resolved = resolvePowershellScriptPath('desktop-inspect.ps1', {
     env: { OMNIDESK_RESOURCES_DIR: '/opt/OmniDesk/resources' },

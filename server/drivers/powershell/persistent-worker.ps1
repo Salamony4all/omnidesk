@@ -90,6 +90,20 @@ public static class OmniDeskPersistentWin32 {
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+
     [DllImport("kernel32.dll")]
     public static extern uint GetCurrentThreadId();
 
@@ -703,14 +717,96 @@ function Invoke-DesktopInspect {
     }
 }
 
+function Test-BitmapMostlyBlack {
+    param($Bitmap)
+    if (-not $Bitmap -or $Bitmap.Width -lt 1 -or $Bitmap.Height -lt 1) { return $true }
+    $samples = 0
+    $dark = 0
+    $stepX = [Math]::Max(1, [int]($Bitmap.Width / 16))
+    $stepY = [Math]::Max(1, [int]($Bitmap.Height / 16))
+    for ($y = 0; $y -lt $Bitmap.Height; $y += $stepY) {
+        for ($x = 0; $x -lt $Bitmap.Width; $x += $stepX) {
+            $c = $Bitmap.GetPixel($x, $y)
+            $samples++
+            if (($c.R + $c.G + $c.B) -lt 24) { $dark++ }
+        }
+    }
+    return ($samples -gt 0 -and ($dark / $samples) -gt 0.98)
+}
+
+function Find-OcrTargetWindow {
+    param([string]$Needle)
+    if ([string]::IsNullOrWhiteSpace($Needle)) { return $null }
+    $topWindows = [OmniDeskPersistentWin32]::ListTopWindows()
+    return $topWindows | Where-Object {
+        $_.Title.IndexOf($Needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+        $_.ProcessName.IndexOf($Needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+    } | Select-Object -First 1
+}
+
+function New-WindowOcrCapture {
+    param($Window)
+    $rect = New-Object 'OmniDeskPersistentWin32+RECT'
+    if (-not [OmniDeskPersistentWin32]::GetWindowRect($Window.Handle, [ref]$rect)) { return $null }
+    $width = $rect.Right - $rect.Left
+    $height = $rect.Bottom - $rect.Top
+    if ($width -lt 8 -or $height -lt 8) { return $null }
+
+    $bmp = New-Object System.Drawing.Bitmap $width, $height
+    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+    $printed = $false
+    $hdc = [IntPtr]::Zero
+    try {
+        $hdc = $gfx.GetHdc()
+        $printed = [OmniDeskPersistentWin32]::PrintWindow($Window.Handle, $hdc, 2)
+    } finally {
+        if ($hdc -ne [IntPtr]::Zero) { $gfx.ReleaseHdc($hdc) }
+    }
+
+    $targetIsForeground = ($Window.Handle -eq [OmniDeskPersistentWin32]::GetForegroundWindow())
+    # Screen pixels of a covered window belong to the window in front. Copy the
+    # screen only when this window is actually in front and PrintWindow failed.
+    if (((-not $printed) -or (Test-BitmapMostlyBlack $bmp)) -and $targetIsForeground) {
+        $gfx.CopyFromScreen(
+            (New-Object System.Drawing.Point($rect.Left, $rect.Top)),
+            [System.Drawing.Point]::Empty,
+            (New-Object System.Drawing.Size($width, $height))
+        )
+    } elseif (-not $printed) {
+        $gfx.Dispose()
+        $bmp.Dispose()
+        return $null
+    }
+    $gfx.Dispose()
+    return @{ Bitmap = $bmp; X = $rect.Left; Y = $rect.Top }
+}
+
 function Invoke-WinRtOcr {
+    param($payload)
     Initialize-WinRtOcr
     $screenBounds = Get-VirtualScreenBounds
+    $originX = $screenBounds.X
+    $originY = $screenBounds.Y
     $bmp = $null; $gfx = $null; $ms = $null; $ras = $null; $writer = $null; $softwareBitmap = $null
     try {
-        $bmp = New-Object System.Drawing.Bitmap $screenBounds.Width, $screenBounds.Height
-        $gfx = [System.Drawing.Graphics]::FromImage($bmp)
-        $gfx.CopyFromScreen($screenBounds.Location, [System.Drawing.Point]::Empty, $screenBounds.Size)
+        $needle = if ($payload) { [string]$payload.window_title } else { '' }
+        if (-not [string]::IsNullOrWhiteSpace($needle)) {
+            $target = Find-OcrTargetWindow $needle
+            if (-not $target -or $target.Minimized) {
+                return [ordered]@{ ok = $true; blocks = @() }
+            }
+            $capture = New-WindowOcrCapture $target
+            if (-not $capture) {
+                return [ordered]@{ ok = $true; blocks = @() }
+            }
+            $bmp = $capture.Bitmap
+            $originX = $capture.X
+            $originY = $capture.Y
+        } else {
+            $bmp = New-Object System.Drawing.Bitmap $screenBounds.Width, $screenBounds.Height
+            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            $gfx.CopyFromScreen($screenBounds.Location, [System.Drawing.Point]::Empty, $screenBounds.Size)
+        }
 
         $ms = New-Object System.IO.MemoryStream
         $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
@@ -743,8 +839,8 @@ function Invoke-WinRtOcr {
                 $blocks += [ordered]@{
                     text   = $line.Text
                     bounds = [ordered]@{
-                        x      = $minX + $screenBounds.X
-                        y      = $minY + $screenBounds.Y
+                        x      = $minX + $originX
+                        y      = $minY + $originY
                         width  = ($maxX - $minX)
                         height = ($maxY - $minY)
                     }
@@ -1078,7 +1174,7 @@ while ($true) {
             'get_foreground'  { [ordered]@{ ok = $true; data = [OmniDeskPersistentWin32]::GetActiveWindowTitle() } }
             'desktop_inspect' { Invoke-DesktopInspect -payload $payload }
             'desktop_action'  { Invoke-DesktopAction -payload $payload }
-            'winrt_ocr'       { Invoke-WinRtOcr }
+            'winrt_ocr'       { Invoke-WinRtOcr -payload $payload }
             'shutdown'        { $null }
             default           { throw "Unsupported worker op: $op" }
         }

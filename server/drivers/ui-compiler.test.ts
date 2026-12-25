@@ -7,8 +7,13 @@ import { REDACTED_PASSWORD_TOKEN } from '../core/safety.ts';
 function makeProvider(options: {
   snapshot: DesktopSnapshot;
   ocr?: OcrTextBlock[];
-}): { provider: ObservationProvider; screenshotCalls: number; ocrCalls: number } {
-  const state = { screenshotCalls: 0, ocrCalls: 0 };
+}): {
+  provider: ObservationProvider;
+  screenshotCalls: number;
+  ocrCalls: number;
+  lastOcrWindowTitle: string | undefined;
+} {
+  const state = { screenshotCalls: 0, ocrCalls: 0, lastOcrWindowTitle: undefined as string | undefined };
   const provider: ObservationProvider = {
     async getDesktopState(args) {
       if (args.include_screenshot) {
@@ -16,8 +21,9 @@ function makeProvider(options: {
       }
       return options.snapshot;
     },
-    async runWinrtOcr() {
+    async runWinrtOcr(windowTitle) {
       state.ocrCalls += 1;
+      state.lastOcrWindowTitle = windowTitle;
       return options.ocr ?? [];
     },
   };
@@ -28,6 +34,9 @@ function makeProvider(options: {
     },
     get ocrCalls() {
       return state.ocrCalls;
+    },
+    get lastOcrWindowTitle() {
+      return state.lastOcrWindowTitle;
     },
   };
 }
@@ -110,7 +119,25 @@ test('Ladder escalates to WinRT OCR when UIA tree is sparse and refuses screensh
   const compiled = await compiler.compileUi(sparse.provider);
   assert.deepEqual(compiled.ladderStepsUsed, ['read_tree', 'detect_webview', 'winrt_ocr']);
   assert.equal(sparse.ocrCalls, 1);
+  assert.equal(sparse.lastOcrWindowTitle, 'Custom Canvas App');
   assert.equal(compiled.elements[0].source, 'ocr');
+
+  const targeted = makeProvider({
+    snapshot: {
+      timestamp: new Date().toISOString(),
+      environment: 'windows-native',
+      activeWindow: 'Grok Build',
+      windows: [
+        { title: 'Grok Build', processName: 'Grok.exe', pid: 7, focused: true },
+        { title: 'OmniDesk MCP', processName: 'OmniDesk MCP', pid: 8, focused: false },
+      ],
+      uiTree: [],
+      resolution: { width: 1280, height: 720 },
+    },
+    ocr: [{ text: 'Connect', bounds: { x: 40, y: 80, width: 90, height: 24 } }],
+  });
+  await compiler.compileUi(targeted.provider, { windowTitle: 'OmniDesk MCP', forceOcr: true });
+  assert.equal(targeted.lastOcrWindowTitle, 'OmniDesk MCP');
   assert.equal(compiled.elements[0].element_id, 'el_01');
   assert.equal(compiled.elements[0].rawName, 'Deploy Now');
 

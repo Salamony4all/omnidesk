@@ -7,11 +7,31 @@ $ErrorActionPreference = 'Stop'
 # Node reads stdout as UTF-8. OEM code pages can turn Unicode arrows into raw JSON control bytes.
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 
+if ($env:OMNIDESK_PAYLOAD_JSON) {
+    $jsonText = $env:OMNIDESK_PAYLOAD_JSON
+} elseif ($PayloadBase64) {
+    $jsonText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($PayloadBase64))
+} else {
+    $jsonText = '{}'
+}
+$payload = $jsonText | ConvertFrom-Json
+
 Add-Type @"
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 public static class OmniDeskOcrDpi {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
     [DllImport("user32.dll")]
     public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
@@ -24,6 +44,35 @@ public static class OmniDeskOcrDpi {
     [DllImport("user32.dll")]
     public static extern int GetSystemMetrics(int nIndex);
 
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    public static extern int GetWindowTextLength(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
     public static void EnablePerMonitorDpi() {
         try {
             if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return;
@@ -32,6 +81,44 @@ public static class OmniDeskOcrDpi {
             if (SetProcessDpiAwareness(2) == 0) return;
         } catch { }
         try { SetProcessDPIAware(); } catch { }
+    }
+
+    public class TopWindowEntry {
+        public IntPtr Handle;
+        public string Title;
+        public string ProcessName;
+        public bool Minimized;
+    }
+
+    public static List<TopWindowEntry> ListTopWindows() {
+        var list = new List<TopWindowEntry>();
+        var procCache = new Dictionary<int, string>();
+        EnumWindows(delegate (IntPtr hWnd, IntPtr lParam) {
+            if (!IsWindowVisible(hWnd)) return true;
+            int len = GetWindowTextLength(hWnd);
+            if (len <= 0) return true;
+            var sb = new StringBuilder(len + 1);
+            GetWindowText(hWnd, sb, sb.Capacity);
+            string title = sb.ToString();
+            if (string.IsNullOrWhiteSpace(title)) return true;
+            uint pidUint = 0;
+            GetWindowThreadProcessId(hWnd, out pidUint);
+            int pid = (int)pidUint;
+            string procName;
+            if (!procCache.TryGetValue(pid, out procName)) {
+                try { procName = Process.GetProcessById(pid).ProcessName; }
+                catch { procName = ""; }
+                procCache[pid] = procName;
+            }
+            list.Add(new TopWindowEntry {
+                Handle = hWnd,
+                Title = title,
+                ProcessName = procName,
+                Minimized = IsIconic(hWnd)
+            });
+            return true;
+        }, IntPtr.Zero);
+        return list;
     }
 }
 "@
@@ -73,9 +160,78 @@ if ($vw -gt 0 -and $vh -gt 0) {
     }
 }
 
-$bmp = New-Object System.Drawing.Bitmap $screenBounds.Width, $screenBounds.Height
-$gfx = [System.Drawing.Graphics]::FromImage($bmp)
-$gfx.CopyFromScreen($screenBounds.Location, [System.Drawing.Point]::Empty, $screenBounds.Size)
+function Test-BitmapMostlyBlack {
+    param($Bitmap)
+    if (-not $Bitmap -or $Bitmap.Width -lt 1 -or $Bitmap.Height -lt 1) { return $true }
+    $samples = 0
+    $dark = 0
+    $stepX = [Math]::Max(1, [int]($Bitmap.Width / 16))
+    $stepY = [Math]::Max(1, [int]($Bitmap.Height / 16))
+    for ($y = 0; $y -lt $Bitmap.Height; $y += $stepY) {
+        for ($x = 0; $x -lt $Bitmap.Width; $x += $stepX) {
+            $c = $Bitmap.GetPixel($x, $y)
+            $samples++
+            if (($c.R + $c.G + $c.B) -lt 24) { $dark++ }
+        }
+    }
+    return ($samples -gt 0 -and ($dark / $samples) -gt 0.98)
+}
+
+$originX = $screenBounds.X
+$originY = $screenBounds.Y
+$bmp = $null
+$gfx = $null
+$needle = if ($payload -and $payload.window_title) { [string]$payload.window_title } else { '' }
+
+if (-not [string]::IsNullOrWhiteSpace($needle)) {
+    $target = [OmniDeskOcrDpi]::ListTopWindows() | Where-Object {
+        $_.Title.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+        $_.ProcessName.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+    } | Select-Object -First 1
+    if (-not $target -or $target.Minimized) {
+        [ordered]@{ ok = $true; blocks = @() } | ConvertTo-Json -Depth 5 -Compress
+        exit 0
+    }
+    $rect = New-Object 'OmniDeskOcrDpi+RECT'
+    $width = 0
+    $height = 0
+    if ([OmniDeskOcrDpi]::GetWindowRect($target.Handle, [ref]$rect)) {
+        $width = $rect.Right - $rect.Left
+        $height = $rect.Bottom - $rect.Top
+    }
+    if ($width -lt 8 -or $height -lt 8) {
+        [ordered]@{ ok = $true; blocks = @() } | ConvertTo-Json -Depth 5 -Compress
+        exit 0
+    }
+    $bmp = New-Object System.Drawing.Bitmap $width, $height
+    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+    $printed = $false
+    $hdc = $gfx.GetHdc()
+    try {
+        $printed = [OmniDeskOcrDpi]::PrintWindow($target.Handle, $hdc, 2)
+    } finally {
+        $gfx.ReleaseHdc($hdc)
+    }
+    $targetIsForeground = ($target.Handle -eq [OmniDeskOcrDpi]::GetForegroundWindow())
+    if (((-not $printed) -or (Test-BitmapMostlyBlack $bmp)) -and $targetIsForeground) {
+        $gfx.CopyFromScreen(
+            (New-Object System.Drawing.Point($rect.Left, $rect.Top)),
+            [System.Drawing.Point]::Empty,
+            (New-Object System.Drawing.Size($width, $height))
+        )
+    } elseif (-not $printed) {
+        $gfx.Dispose()
+        $bmp.Dispose()
+        [ordered]@{ ok = $true; blocks = @() } | ConvertTo-Json -Depth 5 -Compress
+        exit 0
+    }
+    $originX = $rect.Left
+    $originY = $rect.Top
+} else {
+    $bmp = New-Object System.Drawing.Bitmap $screenBounds.Width, $screenBounds.Height
+    $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+    $gfx.CopyFromScreen($screenBounds.Location, [System.Drawing.Point]::Empty, $screenBounds.Size)
+}
 
 $ms = New-Object System.IO.MemoryStream
 $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
@@ -114,8 +270,8 @@ foreach ($line in $ocrResult.Lines) {
         $blocks += [ordered]@{
             text   = $line.Text
             bounds = [ordered]@{
-                x      = $minX + $screenBounds.X
-                y      = $minY + $screenBounds.Y
+                x      = $minX + $originX
+                y      = $minY + $originY
                 width  = ($maxX - $minX)
                 height = ($maxY - $minY)
             }
