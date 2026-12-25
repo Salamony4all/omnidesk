@@ -1,3 +1,16 @@
+## OmniDesk MCP v2.0.9
+
+### Phone Live models, snapshot-bound actions, and Android 0.5.9
+
+- **Phone Live model picker:** The paired phone model menu lists Gemini Live models under Live API. Selecting one changes the Live session without changing the chat model.
+- **Snapshot-bound actions:** Desktop and phone taps stay tied to a fresh observation. A stale or moved control is refused instead of clicked at the old point.
+- **Window OCR:** `compile_ui` and `find_element` read the named window instead of the whole virtual screen.
+- **Clean reinstall:** Uninstall OmniDesk MCP on the PC and OmniDesk Phone on the phone, then install `OmniDesk-MCP-Setup-2.0.9.exe` and `OmniDeskPhone-0.5.9-omni-release.apk`. Delete `%APPDATA%\OmniDesk MCP\` only if you want settings, pairing, and provider keys cleared. Pair again from **Connect → Phone Remote**.
+- **Android 0.5.9 APKs:** The v2.0.9 release includes `OmniDeskPhone-0.5.9-omni-release.apk` and `OmniDeskPhone-0.5.9-omni-debug.apk`. Connect → Phone Remote downloads the 0.5.9 release APK. The phone app can act on named Accessibility controls from a phone snapshot.
+- **Updater feed:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.9.exe`, so installed v2.0.8 builds can fetch this release.
+
+### Included from v2.0.8
+
 ## OmniDesk MCP v2.0.8
 
 ### Phone Gemini Live mic and Android 0.5.8
@@ -119,11 +132,11 @@
 
 ### Update on Windows
 
-**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup. With **Download and Install Updates Automatically** on, the packaged Setup app downloads and installs the update without **Download** or **Restart & Install**. Turn that setting off to use the manual buttons. All settings, encrypted provider keys, pairing, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.8.exe`.
+**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup. With **Download and Install Updates Automatically** on, the packaged Setup app downloads and installs the update without **Download** or **Restart & Install**. Turn that setting off to use the manual buttons. All settings, encrypted provider keys, pairing, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.9.exe`.
 
-**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.8.exe`.
+**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.9.exe`.
 
-**Clean reinstall** — Uninstall OmniDesk MCP, optionally delete `%APPDATA%\OmniDesk MCP\`, then run `OmniDesk-MCP-Setup-2.0.8.exe`. On the phone, uninstall OmniDesk Phone and install `OmniDeskPhone-0.5.8-omni-release.apk`, then pair again.
+**Clean reinstall** — Uninstall OmniDesk MCP, optionally delete `%APPDATA%\OmniDesk MCP\`, then run `OmniDesk-MCP-Setup-2.0.9.exe`. On the phone, uninstall OmniDesk Phone and install `OmniDeskPhone-0.5.9-omni-release.apk`, then pair again.
 
 **Phone app** — OmniDesk Phone downloads a newer APK when one is published. Android still asks for one **UPDATE** tap. A silent phone install is not available.
 

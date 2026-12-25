@@ -4,7 +4,7 @@ Native Android client for OmniDesk. It reuses the PC app's existing pairing, Web
 stream, input, voice and target-swap protocols; it does not define a new remote protocol.
 
 - Package: `com.omnidesk.phone`
-- Version: `0.5.8-omni` (versionCode 19)
+- Version: `0.5.9-omni` (versionCode 20)
 - minSdk 29 / targetSdk 36 / compileSdk 36
 - App label: `OmniDesk Phone`
 
@@ -12,15 +12,15 @@ stream, input, voice and target-swap protocols; it does not define a new remote 
 
 | Artifact | Size | SHA-256 | Signing |
 | --- | ---: | --- | --- |
-| `dist/OmniDeskPhone-0.5.8-omni-debug.apk` | 15,030,778 | `3c395ca3d5e87f340331e36a03e215d8d6779469ddaed9bbd5447718a721ebf7` | Android debug key; allows cleartext LAN HTTP for testing |
-| `dist/OmniDeskPhone-0.5.8-omni-release.apk` | 12,422,087 | `79b2496f4bbfea0aac6d2077b0baed9cb370c1cdafa401e2cbe1773eb8cd9bd0` | Demo release key (`android/release.keystore`); LAN HTTP and HTTPS tunnel pairing |
+| `dist/OmniDeskPhone-0.5.9-omni-debug.apk` | 15,034,370 | `49af97b8bc0170889e0b08447f1453cba14dd8ddbe9eded7561cc5b3e9f0d667` | Android debug key; allows cleartext LAN HTTP for testing |
+| `dist/OmniDeskPhone-0.5.9-omni-release.apk` | 12,426,183 | `2be5947a7973737776540ca21dc54fd95e122fa6fc6c303a69ed3950c834e45b` | Demo release key (`android/release.keystore`); LAN HTTP and HTTPS tunnel pairing |
 
-The v2.0.8 GitHub release attaches these APKs:
+The v2.0.9 GitHub release attaches these APKs:
 
-- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.8/OmniDeskPhone-0.5.8-omni-release.apk`
-- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.8/OmniDeskPhone-0.5.8-omni-debug.apk`
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.9/OmniDeskPhone-0.5.9-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.9/OmniDeskPhone-0.5.9-omni-debug.apk`
 
-For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.8 release APK, enable Accessibility when asked, and pair again from the PC QR.
+For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.9 release APK, enable Accessibility when asked, and pair again from the PC QR.
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before
@@ -52,8 +52,11 @@ which enables accessibility and starts the local bridge without USB/wireless deb
 - **Voice:** push-to-talk and live microphone start Gemini Live on the paired session.
   Spoken AI replies turn on when the mic is active. A movable meter shows both the
   user's voice and Gemini Live's voice. While the target is Phone, Live Voice controls
-  the phone itself. **Hey Omni**, **switch to phone**, or **control this phone** switches
+  the phone itself. The phone model menu lists Gemini Live models separately from chat
+  models. **Hey Omni**, **switch to phone**, or **control this phone** switches
   to phone control. **switch to PC** switches back.
+- **Phone snapshots:** Accessibility can return named controls, and the bridge can click,
+  long-press, or set the value of one matched control.
 - **Target switching:** PC ↔ Phone via `/api/remote/target`. Phone target keeps commands on the phone.
 - **Session handling:** lock-screen/offline handling, reconnect and the PC's
   revoke/revive flow; re-pair when the token is rejected.
