@@ -374,7 +374,7 @@ export class OmniDeskRuntime extends EventEmitter {
       } else if (!bridgeReachable && !adb.connected) {
         nextStep = 'open_phone_app';
         message =
-          'The phone is already paired. Keep OmniDesk open on the phone and on the same Wi-Fi so phone control can start.';
+          'The phone is already paired and the chat can stay connected. Keep OmniDesk open on the phone so phone control can reach it.';
       } else {
         nextStep = 'accessibility';
         message =

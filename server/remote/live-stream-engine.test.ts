@@ -401,3 +401,74 @@ test('RemoteLiveStreamHub honors ?paused=1 for zero-capture chat-only connection
   }
 });
 
+test('RemoteLiveStreamHub relays phone bridge calls over the connected phone socket', async () => {
+  const runtime = new OmniDeskRuntime(0);
+  const pairing = new RemotePairingManager({ bridgePort: 0 });
+  const hub = new RemoteLiveStreamHub({ runtime, pairing });
+  const { getPhoneBridgeRelay } = await import('./phone-bridge-registry.ts');
+
+  const server = http.createServer((_req, res) => {
+    res.writeHead(404);
+    res.end();
+  });
+  server.on('upgrade', (req, socket, head) => {
+    if (!hub.handleUpgrade(req, socket, head)) {
+      socket.destroy();
+    }
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+
+  try {
+    const pubState = await pairing.enable();
+    assert.ok(pubState.pairingCode);
+    const exchanged = pairing.exchangePairingCode({
+      code: pubState.pairingCode,
+      deviceLabel: 'Relay Phone',
+    });
+    assert.equal(exchanged.ok, true);
+    if (!exchanged.ok) throw new Error('pair failed');
+
+    const issued = pairing.issueSseTicket(exchanged.device.id);
+    assert.ok(issued?.ticket);
+    const ws = new WebSocket(
+      `ws://127.0.0.1:${addr.port}/api/remote/ws?ticket=${encodeURIComponent(issued.ticket)}&paused=1`,
+    );
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      const msg = JSON.parse(data.toString('utf8')) as Record<string, unknown>;
+      if (msg.type !== 'phone_bridge_request' || typeof msg.id !== 'string') return;
+      ws.send(
+        JSON.stringify({
+          type: 'phone_bridge_response',
+          id: msg.id,
+          status: 200,
+          body: JSON.stringify({ ok: true, accessibility: true, path: msg.path }),
+        }),
+      );
+    });
+
+    const relay = getPhoneBridgeRelay();
+    assert.ok(relay);
+    const result = await relay('/status', 'GET');
+    assert.equal(result.status, 200);
+    assert.match(result.body, /"accessibility":true/);
+
+    const rejected = await relay('/admin', 'GET');
+    assert.equal(rejected.status, 400);
+
+    ws.close();
+  } finally {
+    await hub.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    runtime.dispose();
+  }
+});
+

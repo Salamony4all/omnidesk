@@ -28,6 +28,7 @@ import {
   RemotePointerGuard,
   normalizeControlTarget,
 } from '../../shared/phone-control-guard.ts';
+import { setPhoneBridgeRelay } from './phone-bridge-registry.ts';
 
 interface LiveRemoteClient {
   ws: WebSocket;
@@ -47,9 +48,18 @@ interface LiveRemoteClient {
   pointerGuard: RemotePointerGuard;
 }
 
-const MAX_WS_PAYLOAD_BYTES = 65_536;
+const MAX_WS_PAYLOAD_BYTES = 512_000;
 const MAX_BUFFERED_BYTES_PER_CLIENT = 512_000;
 const MAX_INPUT_EVENTS_PER_SEC = 28;
+const PHONE_BRIDGE_PATHS = new Set([
+  '/status',
+  '/ui',
+  '/tap',
+  '/long_press',
+  '/swipe',
+  '/type',
+  '/launch',
+]);
 
 /**
  * Authenticated bidirectional WebSocket Live Stream & Instant Input Hub (`/api/remote/ws`).
@@ -69,6 +79,10 @@ export class RemoteLiveStreamHub {
   private readonly wss: WebSocketServer;
   private readonly clients = new Set<LiveRemoteClient>();
   private readonly rtcPeersById = new Map<string, LiveRemoteClient>();
+  private readonly pendingBridge = new Map<
+    string,
+    { resolve: (result: { status: number; body: string }) => void; timer: ReturnType<typeof setTimeout> }
+  >();
 
   private loopTimer: ReturnType<typeof setTimeout> | null = null;
   private capturing = false;
@@ -92,6 +106,7 @@ export class RemoteLiveStreamHub {
       noServer: true,
       maxPayload: MAX_WS_PAYLOAD_BYTES,
     });
+    setPhoneBridgeRelay((path, method, body) => this.relayPhoneBridge(path, method, body));
 
     this.onDeviceRevoked = (deviceId: string) => {
       for (const client of Array.from(this.clients)) {
@@ -371,6 +386,18 @@ export class RemoteLiveStreamHub {
     }
 
     const type = typeof msg.type === 'string' ? msg.type : '';
+
+    if (type === 'phone_bridge_response' && typeof msg.id === 'string') {
+      const pending = this.pendingBridge.get(msg.id);
+      if (!pending) return;
+      this.pendingBridge.delete(msg.id);
+      clearTimeout(pending.timer);
+      pending.resolve({
+        status: Number.isFinite(Number(msg.status)) ? Number(msg.status) : 502,
+        body: typeof msg.body === 'string' ? msg.body : '',
+      });
+      return;
+    }
 
     if (type === 'ping') {
       const clientTs = Number(msg.ts);
@@ -848,8 +875,61 @@ export class RemoteLiveStreamHub {
     }
   }
 
+  private relayPhoneBridge(
+    path: string,
+    method: string,
+    body?: string,
+  ): Promise<{ status: number; body: string }> {
+    if (!PHONE_BRIDGE_PATHS.has(path)) {
+      return Promise.resolve({
+        status: 400,
+        body: JSON.stringify({ ok: false, error: 'Unsupported phone bridge path.' }),
+      });
+    }
+    const client = Array.from(this.clients).find((entry) => entry.ws.readyState === WebSocket.OPEN);
+    if (!client) {
+      return Promise.resolve({
+        status: 503,
+        body: JSON.stringify({
+          ok: false,
+          error: 'Keep OmniDesk open on the phone so phone control can use the connected session.',
+        }),
+      });
+    }
+    const id = crypto.randomUUID();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.pendingBridge.delete(id);
+        resolve({
+          status: 504,
+          body: JSON.stringify({
+            ok: false,
+            error: 'The phone did not answer the control request. Keep OmniDesk open on the phone.',
+          }),
+        });
+      }, 8000);
+      this.pendingBridge.set(id, { resolve, timer });
+      this.sendJson(client.ws, {
+        type: 'phone_bridge_request',
+        id,
+        path,
+        method,
+        body: body ?? '',
+      });
+    });
+  }
+
   async close(): Promise<void> {
     this.disposed = true;
+    setPhoneBridgeRelay(null);
+    for (const pending of this.pendingBridge.values()) {
+      clearTimeout(pending.timer);
+      pending.resolve({
+        status: 503,
+        body: JSON.stringify({ ok: false, error: 'Phone Remote stopped.' }),
+      });
+    }
+    this.pendingBridge.clear();
     if (this.loopTimer) {
       clearTimeout(this.loopTimer);
       this.loopTimer = null;

@@ -1036,6 +1036,43 @@ export function PhoneRemoteView() {
               setScreenNotice(String(msg.message || ''));
             } else if (msg.type === 'event' && typeof msg.event === 'string') {
               applyRuntimeEvent(msg.event, msg.data);
+            } else if (msg.type === 'phone_bridge_request' && typeof msg.id === 'string') {
+              const requestId = msg.id;
+              const path = typeof msg.path === 'string' ? msg.path : '/status';
+              const method = typeof msg.method === 'string' ? msg.method : 'GET';
+              const body = typeof msg.body === 'string' ? msg.body : '';
+              const bridge = (window as Window & {
+                OmniPhoneBridge?: { call?: (path: string, method: string, body: string) => string };
+              }).OmniPhoneBridge;
+              let status = 503;
+              let responseBody = JSON.stringify({
+                ok: false,
+                error: 'Update OmniDesk Phone so phone control can use the connected session.',
+              });
+              if (bridge && typeof bridge.call === 'function') {
+                try {
+                  const raw = bridge.call(path, method, body);
+                  const parsed = JSON.parse(raw) as { status?: number; body?: string };
+                  status = typeof parsed.status === 'number' ? parsed.status : 200;
+                  responseBody = typeof parsed.body === 'string' ? parsed.body : raw;
+                } catch (err) {
+                  status = 502;
+                  responseBody = JSON.stringify({
+                    ok: false,
+                    error: err instanceof Error ? err.message : 'Phone bridge call failed.',
+                  });
+                }
+              }
+              if (socket.readyState === WebSocket.OPEN) {
+                socket.send(
+                  JSON.stringify({
+                    type: 'phone_bridge_response',
+                    id: requestId,
+                    status,
+                    body: responseBody,
+                  }),
+                );
+              }
             } else if (msg.type === 'input_ack') {
               if (msg.ok === false && typeof msg.error === 'string') {
                 setActionError(msg.error);
@@ -2123,7 +2160,9 @@ export function PhoneRemoteView() {
             <span className="truncate font-medium">
               {runningSteps.length > 0
                 ? runningSteps[runningSteps.length - 1].label
-                : 'Working on your PC...'}
+                : activeControlTarget === 'phone'
+                  ? 'Working on your phone...'
+                  : 'Working on your PC...'}
             </span>
             <span className="ml-auto shrink-0 text-[10px] text-emerald-600 dark:text-emerald-400">running</span>
           </div>

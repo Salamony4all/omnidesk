@@ -625,6 +625,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             link.close();
             link = null;
         }
+        startPhoneBridge();
         pairingBar.setVisibility(View.GONE);
         videoContainer.setVisibility(View.GONE);
         controls.setVisibility(View.GONE);
@@ -679,6 +680,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         if (baseUrl == null || token == null || chatWebView == null) return;
         chatWebView.getSettings().setJavaScriptEnabled(true);
         chatWebView.getSettings().setDomStorageEnabled(true);
+        chatWebView.addJavascriptInterface(new PhoneBridgeJs(), "OmniPhoneBridge");
         chatWebView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageFinished(WebView view, String url) {
@@ -688,6 +690,76 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         // Load the chat shell without putting the bearer token or session code in the URL.
         // The page adopts the already-issued session, so the user is not asked to type the code.
         chatWebView.loadUrl(baseUrl + "/remote");
+    }
+
+    private final class PhoneBridgeJs {
+        @android.webkit.JavascriptInterface
+        public String call(String path, String method, String body) {
+            startPhoneBridge();
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            String safePath = path == null || path.isEmpty() ? "/status" : path;
+            if (!safePath.equals("/status")
+                    && !safePath.equals("/ui")
+                    && !safePath.equals("/tap")
+                    && !safePath.equals("/long_press")
+                    && !safePath.equals("/swipe")
+                    && !safePath.equals("/type")
+                    && !safePath.equals("/launch")) {
+                try {
+                    JSONObject envelope = new JSONObject();
+                    envelope.put("status", 400);
+                    envelope.put("body", new JSONObject().put("ok", false).put("error", "unsupported path").toString());
+                    return envelope.toString();
+                } catch (Exception ignored) {
+                    return "{\"status\":400,\"body\":\"{\\\"ok\\\":false}\"}";
+                }
+            }
+            String safeMethod = method == null || method.isEmpty() ? "GET" : method;
+            java.net.HttpURLConnection conn = null;
+            try {
+                java.net.URL url = new java.net.URL("http://127.0.0.1:" + PhoneBridgeService.PORT + safePath);
+                conn = (java.net.HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(2500);
+                conn.setReadTimeout(6000);
+                conn.setRequestMethod(safeMethod);
+                conn.setRequestProperty("Authorization", "Bearer " + BridgePrefs.token(OmniActivity.this));
+                if (body != null && !body.isEmpty() && !"GET".equalsIgnoreCase(safeMethod)) {
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    byte[] bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    conn.getOutputStream().write(bytes);
+                }
+                int status = conn.getResponseCode();
+                java.io.InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                String text = "";
+                if (stream != null) {
+                    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[1024];
+                    int read;
+                    while ((read = stream.read(buf)) >= 0) out.write(buf, 0, read);
+                    text = out.toString("UTF-8");
+                }
+                JSONObject envelope = new JSONObject();
+                envelope.put("status", status);
+                envelope.put("body", text);
+                return envelope.toString();
+            } catch (Exception e) {
+                try {
+                    JSONObject envelope = new JSONObject();
+                    envelope.put("status", 503);
+                    envelope.put("body", new JSONObject().put("ok", false).put("error", safe(e.getMessage())).toString());
+                    return envelope.toString();
+                } catch (Exception ignored) {
+                    return "{\"status\":503,\"body\":\"{\\\"ok\\\":false}\"}";
+                }
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
     }
 
     private void injectNativeSession(WebView view) {
@@ -763,7 +835,9 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             return;
         }
         taskPanel.setVisibility(View.VISIBLE);
-        taskTitle.setText(latest.isEmpty() ? "Working on your PC" : latest);
+        taskTitle.setText(latest.isEmpty()
+                ? ("phone".equals(target) ? "Working on your phone" : "Working on your PC")
+                : latest);
         taskActions.setText(lines.length() == 0 ? "Starting…" : lines.toString());
     }
 

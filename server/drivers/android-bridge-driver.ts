@@ -3,7 +3,7 @@ import type {
   AndroidPhoneActionResult,
 } from '../../shared/types.ts';
 import { resolveAndroidAppPackage } from './android-adb-driver.ts';
-import { getPhoneBridge } from '../remote/phone-bridge-registry.ts';
+import { getPhoneBridge, getPhoneBridgeRelay } from '../remote/phone-bridge-registry.ts';
 
 interface BridgeStatus {
   ok: boolean;
@@ -21,25 +21,37 @@ interface BridgeUi {
 }
 
 export class AndroidBridgeDriver {
+  private parseBody<T>(text: string, status: number, ok: boolean): T {
+    let body: any = {};
+    try { body = text ? JSON.parse(text) : {}; } catch { body = { raw: text }; }
+    if (!ok) {
+      throw new Error(body.error || `Phone bridge HTTP ${status}`);
+    }
+    return body as T;
+  }
+
   private async call<T>(path: string, init?: RequestInit): Promise<T> {
     const bridge = getPhoneBridge();
     if (!bridge) throw new Error('No phone bridge registered.');
-    const response = await fetch(new URL(path, bridge.url), {
-      ...init,
-      signal: init?.signal ?? AbortSignal.timeout(4000),
-      headers: {
-        Authorization: `Bearer ${bridge.token}`,
-        'Content-Type': 'application/json',
-        ...(init?.headers || {}),
-      },
-    });
-    const text = await response.text();
-    let body: any = {};
-    try { body = text ? JSON.parse(text) : {}; } catch { body = { raw: text }; }
-    if (!response.ok) {
-      throw new Error(body.error || `Phone bridge HTTP ${response.status}`);
+    const method = (init?.method || 'GET').toUpperCase();
+    const payload = typeof init?.body === 'string' ? init.body : undefined;
+    try {
+      const response = await fetch(new URL(path, bridge.url), {
+        ...init,
+        signal: init?.signal ?? AbortSignal.timeout(1500),
+        headers: {
+          Authorization: `Bearer ${bridge.token}`,
+          'Content-Type': 'application/json',
+          ...(init?.headers || {}),
+        },
+      });
+      return this.parseBody<T>(await response.text(), response.status, response.ok);
+    } catch (directError) {
+      const relay = getPhoneBridgeRelay();
+      if (!relay) throw directError;
+      const relayed = await relay(path, method, payload);
+      return this.parseBody<T>(relayed.body, relayed.status, relayed.status >= 200 && relayed.status < 300);
     }
-    return body as T;
   }
 
   async status(): Promise<BridgeStatus> {

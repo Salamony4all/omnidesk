@@ -19,3 +19,24 @@ export function getPhoneBridge(): PhoneBridgeConfig | null {
 export function clearPhoneBridge(): void {
   current = null;
 }
+
+export interface PhoneBridgeRelayResult {
+  status: number;
+  body: string;
+}
+
+export type PhoneBridgeRelay = (
+  path: string,
+  method: string,
+  body?: string,
+) => Promise<PhoneBridgeRelayResult>;
+
+let relay: PhoneBridgeRelay | null = null;
+
+export function setPhoneBridgeRelay(next: PhoneBridgeRelay | null): void {
+  relay = next;
+}
+
+export function getPhoneBridgeRelay(): PhoneBridgeRelay | null {
+  return relay;
+}
