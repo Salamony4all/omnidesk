@@ -123,29 +123,38 @@ public class PhoneBridgeService extends Service {
 
     private void registerWithDesktop() {
         OkHttpClient client = new OkHttpClient.Builder()
-                .connectTimeout(5, TimeUnit.SECONDS)
+                .connectTimeout(4, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
                 .build();
         for (int attempt = 0; attempt < 8 && running; attempt++) {
             try {
-                String base = OmniPairing.base(this);
+                String primaryBase = OmniPairing.base(this);
                 String desktopToken = OmniPairing.token(this);
-                if (base == null || base.isEmpty() || desktopToken == null || desktopToken.isEmpty()) {
+                if (primaryBase == null || primaryBase.isEmpty() || desktopToken == null || desktopToken.isEmpty()) {
                     Thread.sleep(1000);
                     continue;
                 }
-                JSONObject body = new JSONObject()
-                        .put("url", "http://" + BridgePrefs.localAddress(this) + ":" + PORT)
-                        .put("token", BridgePrefs.token(this))
-                        .put("port", PORT);
-                Request request = new Request.Builder()
-                        .url(base.replaceAll("/+$", "") + "/api/remote/phone-bridge/register")
-                        .header("Authorization", "Bearer " + desktopToken)
-                        .post(RequestBody.create(body.toString(), MediaType.get("application/json; charset=utf-8")))
-                        .build();
-                try (Response response = client.newCall(request).execute()) {
-                    Log.i(TAG, "bridge registration HTTP " + response.code());
-                    if (response.isSuccessful()) return;
+                java.util.List<String> bases = OmniPairing.orderedSavedBases(this, primaryBase);
+                for (String base : bases) {
+                    if (!running) return;
+                    try {
+                        String localIp = BridgePrefs.localAddressForPeer(this, base);
+                        JSONObject body = new JSONObject()
+                                .put("url", "http://" + localIp + ":" + PORT)
+                                .put("token", BridgePrefs.token(this))
+                                .put("port", PORT);
+                        Request request = new Request.Builder()
+                                .url(base.replaceAll("/+$", "") + "/api/remote/phone-bridge/register")
+                                .header("Authorization", "Bearer " + desktopToken)
+                                .post(RequestBody.create(body.toString(), MediaType.get("application/json; charset=utf-8")))
+                                .build();
+                        try (Response response = client.newCall(request).execute()) {
+                            Log.i(TAG, "bridge registration HTTP " + response.code() + " via " + base);
+                            if (response.isSuccessful()) return;
+                        }
+                    } catch (Exception inner) {
+                        Log.w(TAG, "bridge registration failed via " + base, inner);
+                    }
                 }
             } catch (Exception e) {
                 Log.w(TAG, "bridge registration failed", e);

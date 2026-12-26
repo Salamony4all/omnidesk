@@ -636,15 +636,40 @@ export async function startOmniDeskServer(options?: {
     res.json({ ok: true, remote: state });
   });
 
+  const maybeAutoStartTunnel = (requested: boolean) => {
+    const allowAutoTunnel =
+      isDesktop || process.platform === 'win32' || process.env.OMNIDESK_AUTO_TUNNEL === '1';
+    if (!requested || !allowAutoTunnel) return;
+    const currentStatus = cloudflareTunnel.getStatus();
+    if (currentStatus.status !== 'idle' && currentStatus.status !== 'error') return;
+    void cloudflareTunnel
+      .start(remotePairing.getBridgePort())
+      .then((started) => {
+        if (!remotePairing.isEnabled()) return;
+        if (started.status === 'connected' && started.publicUrl) {
+          try {
+            remotePairing.setSelectedHost(new URL(started.publicUrl).hostname);
+          } catch {
+            // Ignore malformed hostname
+          }
+        }
+      })
+      .catch(() => {
+        // Error state is emitted via cloudflareTunnel 'changed' event
+      });
+  };
+
   app.post('/api/remote-admin/enable', async (req: Request, res: Response) => {
     try {
       const preferredHost = typeof req.body?.host === 'string' ? req.body.host : undefined;
+      const autoTunnel = req.body?.autoTunnel === true;
       if (isDesktop || isProd) {
         await remoteBridge.start();
       } else {
         remotePairing.setBridgeStatus(true, null);
       }
       await remotePairing.enable(preferredHost);
+      maybeAutoStartTunnel(autoTunnel);
       const state = await getRemoteAdminState(req, true);
       res.json({ ok: true, remote: state });
     } catch (err) {
@@ -677,6 +702,7 @@ export async function startOmniDeskServer(options?: {
       return;
     }
     remotePairing.rotatePairingChallenge();
+    maybeAutoStartTunnel(req.body?.autoTunnel === true);
     const state = await getRemoteAdminState(req, false);
     res.json({ ok: true, remote: state });
   });

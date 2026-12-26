@@ -2,6 +2,10 @@ package io.github.kisara115522.diverelay;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.os.Build;
 import android.util.Log;
 
 import androidx.security.crypto.EncryptedSharedPreferences;
@@ -12,11 +16,12 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
@@ -25,7 +30,7 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 
-/** OmniDesk Phone Remote pairing/token storage and small API helpers. */
+/** OmniDesk Phone Remote pairing/token storage, network-aware endpoint selection, and API helpers. */
 public final class OmniPairing {
     private static final String TAG = "OmniPairing";
     private static final String PREFS = "omni_paired";
@@ -36,10 +41,18 @@ public final class OmniPairing {
     private static final String KEY_ALT_BASES = "altBases";
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
 
-    private static final OkHttpClient HTTP = new OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+    /** Fast connect timeout for private LAN IPs so firewalled or off-subnet addresses fail over quickly. */
+    private static final OkHttpClient HTTP_LAN = new OkHttpClient.Builder()
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .build();
+
+    /** Standard timeout for HTTPS tunnels and public endpoints over 4G/5G or Wi-Fi. */
+    private static final OkHttpClient HTTP_TUNNEL = new OkHttpClient.Builder()
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
+            .writeTimeout(18, TimeUnit.SECONDS)
             .build();
 
     public static final class Input {
@@ -47,12 +60,24 @@ public final class OmniPairing {
         public final String code;
         public final String lan;
         public final String tunnel;
-        Input(String base, String code) { this(base, code, null, null); }
+        public final List<String> extraLans;
+
+        Input(String base, String code) {
+            this(base, code, null, null, Collections.emptyList());
+        }
+
         Input(String base, String code, String lan, String tunnel) {
+            this(base, code, lan, tunnel, Collections.emptyList());
+        }
+
+        Input(String base, String code, String lan, String tunnel, List<String> extraLans) {
             this.base = base;
             this.code = code;
             this.lan = lan;
             this.tunnel = tunnel;
+            this.extraLans = extraLans == null
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(extraLans));
         }
     }
 
@@ -61,12 +86,104 @@ public final class OmniPairing {
         public final String base;
         public final String sessionCode;
         public final boolean revived;
+
         PairResult(String token, String base, String sessionCode, boolean revived) {
-            this.token = token; this.base = base; this.sessionCode = sessionCode; this.revived = revived;
+            this.token = token;
+            this.base = base;
+            this.sessionCode = sessionCode;
+            this.revived = revived;
         }
     }
 
     private OmniPairing() {}
+
+    private static OkHttpClient clientFor(String baseUrl) {
+        return isPrivateHostUrl(baseUrl) ? HTTP_LAN : HTTP_TUNNEL;
+    }
+
+    public static boolean isOnWifi(Context context) {
+        if (context == null) return false;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                if (active == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    public static boolean isOnCellular(Context context) {
+        if (context == null) return false;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network active = cm.getActiveNetwork();
+                if (active == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                return caps != null
+                        && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                        && !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    public static String networkBadge(Context context) {
+        boolean wifi = isOnWifi(context);
+        boolean cellular = isOnCellular(context);
+        if (wifi) return "Wi-Fi";
+        if (cellular && BridgePrefs.hasHotspotInterface()) return "Hotspot · 5G";
+        if (cellular) return "Mobile Data";
+        return "Offline";
+    }
+
+    public static boolean isPrivateHostUrl(String rawUrl) {
+        String normalized = normalizeBase(rawUrl);
+        if (normalized == null) return false;
+        try {
+            URI uri = new URI(normalized);
+            String host = uri.getHost();
+            if (host == null) return false;
+            String lower = host.toLowerCase(Locale.US);
+            if (lower.equals("localhost") || lower.endsWith(".local") || lower.startsWith("127.")) return true;
+            if (lower.startsWith("192.168.") || lower.startsWith("10.")) return true;
+            if (lower.startsWith("172.")) {
+                String[] parts = lower.split("\\.");
+                if (parts.length == 4) {
+                    int second = Integer.parseInt(parts[1]);
+                    return second >= 16 && second <= 31;
+                }
+            }
+            return false;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isHttpsTunnelUrl(String rawUrl) {
+        String normalized = normalizeBase(rawUrl);
+        return normalized != null && normalized.startsWith("https://") && !isPrivateHostUrl(normalized);
+    }
+
+    public static String describeBase(String rawUrl) {
+        String normalized = normalizeBase(rawUrl);
+        if (normalized == null) return "your PC";
+        if (isHttpsTunnelUrl(normalized)) return "HTTPS tunnel";
+        if (isPrivateHostUrl(normalized)) return "Wi-Fi LAN";
+        try {
+            URI uri = new URI(normalized);
+            return uri.getHost() == null ? "your PC" : uri.getHost();
+        } catch (Exception ignored) {
+            return "your PC";
+        }
+    }
 
     private static SharedPreferences prefs(Context context) throws Exception {
         MasterKey masterKey = new MasterKey.Builder(context)
@@ -121,17 +238,78 @@ public final class OmniPairing {
         }
     }
 
-    /** LAN HTTP first, then the scanned/manual address, then the HTTPS tunnel. */
-    public static List<String> connectionCandidates(Input parsed, String manualBase, String savedBase) {
-        LinkedHashSet<String> ordered = new LinkedHashSet<>();
-        addCandidate(ordered, parsed == null ? null : parsed.lan);
-        if (parsed != null && parsed.base != null && parsed.base.startsWith("http://")) {
-            addCandidate(ordered, parsed.base);
+    /**
+     * Orders saved + alternate bases using the current phone network:
+     * prefers HTTPS tunnel on mobile data / hotspot, and LAN HTTP on Wi-Fi.
+     */
+    public static List<String> orderedSavedBases(Context context, String preferredBase) {
+        LinkedHashSet<String> all = new LinkedHashSet<>();
+        addCandidate(all, preferredBase);
+        addCandidate(all, base(context));
+        for (String alt : alternateBases(context)) {
+            addCandidate(all, alt);
         }
-        addCandidate(ordered, manualBase);
-        addCandidate(ordered, savedBase);
-        addCandidate(ordered, parsed == null ? null : parsed.base);
-        addCandidate(ordered, parsed == null ? null : parsed.tunnel);
+        boolean preferTunnel = context != null && !isOnWifi(context);
+        List<String> tunnels = new ArrayList<>();
+        List<String> lans = new ArrayList<>();
+        List<String> others = new ArrayList<>();
+        for (String candidate : all) {
+            if (isHttpsTunnelUrl(candidate)) tunnels.add(candidate);
+            else if (isPrivateHostUrl(candidate)) lans.add(candidate);
+            else others.add(candidate);
+        }
+        List<String> ordered = new ArrayList<>(all.size());
+        if (preferTunnel) {
+            ordered.addAll(tunnels);
+            ordered.addAll(others);
+            ordered.addAll(lans);
+        } else {
+            ordered.addAll(lans);
+            ordered.addAll(others);
+            ordered.addAll(tunnels);
+        }
+        return ordered;
+    }
+
+    /** Backward-compatible 3-arg helper (defaults to LAN first). */
+    public static List<String> connectionCandidates(Input parsed, String manualBase, String savedBase) {
+        return connectionCandidates(null, parsed, manualBase, savedBase);
+    }
+
+    /**
+     * Network-aware candidate ordering:
+     * - On Mobile Data / Hotspot (not on Wi-Fi): tries HTTPS tunnel first to avoid 10s cellular-to-LAN hangs.
+     * - On Wi-Fi: tries primary + secondary LAN HTTP first (fast 2.5s timeout each), then falls back to HTTPS tunnel.
+     */
+    public static List<String> connectionCandidates(Context context, Input parsed, String manualBase, String savedBase) {
+        LinkedHashSet<String> ordered = new LinkedHashSet<>();
+        boolean preferTunnel = context != null && !isOnWifi(context);
+
+        if (preferTunnel) {
+            addCandidate(ordered, parsed == null ? null : parsed.tunnel);
+            if (parsed != null && isHttpsTunnelUrl(parsed.base)) {
+                addCandidate(ordered, parsed.base);
+            }
+            addCandidate(ordered, manualBase);
+            addCandidate(ordered, parsed == null ? null : parsed.lan);
+            if (parsed != null) {
+                for (String extra : parsed.extraLans) addCandidate(ordered, extra);
+            }
+            addCandidate(ordered, parsed == null ? null : parsed.base);
+            addCandidate(ordered, savedBase);
+        } else {
+            addCandidate(ordered, parsed == null ? null : parsed.lan);
+            if (parsed != null && parsed.base != null && parsed.base.startsWith("http://")) {
+                addCandidate(ordered, parsed.base);
+            }
+            if (parsed != null) {
+                for (String extra : parsed.extraLans) addCandidate(ordered, extra);
+            }
+            addCandidate(ordered, manualBase);
+            addCandidate(ordered, parsed == null ? null : parsed.tunnel);
+            addCandidate(ordered, parsed == null ? null : parsed.base);
+            addCandidate(ordered, savedBase);
+        }
         return new ArrayList<>(ordered);
     }
 
@@ -141,13 +319,61 @@ public final class OmniPairing {
     }
 
     public static boolean shouldTryNextBase(Exception error) {
-        String message = error == null || error.getMessage() == null ? "" : error.getMessage().toLowerCase();
+        String message = error == null || error.getMessage() == null ? "" : error.getMessage().toLowerCase(Locale.US);
         if (message.contains("invalid") || message.contains("expired") || message.contains("already")
                 || message.contains("incorrect") || message.contains("wrong code")
+                || message.contains("too many pairing")
+                || message.contains("currently disabled")
                 || message.contains("pairing failed (http")) {
             return false;
         }
         return true;
+    }
+
+    /** Translates raw OkHttp/socket exceptions into clear, actionable guidance for Wi-Fi, Hotspot & 5G. */
+    public static String friendlyError(Context context, Exception error, List<String> triedBases) {
+        String raw = error == null || error.getMessage() == null ? "" : error.getMessage().trim();
+        String lower = raw.toLowerCase(Locale.US);
+        if (!shouldTryNextBase(error) && !raw.isEmpty()) {
+            return raw;
+        }
+        boolean hadTunnel = false;
+        if (triedBases != null) {
+            for (String b : triedBases) {
+                if (isHttpsTunnelUrl(b)) {
+                    hadTunnel = true;
+                    break;
+                }
+            }
+        }
+        boolean onWifi = isOnWifi(context);
+        boolean onCellular = isOnCellular(context);
+        boolean hotspot = BridgePrefs.hasHotspotInterface();
+
+        boolean networkFailure = lower.contains("failed to connect")
+                || lower.contains("timeout")
+                || lower.contains("timed out")
+                || lower.contains("unable to resolve host")
+                || lower.contains("network is unreachable")
+                || lower.contains("no route to host")
+                || lower.contains("econnrefused")
+                || lower.contains("connection refused")
+                || lower.contains("ehostunreach")
+                || lower.contains("socket");
+
+        if (networkFailure || raw.isEmpty()) {
+            if (!onWifi && (onCellular || hotspot) && !hadTunnel) {
+                return "Phone is on Hotspot / mobile data and this QR only has a local PC IP. On your PC, click \"Enable 5G / Hotspot\" (wait for green), then scan the updated QR.";
+            }
+            if (!onWifi && (onCellular || hotspot)) {
+                return "Could not reach your PC's HTTPS tunnel. Make sure OmniDesk is open on your PC with \"Hotspot / 5G On\" green, tap New Code, and scan again.";
+            }
+            if (onWifi && !hadTunnel) {
+                return "Could not reach your PC over Wi-Fi (Windows Firewall or different network). Click \"Enable 5G / Hotspot\" on your PC and re-scan the QR.";
+            }
+            return "Could not reach your PC. Check that OmniDesk is running and Phone Remote is enabled, then scan a fresh QR.";
+        }
+        return raw;
     }
 
     public static void save(Context context, String baseUrl, String token, String label) {
@@ -214,6 +440,7 @@ public final class OmniPairing {
             String code = null;
             String lan = null;
             String tunnel = null;
+            List<String> extraLans = new ArrayList<>();
             String query = uri.getQuery();
             if (query != null) {
                 for (String part : query.split("&")) {
@@ -229,6 +456,11 @@ public final class OmniPairing {
                         code = value;
                     } else if (key.equals("lan")) {
                         lan = normalizeBase(value);
+                    } else if (key.equals("lans")) {
+                        for (String item : value.split(",")) {
+                            String norm = normalizeBase(item);
+                            if (norm != null && !extraLans.contains(norm)) extraLans.add(norm);
+                        }
                     } else if (key.equals("tunnel")) {
                         tunnel = normalizeBase(value);
                     }
@@ -237,7 +469,6 @@ public final class OmniPairing {
             if (code == null) {
                 String frag = uri.getFragment();
                 if (frag != null && (frag.startsWith("pair=") || frag.contains("."))) {
-                    // Some hosts put the one-time token in the fragment.
                     for (String part : frag.split("&")) {
                         int eq = part.indexOf('=');
                         if (eq > 0 && (part.substring(0, eq).equals("pair") || part.substring(0, eq).equals("code"))) {
@@ -247,7 +478,7 @@ public final class OmniPairing {
                     }
                 }
             }
-            return new Input(base, code, lan, tunnel);
+            return new Input(base, code, lan, tunnel, extraLans);
         } catch (Exception e) {
             return new Input(null, s);
         }
@@ -293,7 +524,7 @@ public final class OmniPairing {
                 .url(base + "/api/remote/pair/exchange")
                 .post(RequestBody.create(body.toString(), JSON))
                 .build();
-        try (Response response = HTTP.newCall(request).execute()) {
+        try (Response response = clientFor(base).newCall(request).execute()) {
             String text = response.body() == null ? "" : response.body().string();
             JSONObject json;
             try {
@@ -328,7 +559,7 @@ public final class OmniPairing {
                 .header("Authorization", "Bearer " + token)
                 .post(RequestBody.create("", JSON))
                 .build();
-        try (Response response = HTTP.newCall(request).execute()) {
+        try (Response response = clientFor(base).newCall(request).execute()) {
             String text = response.body() == null ? "" : response.body().string();
             JSONObject json;
             try {
@@ -369,7 +600,7 @@ public final class OmniPairing {
                 .header("Authorization", "Bearer " + token)
                 .get()
                 .build();
-        try (Response response = HTTP.newCall(request).execute()) {
+        try (Response response = clientFor(base).newCall(request).execute()) {
             String text = response.body() == null ? "" : response.body().string();
             JSONObject json;
             try {
@@ -407,7 +638,7 @@ public final class OmniPairing {
                 .header("Authorization", "Bearer " + token)
                 .post(RequestBody.create(body.toString(), JSON))
                 .build();
-        try (Response response = HTTP.newCall(request).execute()) {
+        try (Response response = clientFor(base).newCall(request).execute()) {
             String text = response.body() == null ? "" : response.body().string();
             JSONObject json;
             try {

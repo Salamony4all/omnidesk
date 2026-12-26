@@ -337,71 +337,160 @@
         android:id="@+id/pairingBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="10dp"
         android:background="@drawable/bg_card"
         android:orientation="vertical"
-        android:padding="10dp">
+        android:padding="14dp">
 
-        <EditText
-            android:id="@+id/linkInput"
+        <TextView
+            android:id="@+id/pairGuideText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:hint="Pairing QR link or code"
-            android:inputType="text"
-            android:imeOptions="actionDone"
-            android:maxLines="1"
-            android:textColor="#E6EEEC"
-            android:textColorHint="#9FB3AF"
-            android:background="@drawable/bg_input"
-            android:padding="10dp" />
+            android:text="Open OmniDesk on your PC → Connect → Phone Remote, then scan the QR code."
+            android:textColor="#D7E3E0"
+            android:textSize="13sp" />
 
-        <EditText
-            android:id="@+id/baseInput"
+        <TextView
+            android:id="@+id/pairNetworkTip"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:hint="PC address for manual code (http://192.168.1.5:3840)"
-            android:inputType="textUri"
-            android:maxLines="1"
-            android:textColor="#E6EEEC"
-            android:textColorHint="#9FB3AF"
-            android:background="@drawable/bg_input"
-            android:padding="10dp" />
+            android:text="On Phone Hotspot or 5G? Wait until Hotspot / 5G On is green on your PC before scanning."
+            android:textColor="#F6D58E"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnScan"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_button_primary"
+            android:minHeight="52dp"
+            android:text="Scan QR Code"
+            android:textColor="#F2F7F5"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btnPastePair"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_button_secondary"
+            android:minHeight="44dp"
+            android:text="Paste &amp; Pair copied link"
+            android:textColor="#9FD3C7"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <LinearLayout
+            android:id="@+id/pairProgressRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:orientation="horizontal">
+            android:layout_marginTop="10dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
 
-            <Button
-                android:id="@+id/btnScan"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:background="@drawable/bg_button_secondary"
-                android:text="Scan QR"
-                android:textColor="#E6EEEC" />
+            <ProgressBar
+                android:id="@+id/pairProgress"
+                style="?android:attr/progressBarStyleSmall"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:indeterminate="true"
+                android:indeterminateTint="#9FD3C7" />
 
-            <Button
-                android:id="@+id/btnPairConnect"
+            <TextView
+                android:id="@+id/pairProgressText"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:layout_weight="1"
-                android:background="@drawable/bg_button_primary"
-                android:text="Pair / Connect"
-                android:textColor="#F2F7F5" />
+                android:text="Connecting to your PC…"
+                android:textColor="#9FD3C7"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <TextView
             android:id="@+id/pairError"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="8dp"
             android:textColor="#FFB4B4"
+            android:textSize="12sp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/btnToggleManual"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_button_secondary"
+            android:minHeight="42dp"
+            android:text="Enter code or link manually"
+            android:textColor="#B9C7C4"
             android:textSize="12sp" />
+
+        <LinearLayout
+            android:id="@+id/manualPairGroup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <EditText
+                android:id="@+id/linkInput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_input"
+                android:hint="Pairing QR link or 6-digit code"
+                android:imeOptions="actionDone"
+                android:inputType="text"
+                android:maxLines="1"
+                android:padding="10dp"
+                android:textColor="#E6EEEC"
+                android:textColorHint="#9FB3AF" />
+
+            <EditText
+                android:id="@+id/baseInput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/bg_input"
+                android:hint="PC address for manual code (https://... or 192.168.x.x:3841)"
+                android:inputType="textUri"
+                android:maxLines="1"
+                android:padding="10dp"
+                android:textColor="#E6EEEC"
+                android:textColorHint="#9FB3AF" />
+
+            <Button
+                android:id="@+id/btnPairConnect"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_button_primary"
+                android:minHeight="46dp"
+                android:text="Pair / Connect"
+                android:textColor="#F2F7F5"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
+
+    <Button
+        android:id="@+id/btnToggleLocalVoice"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_button_secondary"
+        android:minHeight="42dp"
+        android:text="Use offline phone voice without PC"
+        android:textColor="#9FB3AF"
+        android:textSize="12sp"
+        android:visibility="gone" />
 
     <LinearLayout
         android:id="@+id/controls"

@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.14
+
+### One-scan Wi-Fi, Phone Hotspot & 4G/5G pairing, network-aware Android failover & Android 0.5.14
+
+- **Automatic Hotspot / 5G HTTPS tunnel on PC pairing:** Enabling **Connect → Phone Remote** on Windows now starts the Cloudflare HTTPS Tunnel automatically in the background (without blocking the local QR), upgrades the QR live via SSE with both multi-LAN fallbacks (`lan=` / `lans=`) and the HTTPS tunnel (`tunnel=`), and shows a clear reachability banner (`Wi-Fi, Hotspot & 4G/5G ready` or 1-click `Enable Hotspot / 5G`) right inside the QR card.
+- **Fixes Phone Hotspot & 5G pairing hangs (`OmniDesk Phone 0.5.14`):** Detects Wi-Fi vs. Mobile Data/Hotspot via `ConnectivityManager`—connecting via the HTTPS tunnel immediately on 5G/hotspot instead of waiting 10s on an unreachable private LAN IP, using a fast 2.5s LAN connect timeout on Wi-Fi with automatic tunnel failover, and ranking Wi-Fi/hotspot interfaces ahead of carrier cellular (`rmnet`) when registering the local phone bridge.
+- **Clean 1-tap Android pairing UX & friendly errors:** Promotes **Scan QR Code** to the hero button, stops auto-hijacking the microphone on launch while unpaired, collapses manual entry behind a toggle, detects copied pairing links for 1-tap paste & pair, displays a live network badge and connecting progress spinner, and translates raw socket timeouts into clear Wi-Fi/Hotspot troubleshooting steps.
+- **Updater feed & Android 0.5.14 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.14.exe`, and the release attaches `OmniDeskPhone-0.5.14-omni-release.apk` and `OmniDeskPhone-0.5.14-omni-debug.apk`.
+
+### Included from v2.0.13
 ## OmniDesk MCP v2.0.13
 
 ### Sub-second Gemini Live execution, hybrid PC/Phone reasoning delegation & Android 0.5.13
@@ -173,11 +183,11 @@
 
 ### Update on Windows
 
-**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup. With **Download and Install Updates Automatically** on, the packaged Setup app downloads and installs the update without **Download** or **Restart & Install**. Turn that setting off to use the manual buttons. All settings, encrypted provider keys, pairing, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.13.exe`.
+**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup. With **Download and Install Updates Automatically** on, the packaged Setup app downloads and installs the update without **Download** or **Restart & Install**. Turn that setting off to use the manual buttons. All settings, encrypted provider keys, pairing, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.14.exe`.
 
-**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.13.exe`.
+**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.14.exe`.
 
-**Clean reinstall** — Uninstall OmniDesk MCP, optionally delete `%APPDATA%\OmniDesk MCP\`, then run `OmniDesk-MCP-Setup-2.0.13.exe`. On the phone, uninstall OmniDesk Phone and install `OmniDeskPhone-0.5.13-omni-release.apk`, then pair again.
+**Clean reinstall** — Uninstall OmniDesk MCP, optionally delete `%APPDATA%\OmniDesk MCP\`, then run `OmniDesk-MCP-Setup-2.0.14.exe`. On the phone, uninstall OmniDesk Phone and install `OmniDeskPhone-0.5.14-omni-release.apk`, then pair again.
 
 **Phone app** — OmniDesk Phone downloads a newer APK when one is published. Android still asks for one **UPDATE** tap. A silent phone install is not available.
 

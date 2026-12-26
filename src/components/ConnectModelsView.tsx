@@ -252,10 +252,15 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
     setRemoteBusy(true);
     setRemoteError(null);
     try {
-      const endpoint = remoteState?.enabled
-        ? '/api/remote-admin/disable'
-        : '/api/remote-admin/enable';
-      const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const enabling = !remoteState?.enabled;
+      const endpoint = enabling
+        ? '/api/remote-admin/enable'
+        : '/api/remote-admin/disable';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(enabling ? { autoTunnel: true } : {}),
+      });
       const data = await res.json();
       if (!res.ok || !data.ok) {
         setRemoteError(data.error || 'Could not update Phone Remote state.');
@@ -273,7 +278,11 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
     setRemoteBusy(true);
     setRemoteError(null);
     try {
-      const res = await fetch('/api/remote-admin/generate-code', { method: 'POST' });
+      const res = await fetch('/api/remote-admin/generate-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoTunnel: true }),
+      });
       const data = await res.json();
       if (data.ok && data.remote) setRemoteState(data.remote as RemotePairingPublicState);
     } catch {
@@ -615,7 +624,7 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                           className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 transition-colors"
                         >
                           <Globe className="w-3.5 h-3.5" />
-                          Anywhere On
+                          Hotspot / 5G On
                         </button>
                       ) : (
                         <button
@@ -635,7 +644,7 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                           ) : (
                             <>
                               <Globe className="w-3.5 h-3.5" />
-                              Anywhere (4G/5G)
+                              Hotspot / 5G
                             </>
                           )}
                         </button>
@@ -679,6 +688,49 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                       <div className="p-5 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] flex flex-col items-center text-center space-y-4">
                         {remoteState.qrSvg ? (
                           <>
+                            <div
+                              data-testid="qr-reachability-status"
+                              className={`w-full rounded-lg px-3 py-2 text-xs flex items-center justify-between gap-2 text-left border ${
+                                tunnelConnected
+                                  ? 'bg-emerald-50/70 dark:bg-emerald-500/10 border-emerald-200/80 dark:border-emerald-500/25 text-emerald-800 dark:text-emerald-200'
+                                  : tunnelWorking
+                                    ? 'bg-zinc-50 dark:bg-white/[0.03] border-zinc-200/80 dark:border-white/[0.08] text-zinc-700 dark:text-zinc-200'
+                                    : 'bg-amber-50/70 dark:bg-amber-500/10 border-amber-200/80 dark:border-amber-500/25 text-amber-900 dark:text-amber-200'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                {tunnelConnected ? (
+                                  <span
+                                    className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                ) : tunnelWorking ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0 text-teal-600 dark:text-teal-400" />
+                                ) : (
+                                  <Wifi className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                                )}
+                                <span className="truncate">
+                                  {tunnelConnected
+                                    ? 'Wi-Fi, Hotspot & 4G/5G ready'
+                                    : tunnelWorking
+                                      ? tunnel?.status === 'downloading'
+                                        ? `Enabling Hotspot / 5G (${tunnel.downloadProgressPercent}%)…`
+                                        : 'Enabling Hotspot / 5G…'
+                                      : 'Same Wi-Fi only'}
+                                </span>
+                              </div>
+                              {!tunnelConnected && !tunnelWorking && (
+                                <button
+                                  type="button"
+                                  data-testid="qr-enable-hotspot-btn"
+                                  onClick={() => void handleStartTunnel()}
+                                  className="px-2.5 py-1 rounded-md bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 text-[11px] font-medium shrink-0 hover:bg-zinc-800 dark:hover:bg-white transition-colors"
+                                >
+                                  Enable Hotspot / 5G
+                                </button>
+                              )}
+                            </div>
+
                             <div className="p-3 rounded-xl bg-white border border-zinc-200 shadow-xs">
                               <img
                                 src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(remoteState.qrSvg)}`}
@@ -690,7 +742,7 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                             {remoteState.pairingCode && (
                               <div className="space-y-0.5">
                                 <div className="text-[11px] text-zinc-500">
-                                  Scan with phone or enter code
+                                  Scan with OmniDesk Phone or enter code
                                 </div>
                                 <div className="font-mono text-2xl font-semibold tracking-[0.22em] text-zinc-950 dark:text-zinc-50">
                                   {remoteState.pairingCode.slice(0, 3)}{' '}
@@ -881,7 +933,7 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
                           Ready in 2 quick steps
                         </p>
                         <p className="text-xs text-zinc-500 leading-relaxed">
-                          1. Click <span className="font-medium text-zinc-900 dark:text-zinc-100">Enable Pairing</span> (or <span className="font-medium text-zinc-900 dark:text-zinc-100">Anywhere</span> for 4G/5G).
+                          1. Click <span className="font-medium text-zinc-900 dark:text-zinc-100">Enable Pairing</span> — works over Wi-Fi, Phone Hotspot, or 4G/5G automatically.
                           <br />
                           2. Scan the QR code on your phone to unlock live voice &amp; chat control across both devices.
                         </p>

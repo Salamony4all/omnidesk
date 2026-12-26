@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  appendPairingEndpoints,
   detectLanInterfaces,
   isPrivateLanIpv4,
   isTailscaleIpv4,
@@ -228,5 +229,23 @@ describe('remote-pairing', () => {
     const postState = await manager.getPublicState();
     assert.ok(postState.pairingCode && /^\d{6}$/.test(postState.pairingCode));
     assert.equal(postState.devices.length, 0);
+  });
+
+  it('appends primary LAN, secondary LAN fallbacks (deduped & capped at 2), and HTTPS tunnel to pairing URLs', () => {
+    const url = appendPairingEndpoints(
+      'https://demo.trycloudflare.com/remote?pair=abc&code=123456',
+      'http://192.168.100.34:3841',
+      'https://demo.trycloudflare.com',
+      [
+        'http://192.168.100.34:3841', // duplicate of primary lan
+        'http://192.168.1.42:3841',
+        'http://100.88.14.9:3841',
+        'http://10.0.0.5:3841', // capped beyond 2 extras
+      ],
+    );
+    const parsed = new URL(url);
+    assert.equal(parsed.searchParams.get('lan'), 'http://192.168.100.34:3841');
+    assert.equal(parsed.searchParams.get('lans'), 'http://192.168.1.42:3841,http://100.88.14.9:3841');
+    assert.equal(parsed.searchParams.get('tunnel'), 'https://demo.trycloudflare.com');
   });
 });

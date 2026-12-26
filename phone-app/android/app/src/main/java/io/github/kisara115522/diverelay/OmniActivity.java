@@ -84,6 +84,17 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private TextView voiceText;
     private TextView pairError;
     private View pairingBar;
+    private TextView pairNetworkTip;
+    private Button btnPastePair;
+    private View pairProgressRow;
+    private TextView pairProgressText;
+    private Button btnToggleManual;
+    private View manualPairGroup;
+    private Button btnToggleLocalVoice;
+    private boolean manualPairOpen = false;
+    private boolean localVoiceExpanded = false;
+    private volatile boolean pairingInFlight = false;
+    private String clipboardPairUrl = null;
     private View phoneControlBar;
     private TextView phoneControlText;
     private Button btnPhoneAccessibility;
@@ -177,6 +188,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private boolean pendingOnceListen = false;
     private boolean activityResumed = false;
     private boolean skipOnceListen = false;
+    private boolean explicitListenLaunch = false;
     private boolean sleepAfterTranscript = false;
     private final Runnable onceListenTimeout = this::onOnceListenTimeout;
     private volatile boolean nativeMicRunning = false;
@@ -224,7 +236,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             ensurePhoneControl();
         } else {
             showPairingBar();
-            statusText.setText("Speak a phone task, or scan the PC pairing QR to control the PC.");
+            statusText.setText("Ready to pair with your PC.");
         }
         applyDebugVoice(getIntent());
         applyDebugUpdateFeed(getIntent());
@@ -243,6 +255,13 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         voiceText = findViewById(R.id.voiceText);
         pairError = findViewById(R.id.pairError);
         pairingBar = findViewById(R.id.pairingBar);
+        pairNetworkTip = findViewById(R.id.pairNetworkTip);
+        btnPastePair = findViewById(R.id.btnPastePair);
+        pairProgressRow = findViewById(R.id.pairProgressRow);
+        pairProgressText = findViewById(R.id.pairProgressText);
+        btnToggleManual = findViewById(R.id.btnToggleManual);
+        manualPairGroup = findViewById(R.id.manualPairGroup);
+        btnToggleLocalVoice = findViewById(R.id.btnToggleLocalVoice);
         phoneControlBar = findViewById(R.id.phoneControlBar);
         phoneControlText = findViewById(R.id.phoneControlText);
         btnPhoneAccessibility = findViewById(R.id.btnPhoneAccessibility);
@@ -298,12 +317,29 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
         btnPairConnect.setOnClickListener(v -> attemptConnect());
         btnScan.setOnClickListener(v -> startQrScan());
+        if (btnPastePair != null) {
+            btnPastePair.setOnClickListener(v -> {
+                if (clipboardPairUrl != null && !clipboardPairUrl.isEmpty()) {
+                    linkInput.setText(clipboardPairUrl);
+                    attemptConnect();
+                }
+            });
+        }
+        if (btnToggleManual != null) {
+            btnToggleManual.setOnClickListener(v -> setManualPairOpen(!manualPairOpen));
+        }
+        if (btnToggleLocalVoice != null) {
+            btnToggleLocalVoice.setOnClickListener(v -> {
+                localVoiceExpanded = !localVoiceExpanded;
+                updateLocalVoiceBar();
+            });
+        }
         btnPairShow.setOnClickListener(v -> {
             if (pairingBar.getVisibility() == View.VISIBLE) {
                 pairingBar.setVisibility(View.GONE);
             } else {
                 pairingBar.setVisibility(View.VISIBLE);
-                pairError.setText("");
+                showPairError(null);
             }
         });
         btnTarget.setOnClickListener(v -> toggleTarget());
@@ -410,41 +446,121 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         if (pendingScan) {
             pendingScan = false;
             if (granted) startQrScan();
-            else pairError.setText("Camera permission is required to scan the pairing QR.");
+            else showPairError("Camera permission is required to scan the pairing QR.");
         }
     }
 
+    private void setManualPairOpen(boolean open) {
+        manualPairOpen = open;
+        if (manualPairGroup != null) {
+            manualPairGroup.setVisibility(open ? View.VISIBLE : View.GONE);
+        }
+        if (btnToggleManual != null) {
+            btnToggleManual.setText(open ? "Hide manual code entry" : "Enter code or link manually");
+        }
+    }
+
+    private void showPairError(String message) {
+        if (pairError == null) return;
+        String trimmed = message == null ? "" : message.trim();
+        pairError.setText(trimmed);
+        pairError.setVisibility(trimmed.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void setPairingBusy(boolean busy, String stepLabel) {
+        pairingInFlight = busy;
+        if (pairProgressRow != null) {
+            pairProgressRow.setVisibility(busy ? View.VISIBLE : View.GONE);
+        }
+        if (pairProgressText != null && stepLabel != null) {
+            pairProgressText.setText(stepLabel);
+        }
+        if (btnScan != null) btnScan.setEnabled(!busy);
+        if (btnPairConnect != null) btnPairConnect.setEnabled(!busy);
+        if (btnPastePair != null) btnPastePair.setEnabled(!busy);
+    }
+
+    private void updatePairingNetworkBanner() {
+        boolean onWifi = OmniPairing.isOnWifi(this);
+        if (pairingBar != null && pairingBar.getVisibility() == View.VISIBLE) {
+            updateModePill(OmniPairing.networkBadge(this));
+        }
+        if (pairNetworkTip != null) {
+            pairNetworkTip.setVisibility(!onWifi ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void refreshClipboardPairButton() {
+        if (btnPastePair == null) return;
+        if (token != null && !token.isEmpty()) {
+            clipboardPairUrl = null;
+            btnPastePair.setVisibility(View.GONE);
+            return;
+        }
+        String found = null;
+        try {
+            android.content.ClipboardManager cm =
+                    (android.content.ClipboardManager) getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence clip = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                if (clip != null) {
+                    String text = clip.toString().trim();
+                    OmniPairing.Input parsed = OmniPairing.parse(text);
+                    if (parsed != null && parsed.base != null && parsed.code != null && !parsed.code.isEmpty()) {
+                        found = text;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        clipboardPairUrl = found;
+        btnPastePair.setVisibility(found != null ? View.VISIBLE : View.GONE);
+    }
+
     private void attemptConnect() {
+        if (pairingInFlight) return;
         String raw = linkInput.getText().toString().trim();
         String manualBase = baseInput.getText().toString().trim();
         OmniPairing.Input parsed = OmniPairing.parse(raw);
         String code = parsed != null ? parsed.code : raw;
         if (parsed != null && parsed.base != null && parsed.code == null) code = null;
         java.util.List<String> candidates = OmniPairing.connectionCandidates(
+                this,
                 parsed,
                 manualBase.isEmpty() ? null : manualBase,
                 OmniPairing.base(this));
         if (candidates.isEmpty()) {
-            pairError.setText("Enter the PC address (http://host:port) and the pairing code, or scan the QR code.");
+            setManualPairOpen(true);
+            showPairError("Enter the PC address (https://... or http://192.168.x.x:3841) and pairing code, or scan the QR code.");
             return;
         }
         if (code == null || code.isEmpty()) {
-            pairError.setText("Enter the pairing code or scan the QR code.");
+            setManualPairOpen(true);
+            showPairError("Enter the pairing code or scan the QR code.");
             return;
         }
-        pairError.setText("");
+        showPairError(null);
         statusText.setText("Pairing…");
+        setPairingBusy(true, "Connecting via " + OmniPairing.describeBase(candidates.get(0)) + "…");
         final String connectCode = code;
         final java.util.List<String> connectBases = candidates;
         new Thread(() -> {
             Exception lastError = null;
-            for (String connectBase : connectBases) {
+            for (int i = 0; i < connectBases.size(); i++) {
+                String connectBase = connectBases.get(i);
+                final String step = i == 0
+                        ? "Connecting via " + OmniPairing.describeBase(connectBase) + "…"
+                        : "Switching to " + OmniPairing.describeBase(connectBase) + "…";
+                runOnUiThread(() -> {
+                    if (pairProgressText != null) pairProgressText.setText(step);
+                });
                 try {
                     OmniPairing.PairResult result = OmniPairing.exchange(this, connectBase, connectCode, "Android phone");
                     String b = result.base;
                     String t = result.token;
                     OmniPairing.rememberWorkingBase(this, b, connectBases);
                     runOnUiThread(() -> {
+                        setPairingBusy(false, null);
                         OmniPairing.save(this, b, t, result.sessionCode, "Android phone");
                         OmniPairing.rememberWorkingBase(this, b, connectBases);
                         baseUrl = b;
@@ -461,11 +577,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                     if (!OmniPairing.shouldTryNextBase(e)) break;
                 }
             }
-            final String message = lastError == null || lastError.getMessage() == null
-                    ? "Pairing failed."
-                    : lastError.getMessage();
+            final String message = OmniPairing.friendlyError(this, lastError, connectBases);
             runOnUiThread(() -> {
-                pairError.setText(message);
+                setPairingBusy(false, null);
+                showPairError(message);
                 statusText.setText("Pairing failed.");
             });
         }).start();
@@ -480,16 +595,14 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         reconnectScheduled = false;
         statusText.setText("Connecting…");
         new Thread(() -> {
-            java.util.LinkedHashSet<String> bases = new java.util.LinkedHashSet<>();
-            if (base != null) bases.add(base);
-            bases.addAll(OmniPairing.alternateBases(this));
+            java.util.List<String> bases = OmniPairing.orderedSavedBases(this, base);
             Exception lastError = null;
             for (String candidate : bases) {
                 try {
                     String ticket = OmniPairing.fetchTicket(this, candidate, tokenValue);
                     final String wsUrl = OmniPairing.wsUrl(candidate, ticket);
                     final String working = candidate;
-                    OmniPairing.rememberWorkingBase(this, working, new java.util.ArrayList<>(bases));
+                    OmniPairing.rememberWorkingBase(this, working, bases);
                     runOnUiThread(() -> {
                         baseUrl = working;
                         if (link != null) link.close();
@@ -501,7 +614,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                     lastError = e;
                 }
             }
-            final String message = lastError == null ? "Connection failed." : safe(lastError.getMessage());
+            final String message = OmniPairing.friendlyError(this, lastError, bases);
             runOnUiThread(() -> {
                 if (!shouldReconnect) return;
                 statusText.setText("Connection failed: " + message);
@@ -555,7 +668,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         sessionCode = "";
         showPairingBar();
         statusText.setText("Pair required.");
-        pairError.setText(reason == null ? "" : reason);
+        showPairError(reason);
     }
 
     private void installSystemInsets() {
@@ -605,10 +718,13 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private void showPairingBar() {
         chatMode = false;
         nativeMode = false;
+        localVoiceExpanded = false;
         pairingBar.setVisibility(View.VISIBLE);
         if (taskPanel != null) taskPanel.setVisibility(View.GONE);
         updatePhoneControlBar();
         updateLocalVoiceBar();
+        updatePairingNetworkBanner();
+        refreshClipboardPairButton();
         btnPairShow.setText("Hide pairing");
         videoContainer.setVisibility(View.GONE);
         controls.setVisibility(View.GONE);
@@ -619,7 +735,6 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         btnMode.setEnabled(false);
         btnMode.setText("Pair to begin");
         if (modeBar != null) modeBar.setVisibility(View.GONE);
-        updateModePill("Pair");
         if (topBar != null) topBar.setVisibility(View.GONE);
         applyRootPadding();
     }
@@ -1525,6 +1640,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         if (intent == null) return;
         if (intent.getBooleanExtra(EXTRA_LISTEN_ONCE, false)) {
             intent.removeExtra(EXTRA_LISTEN_ONCE);
+            explicitListenLaunch = true;
             onceListenStartedForSession = false;
             skipOnceListen = false;
         }
@@ -1533,6 +1649,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private void requestOnceListen() {
         // When paired in chatMode, the unified WebView Voice Orb owns the microphone via native AudioRecord.
         if (chatMode && token != null && !token.isEmpty()) return;
+        // While unpaired, never hijack the mic on app launch unless explicitly launched via the Speak shortcut.
+        if ((token == null || token.isEmpty()) && !explicitListenLaunch) return;
         if (!activityResumed || skipOnceListen || onceListen || liveMic || pttActive) return;
         if (onceListenStartedForSession) return;
         if (!hasMicPermission()) {
@@ -1540,6 +1658,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             return;
         }
         pendingOnceListen = false;
+        explicitListenLaunch = false;
         startOnceListen();
     }
 
@@ -1914,6 +2033,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         activityResumed = true;
         ensurePhoneControl();
         updateLocalVoiceBar();
+        updatePairingNetworkBanner();
+        refreshClipboardPairButton();
         requestOnceListen();
         checkPhoneUpdate();
         if (chatMode && chatWebLoaded) {
@@ -1926,6 +2047,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         activityResumed = false;
         onceListenStartedForSession = false;
         skipOnceListen = false;
+        explicitListenLaunch = false;
         stopVoice();
         super.onPause();
     }
@@ -1991,8 +2113,16 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private void updateLocalVoiceBar() {
         if (localVoiceBar == null) return;
         // In chatMode, the WebView Voice Orb handles all voice controls cleanly without duplicate chrome.
-        boolean show = !nativeMode && !chatMode;
-        localVoiceBar.setVisibility(show ? View.VISIBLE : View.GONE);
+        // While unpaired, keep offline phone voice collapsed behind a subtle toggle so QR pairing stays 1-tap.
+        boolean unpaired = !nativeMode && !chatMode;
+        boolean showVoiceCard = unpaired && (localVoiceExpanded || liveMic || pttActive || onceListen);
+        localVoiceBar.setVisibility(showVoiceCard ? View.VISIBLE : View.GONE);
+        if (btnToggleLocalVoice != null) {
+            btnToggleLocalVoice.setVisibility(unpaired ? View.VISIBLE : View.GONE);
+            btnToggleLocalVoice.setText(showVoiceCard
+                    ? "Hide offline phone voice"
+                    : "Use offline phone voice without PC");
+        }
         View hint = findViewById(R.id.localVoiceHint);
         if (hint != null) hint.setVisibility(chatMode ? View.GONE : View.VISIBLE);
         if (chatToolsStatus != null && localVoiceStatus != null) {

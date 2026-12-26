@@ -38,19 +38,119 @@ final class BridgePrefs {
     }
 
     static String localAddress(Context context) {
+        return localAddressForPeer(context, null);
+    }
+
+    static String localAddressForPeer(Context context, String peerBaseUrl) {
+        String peerPrefix = ipv4Prefix24(extractHost(peerBaseUrl));
+        String bestAddress = null;
+        int bestScore = Integer.MIN_VALUE;
         try {
             for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
                 if (!ni.isUp() || ni.isLoopback()) continue;
+                String name = ni.getName() == null ? "" : ni.getName().toLowerCase(java.util.Locale.US);
                 List<InetAddress> addresses = Collections.list(ni.getInetAddresses());
                 for (InetAddress address : addresses) {
-                    if (address instanceof Inet4Address && !address.isLoopbackAddress()) {
-                        return address.getHostAddress();
+                    if (!(address instanceof Inet4Address) || address.isLoopbackAddress()) continue;
+                    String host = address.getHostAddress();
+                    if (host == null || host.startsWith("127.") || host.startsWith("169.254.")) continue;
+
+                    int score = scoreInterface(name, host, peerPrefix);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestAddress = host;
                     }
                 }
             }
         } catch (Exception ignored) {
         }
-        return "127.0.0.1";
+        return bestAddress != null ? bestAddress : "127.0.0.1";
+    }
+
+    static boolean hasHotspotInterface() {
+        try {
+            for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                String name = ni.getName() == null ? "" : ni.getName().toLowerCase(java.util.Locale.US);
+                boolean hotspotName = name.startsWith("swlan") || name.startsWith("ap")
+                        || name.startsWith("softap") || name.equals("wlan1")
+                        || name.startsWith("rndis");
+                if (!hotspotName) continue;
+                for (InetAddress address : Collections.list(ni.getInetAddresses())) {
+                    if (address instanceof Inet4Address && !address.isLoopbackAddress()) {
+                        String host = address.getHostAddress();
+                        if (host != null && isPrivateLan(host)) return true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private static int scoreInterface(String name, String host, String peerPrefix) {
+        int score = 0;
+        if (peerPrefix != null && host.startsWith(peerPrefix)) {
+            score += 200;
+        }
+        if (name.startsWith("wlan") || name.startsWith("swlan") || name.startsWith("ap")
+                || name.startsWith("softap") || name.startsWith("rndis")
+                || name.startsWith("eth") || name.startsWith("en")) {
+            score += 100;
+        } else if (name.startsWith("tun") || name.startsWith("tailscale")) {
+            score += 60;
+        } else if (name.startsWith("rmnet") || name.startsWith("ccmni")
+                || name.startsWith("pdp") || name.startsWith("ppp") || name.startsWith("dummy")) {
+            score -= 50;
+        } else {
+            score += 20;
+        }
+        if (isPrivateLan(host)) {
+            score += 30;
+        }
+        return score;
+    }
+
+    private static boolean isPrivateLan(String ip) {
+        if (ip == null) return false;
+        if (ip.startsWith("192.168.")) return true;
+        if (ip.startsWith("10.")) return true;
+        if (ip.startsWith("172.")) {
+            String[] parts = ip.split("\\.");
+            if (parts.length == 4) {
+                try {
+                    int second = Integer.parseInt(parts[1]);
+                    return second >= 16 && second <= 31;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String extractHost(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return null;
+        try {
+            java.net.URI uri = new java.net.URI(rawUrl.trim());
+            return uri.getHost();
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String ipv4Prefix24(String host) {
+        if (host == null) return null;
+        String[] parts = host.split("\\.");
+        if (parts.length != 4) return null;
+        for (String p : parts) {
+            try {
+                int n = Integer.parseInt(p);
+                if (n < 0 || n > 255) return null;
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return parts[0] + "." + parts[1] + "." + parts[2] + ".";
     }
 
     static boolean accessibilityEnabled(Context context) {

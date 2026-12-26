@@ -16,14 +16,23 @@ const EXCHANGE_WINDOW_MS = 60 * 1000; // 1 minute
 const EXCHANGE_MAX_ATTEMPTS_PER_IP = 10;
 const SESSION_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
-/** Adds LAN and tunnel endpoints so the phone can try the local address, then the HTTPS tunnel. */
+/** Adds primary LAN, secondary LAN fallbacks, and HTTPS tunnel endpoints to the pairing QR URL. */
 export function appendPairingEndpoints(
   pairingUrl: string,
   lanUrl?: string,
   tunnelUrl?: string,
+  extraLanUrls?: string[],
 ): string {
   const url = new URL(pairingUrl);
   if (lanUrl) url.searchParams.set('lan', lanUrl);
+  if (extraLanUrls && extraLanUrls.length > 0) {
+    const extras = extraLanUrls
+      .filter((u) => Boolean(u) && u !== lanUrl && u !== url.origin)
+      .slice(0, 2);
+    if (extras.length > 0) {
+      url.searchParams.set('lans', extras.join(','));
+    }
+  }
   if (tunnelUrl) url.searchParams.set('tunnel', tunnelUrl);
   return url.toString();
 }
@@ -98,7 +107,7 @@ export function isPrivateLanIpv4(ip: string): boolean {
 }
 
 function isLikelyVirtualAdapter(name: string): boolean {
-  return /vethernet|hyper-v|wsl|docker|vbox|vmware|loopback|teredo|isatap|bluetooth/i.test(name);
+  return /vethernet|hyper-v|wsl|docker|vbox|vmware|vmnet|virbr|loopback|teredo|isatap|bluetooth/i.test(name);
 }
 
 /**
@@ -848,13 +857,21 @@ export class RemotePairingManager extends EventEmitter {
       hostUrl = `http://127.0.0.1:${this.bridgePort}`;
     }
 
-    const lanInterface = interfaces.find((item) => item.kind !== 'tunnel');
+    const lanInterfaces = interfaces.filter((item) => item.kind !== 'tunnel');
+    const selectedLan = this.selectedHost
+      ? lanInterfaces.find((item) => item.address === this.selectedHost)
+      : undefined;
+    const lanInterface = selectedLan ?? lanInterfaces[0];
+    const extraLanUrls = lanInterfaces
+      .filter((item) => item.url !== lanInterface?.url && !isLikelyVirtualAdapter(item.name))
+      .map((item) => item.url);
     const tunnelInterface = interfaces.find((item) => item.kind === 'tunnel');
     const pairingUrl = active
       ? appendPairingEndpoints(
           `${hostUrl}/remote?pair=${encodeURIComponent(active.qrToken)}&code=${encodeURIComponent(active.shortCode)}`,
           lanInterface?.url,
           tunnelInterface?.url,
+          extraLanUrls,
         )
       : null;
 

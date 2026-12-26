@@ -4,27 +4,27 @@ Native Android client for OmniDesk. It reuses the PC app's existing pairing, Web
 stream, input, voice and target-swap protocols; it does not define a new remote protocol.
 
 - Package: `com.omnidesk.phone`
-- Version: `0.5.13-omni` (versionCode 24)
+- Version: `0.5.14-omni` (versionCode 25)
 - minSdk 29 / targetSdk 36 / compileSdk 36
 - App label: `OmniDesk Phone`
 
 ## Download / install
 
-The v2.0.13 GitHub release attaches these APKs:
+The v2.0.14 GitHub release attaches these APKs:
 
-- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.13/OmniDeskPhone-0.5.13-omni-release.apk`
-- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.13/OmniDeskPhone-0.5.13-omni-debug.apk`
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.14/OmniDeskPhone-0.5.14-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.14/OmniDeskPhone-0.5.14-omni-debug.apk`
 
-For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.13 release APK, enable Accessibility when asked, and pair again from the PC QR.
+For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.14 release APK, enable Accessibility when asked, and pair again from the PC QR.
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before
 installing the other on the same device.
 
-The debug and release builds both allow LAN HTTP pairing to the PC address, for example
-`http://192.168.1.5:3841`. The release build still prefers the HTTPS tunnel when the
-pairing QR includes both a LAN address and a tunnel address: the phone tries LAN first,
-then the tunnel. See "Pairing" below.
+The debug and release builds both support Wi-Fi LAN HTTP pairing (`http://192.168.x.x:3841`)
+and Cloudflare HTTPS tunnel pairing (`https://*.trycloudflare.com`). On Wi-Fi, the phone tries
+LAN addresses first with a fast 2.5s connect timeout and fails over to the HTTPS tunnel; on
+Phone Hotspot or 4G/5G mobile data, the phone tries the HTTPS tunnel first. See "Pairing" below.
 
 `OmniActivity` is the only launcher activity. It shows the pairing screen first; the
 **Phone bridge (no ADB)** button in the connected controls opens `BridgeActivity`,
@@ -82,21 +82,12 @@ HTTP helpers). The original Skydive Mobile Java sources are also present.
 
 ## Pairing with the PC app
 
-1. On the PC, enable **Phone Remote** and generate a QR code / 6‑digit code
-   (`/api/remote-admin/enable` + `/api/remote-admin/generate-code` in the source).
-2. On the phone, tap **Scan QR** or paste the pairing link/code. If using the manual
-   path, enter the PC address (for example `http://<pc-lan-ip>:3841`) and the code,
-   then tap **Pair / Connect**.
-3. The app exchanges the code for a bearer token, fetches a single-use WebSocket
-   ticket, and opens `/api/remote/ws`. The PC QR URL uses the bridge port `3841`; the
-   app parses the URL/query and accepts a bare code as well.
-4. Use **Target: PC/Phone** to switch the controlled target, **Hold to speak** /
-   **Live mic** for voice, and **Pair / re-pair** or **Disconnect** as needed. The PC
-   can revoke/revive; if the token is rejected the app returns to the pairing screen.
+1. On the PC, enable **Phone Remote** under **Connect → Phone Remote** (on Windows, the Cloudflare HTTPS tunnel starts automatically in the background so Hotspot and 4G/5G work without extra steps).
+2. On the phone, tap **Scan QR Code** (or tap **Paste & Pair copied link** / expand **Enter code or link manually**).
+3. The app automatically orders candidates by network (Wi-Fi tries LAN first with a 2.5s timeout then HTTPS tunnel; Phone Hotspot / 4G / 5G tries the HTTPS tunnel immediately), exchanges the code for a bearer token, registers the phone's Wi-Fi/hotspot bridge IP, and opens chat.
+4. Use **Target: PC/Phone** to switch the controlled target, the floating Voice Orb for live voice, and **Pair / re-pair** or **Disconnect** as needed. The PC can revoke/revive; if the token is rejected the app returns to the pairing screen.
 
-Scan QR opens the camera and pairs from the PC QR code. If that QR includes both a LAN
-address and an HTTPS tunnel address, the phone tries the LAN address first and then the
-tunnel. A manual `http://<pc-lan-ip>:3841` address works on the release build.
+**Scan QR Code** opens the camera and pairs from the PC QR code. When that QR includes both LAN addresses (`lan=` / `lans=`) and an HTTPS tunnel (`tunnel=`), the phone chooses the fastest reachable route automatically.
 
 ## Verified / not verified
 

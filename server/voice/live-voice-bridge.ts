@@ -36,7 +36,7 @@ function getLiveAiClient(runtime: OmniDeskRuntime): GoogleGenAI | null {
       apiVersion: 'v1beta',
       httpOptions: {
         headers: {
-          'User-Agent': 'OmniDesk-MCP/2.0.13',
+          'User-Agent': 'OmniDesk-MCP/2.0.14',
         },
       },
     });
