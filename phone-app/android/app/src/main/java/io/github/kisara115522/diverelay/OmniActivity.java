@@ -744,7 +744,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private final class PhoneBridgeJs {
         @android.webkit.JavascriptInterface
         public String call(String path, String method, String body) {
-            if (!BridgePrefs.isRunning(OmniActivity.this)) {
+            if (!BridgePrefs.running(OmniActivity.this)) {
                 startPhoneBridge();
                 try {
                     Thread.sleep(250);

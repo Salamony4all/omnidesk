@@ -26,7 +26,6 @@ import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.PrintStream;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -48,6 +47,7 @@ public class PhoneBridgeService extends Service {
     public static final int PORT = 8766;
     private static final String CHANNEL = "phone_bridge";
     private static final int NOTICE_ID = 4101;
+    private static final int MAX_BODY_BYTES = 2 * 1024 * 1024;
 
     private ServerSocket server;
     private ExecutorService clients;
@@ -172,8 +172,6 @@ public class PhoneBridgeService extends Service {
             this.socket = socket;
         }
 
-        private static final int MAX_BODY_BYTES = 2 * 1024 * 1024;
-
         private String readAsciiLine(InputStream in) throws IOException {
             ByteArrayOutputStream line = new ByteArrayOutputStream(128);
             int b;
@@ -237,7 +235,7 @@ public class PhoneBridgeService extends Service {
                 }
 
                 byte[] bytes = response.toString().getBytes(StandardCharsets.UTF_8);
-                PrintStream ps = new PrintStream(s.getOutputStream(), false, StandardCharsets.UTF_8);
+                PrintStream ps = new PrintStream(s.getOutputStream(), false, "UTF-8");
                 int statusCode = response.optInt("status", 200);
                 ps.print("HTTP/1.1 " + statusCode + (statusCode == 200 ? " OK" : " Error") + "\r\n");
                 ps.print("Content-Type: application/json; charset=utf-8\r\n");

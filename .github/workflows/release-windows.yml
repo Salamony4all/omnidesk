@@ -119,7 +119,7 @@ jobs:
             $keystorePath = (Resolve-Path "phone-app/android/release.keystore").Path
           } else {
             $keystorePath = Join-Path $env:RUNNER_TEMP "demo-release.keystore"
-            & keytool -genkeypair -v -keystore $keystorePath -storepass $ksPass -alias $keyAlias -keypass $keyPass -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=OmniDesk Phone, O=OmniDesk, C=US"
+            & keytool -genkeypair -keystore $keystorePath -storepass $ksPass -alias $keyAlias -keypass $keyPass -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=OmniDesk Phone, O=OmniDesk, C=US"
             if ($LASTEXITCODE -ne 0) { throw "keytool failed with exit code $LASTEXITCODE" }
           }
 
@@ -184,7 +184,9 @@ jobs:
             gh release upload $tag release/SHA256SUMS.txt --clobber
           }
           if (Test-Path RELEASE_NOTES.md) {
-            gh release edit $tag --title "OmniDesk MCP $tag" --notes-file RELEASE_NOTES.md
+            gh release edit $tag --draft=false --title "OmniDesk MCP $tag" --notes-file RELEASE_NOTES.md
+          } else {
+            gh release edit $tag --draft=false --title "OmniDesk MCP $tag"
           }
 
       - name: Upload Windows .exe & Android .apk artifacts
