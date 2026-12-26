@@ -179,6 +179,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private boolean skipOnceListen = false;
     private boolean sleepAfterTranscript = false;
     private final Runnable onceListenTimeout = this::onOnceListenTimeout;
+    private volatile boolean nativeMicRunning = false;
+    private volatile AudioRecord nativeMicRecord = null;
+    private Thread nativeMicThread = null;
+    private boolean pendingNativeMicStart = false;
 
     private final ActivityResultLauncher<ScanOptions> scanLauncher =
             registerForActivityResult(new ScanContract(), result -> {
@@ -382,11 +386,20 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                     pendingWebMicRequest.grant(pendingWebMicRequest.getResources());
                     pendingWebMicRequest = null;
                 }
+                if (pendingNativeMicStart) {
+                    pendingNativeMicStart = false;
+                    boolean started = startNativeMicCapture();
+                    evalWebLive("window.__omnideskNativeMicPermission && window.__omnideskNativeMicPermission(" + started + ")");
+                }
                 if (pendingOnceListen) requestOnceListen();
             } else {
                 if (pendingWebMicRequest != null) {
                     pendingWebMicRequest.deny();
                     pendingWebMicRequest = null;
+                }
+                if (pendingNativeMicStart) {
+                    pendingNativeMicStart = false;
+                    evalWebLive("window.__omnideskNativeMicPermission && window.__omnideskNativeMicPermission(false)");
                 }
                 pendingOnceListen = false;
                 voiceText("Allow the microphone, then open OmniDesk again or hold to speak.");
@@ -639,6 +652,9 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private void showChatMode() {
         chatMode = true;
         nativeMode = false;
+        chatMenuOpen = false;
+        if (onceListen) finishOnceListen(null);
+        stopListening();
         if (link != null) {
             link.close();
             link = null;
@@ -650,13 +666,12 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         chatWebView.setVisibility(View.VISIBLE);
         showNativeChrome(false);
         updatePhoneControlBar();
-        if (chatToolsBar != null) chatToolsBar.setVisibility(View.VISIBLE);
-        if (btnChatMenu != null) btnChatMenu.setText(chatMenuOpen ? "Close" : "Menu");
+        if (chatToolsBar != null) chatToolsBar.setVisibility(View.GONE);
         updateLocalVoiceBar();
         if (topBar != null) topBar.setVisibility(View.GONE);
         btnMode.setEnabled(true);
         btnMode.setText("Native screen");
-        if (modeBar != null) modeBar.setVisibility(chatMenuOpen ? View.VISIBLE : View.GONE);
+        if (modeBar != null) modeBar.setVisibility(View.GONE);
         updateModePill("Chat");
         statusText.setText("Chat with Omni");
         applyRootPadding();
@@ -732,12 +747,173 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     private final class PhoneLiveNativeJs {
         @android.webkit.JavascriptInterface
+        public boolean hasNativeMic() {
+            return true;
+        }
+
+        @android.webkit.JavascriptInterface
+        public boolean hasMicPermission() {
+            return OmniActivity.this.hasMicPermission();
+        }
+
+        @android.webkit.JavascriptInterface
+        public String startCapture() {
+            if (!OmniActivity.this.hasMicPermission()) {
+                pendingNativeMicStart = true;
+                runOnUiThread(() -> ActivityCompat.requestPermissions(
+                        OmniActivity.this,
+                        new String[]{Manifest.permission.RECORD_AUDIO},
+                        REQ_MIC));
+                return "permission_requested";
+            }
+            return startNativeMicCapture() ? "started" : "failed";
+        }
+
+        @android.webkit.JavascriptInterface
+        public void stopCapture() {
+            stopNativeMicCapture();
+        }
+
+        @android.webkit.JavascriptInterface
+        public boolean isAccessibilityRunning() {
+            return AutoControlService.isEnabled();
+        }
+
+        @android.webkit.JavascriptInterface
+        public boolean isAccessibilityListed() {
+            return BridgePrefs.accessibilityEnabled(OmniActivity.this);
+        }
+
+        @android.webkit.JavascriptInterface
+        public void openAccessibilitySettings() {
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                } catch (Exception e) {
+                    Log.w(TAG, "Unable to open accessibility settings", e);
+                }
+            });
+        }
+
+        @android.webkit.JavascriptInterface
+        public void openNativeScreen() {
+            runOnUiThread(OmniActivity.this::showNativeMode);
+        }
+
+        @android.webkit.JavascriptInterface
+        public void openPairing() {
+            runOnUiThread(OmniActivity.this::showPairingBar);
+        }
+
+        @android.webkit.JavascriptInterface
         public void onLevels(final double userLevel, final double aiLevel, final boolean active, final boolean muted) {
             runOnUiThread(() -> {
                 liveMic = active && !pttActive;
                 if (!active) setLiveMicLabel("Live mic: off");
                 updateVoiceOrb((float) userLevel, (float) aiLevel, active, muted);
             });
+        }
+    }
+
+    private synchronized boolean startNativeMicCapture() {
+        if (nativeMicRunning) return true;
+        if (!hasMicPermission()) return false;
+        // Stop any legacy SpeechRecognizer so AudioRecord has clean mic access
+        if (onceListen) finishOnceListen(null);
+        stopListening();
+
+        final int sampleRate = 16000;
+        final int minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT);
+        final int bufferSize = Math.max(minBuf * 2, 1600 * 4);
+        AudioRecord record = null;
+        try {
+            record = new AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize);
+            if (record.getState() != AudioRecord.STATE_INITIALIZED) {
+                record.release();
+                record = new AudioRecord(
+                        MediaRecorder.AudioSource.MIC,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufferSize);
+            }
+            if (record.getState() != AudioRecord.STATE_INITIALIZED) {
+                record.release();
+                return false;
+            }
+            record.startRecording();
+        } catch (Exception e) {
+            Log.w(TAG, "Native mic start failed", e);
+            if (record != null) {
+                try { record.release(); } catch (Exception ignored) { }
+            }
+            return false;
+        }
+
+        nativeMicRecord = record;
+        nativeMicRunning = true;
+        final AudioRecord activeRecord = record;
+        nativeMicThread = new Thread(() -> {
+            // 1600 samples at 16 kHz = 100 ms frames (low latency, matches Gemini Live)
+            short[] pcm = new short[1600];
+            byte[] bytes = new byte[pcm.length * 2];
+            while (nativeMicRunning && nativeMicRecord == activeRecord) {
+                int read;
+                try {
+                    read = activeRecord.read(pcm, 0, pcm.length);
+                } catch (Exception e) {
+                    break;
+                }
+                if (read <= 0) {
+                    if (read < 0) break;
+                    continue;
+                }
+                double sumSq = 0.0;
+                for (int i = 0; i < read; i++) {
+                    short sample = pcm[i];
+                    double norm = sample / 32768.0;
+                    sumSq += norm * norm;
+                    bytes[i * 2] = (byte) (sample & 0xff);
+                    bytes[i * 2 + 1] = (byte) ((sample >> 8) & 0xff);
+                }
+                double rms = Math.sqrt(sumSq / read);
+                double level = Math.min(1.0, rms * 4.5);
+                final String b64 = android.util.Base64.encodeToString(bytes, 0, read * 2, android.util.Base64.NO_WRAP);
+                final String levelStr = String.format(java.util.Locale.US, "%.4f", level);
+                handler.post(() -> {
+                    if (nativeMicRunning && chatWebView != null) {
+                        chatWebView.evaluateJavascript(
+                                "window.__omnideskNativeMicChunk && window.__omnideskNativeMicChunk(\"" + b64 + "\"," + levelStr + ")",
+                                null);
+                    }
+                });
+            }
+        }, "omni-native-mic");
+        nativeMicThread.setDaemon(true);
+        nativeMicThread.start();
+        return true;
+    }
+
+    private synchronized void stopNativeMicCapture() {
+        nativeMicRunning = false;
+        AudioRecord rec = nativeMicRecord;
+        nativeMicRecord = null;
+        if (rec != null) {
+            try { rec.stop(); } catch (Exception ignored) { }
+            try { rec.release(); } catch (Exception ignored) { }
+        }
+        Thread t = nativeMicThread;
+        nativeMicThread = null;
+        if (t != null) {
+            t.interrupt();
         }
     }
 
@@ -1336,8 +1512,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         pttActive = false;
         liveMic = false;
         onceListen = false;
+        pendingNativeMicStart = false;
         handler.removeCallbacks(onceListenTimeout);
         stopListening();
+        stopNativeMicCapture();
         evalWebLive("window.OmniPhoneLive && window.OmniPhoneLive.stop()");
         if (voiceOrb != null) voiceOrb.setVisibility(View.GONE);
         setLiveMicLabel("Live mic: off");
@@ -1353,6 +1531,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     }
 
     private void requestOnceListen() {
+        // When paired in chatMode, the unified WebView Voice Orb owns the microphone via native AudioRecord.
+        if (chatMode && token != null && !token.isEmpty()) return;
         if (!activityResumed || skipOnceListen || onceListen || liveMic || pttActive) return;
         if (onceListenStartedForSession) return;
         if (!hasMicPermission()) {
@@ -1736,6 +1916,9 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         updateLocalVoiceBar();
         requestOnceListen();
         checkPhoneUpdate();
+        if (chatMode && chatWebLoaded) {
+            evalWebLive("window.omnideskOnNativeResume && window.omnideskOnNativeResume()");
+        }
     }
 
     @Override
@@ -1790,17 +1973,25 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     private void updatePhoneControlBar() {
         if (phoneControlBar == null) return;
-        boolean accessibility = BridgePrefs.accessibilityEnabled(this);
-        boolean paired = token != null && !token.isEmpty();
-        if (phoneControlText != null) {
-            phoneControlText.setText("Accessibility is off. Turn it on to control this phone.");
+        // In chatMode, the WebView renders a single unified banner with a 1-tap Open Accessibility button.
+        if (chatMode) {
+            phoneControlBar.setVisibility(View.GONE);
+            return;
         }
-        phoneControlBar.setVisibility(!accessibility ? View.VISIBLE : View.GONE);
+        boolean running = AutoControlService.isEnabled();
+        boolean listed = BridgePrefs.accessibilityEnabled(this);
+        if (phoneControlText != null) {
+            phoneControlText.setText(listed && !running
+                    ? "OmniDesk Accessibility needs a quick off/on toggle to reconnect."
+                    : "Accessibility is off. Turn it on to control this phone.");
+        }
+        phoneControlBar.setVisibility(!running ? View.VISIBLE : View.GONE);
     }
 
     private void updateLocalVoiceBar() {
         if (localVoiceBar == null) return;
-        boolean show = !nativeMode && (!chatMode || chatMenuOpen);
+        // In chatMode, the WebView Voice Orb handles all voice controls cleanly without duplicate chrome.
+        boolean show = !nativeMode && !chatMode;
         localVoiceBar.setVisibility(show ? View.VISIBLE : View.GONE);
         View hint = findViewById(R.id.localVoiceHint);
         if (hint != null) hint.setVisibility(chatMode ? View.GONE : View.VISIBLE);
@@ -1812,6 +2003,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     @Override
     protected void onDestroy() {
+        stopNativeMicCapture();
         rendererRunning = false;
         if (rendererThread != null) rendererThread.interrupt();
         shouldReconnect = false;

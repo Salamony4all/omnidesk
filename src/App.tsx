@@ -184,6 +184,9 @@ function DesktopConsoleApp() {
         })
         .catch(() => {});
     },
+    onControlTargetChange: (controlTarget) => {
+      setBootstrap((prev) => (prev ? { ...prev, controlTarget } : prev));
+    },
   });
 
   const { handleRtcSignal } = useHostWebRtcBroadcaster({

@@ -40,6 +40,8 @@ const PC_CONTROL_TOOLS = new Set([
   'find_element',
   'inspect_element',
   'annotate_screen',
+  'delegate_desktop_task',
+  'delegate_browser_task',
 ]);
 
 export function isPcControlTool(toolName: string): boolean {
@@ -95,6 +97,14 @@ export function parsePhoneControlPhrase(raw: string): PhoneControlPhrase {
   if (trailingPc) {
     const remainder = text.slice(0, trailingPc.index).trim();
     if (remainder) return { switchTo: 'pc', remainder };
+  }
+
+  // Natural in-sentence targeting: "what is on my desktop right now?" / "check my phone screen right now"
+  if (/\b(?:on|for|check|see|inspect)\s+(?:the\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)(?:\s+screen)?(?:\s+(?:right\s+now|now|please))?[.!?]*$/i.test(text)) {
+    return { switchTo: 'pc', remainder: text };
+  }
+  if (/\b(?:on|for|check|see|inspect)\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)(?:\s+screen)?(?:\s+(?:right\s+now|now|please))?[.!?]*$/i.test(text)) {
+    return { switchTo: 'phone', remainder: text };
   }
 
   return { switchTo: null, remainder: text };

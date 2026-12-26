@@ -147,6 +147,17 @@ test('Live function declarations expose full control surface with aligned schema
   assert.match(String(cdp?.parameters?.properties?.action?.description), /\bfill\b/);
   assert.match(String(cdp?.parameters?.properties?.action?.description), /\bevaluate\b/);
   assert.ok(cdp?.parameters?.properties?.script);
+
+  const runSteps = decls.find((d) => d.name === 'run_steps');
+  const stepArgsProps = (
+    runSteps?.parameters?.properties?.steps as {
+      items?: { properties?: { args?: { properties?: Record<string, unknown> } } };
+    }
+  )?.items?.properties?.args?.properties;
+  assert.ok(
+    stepArgsProps && Object.keys(stepArgsProps).length > 0,
+    'run_steps.steps[].args must define non-empty properties for Gemini schema validation',
+  );
 });
 
 test('output_mute silences AI audio output while keeping mic input, transcripts, and tool control active', async (t) => {
@@ -322,7 +333,7 @@ test('multi-tool turns execute sequentially without colliding and propagate spok
   ]);
 });
 
-test('resolveLiveSessionModel migrates legacy gemini-3.8-live, preserves gemini-live-1, and scopes thinkingConfig to gemini-4-live', async (t) => {
+test('resolveLiveSessionModel migrates legacy gemini-3.8-live and connects in fast default mode (no thinkingConfig) for reliable tool calling', async (t) => {
   assert.equal(resolveLiveSessionModel(''), 'gemini-4-live');
   assert.equal(resolveLiveSessionModel('gemini-3.8-live'), 'gemini-4-live');
   assert.equal(resolveLiveSessionModel('gemini-4-live'), 'gemini-4-live');
@@ -380,9 +391,240 @@ test('resolveLiveSessionModel migrates legacy gemini-3.8-live, preserves gemini-
   }
 
   assert.deepEqual(capturedConfigs, [
-    { model: 'gemini-4-live', hasThinking: true },
+    { model: 'gemini-4-live', hasThinking: false },
     { model: 'gemini-live-1', hasThinking: false },
   ]);
+});
+
+test('batched tool calls send single INTERRUPT response, forward desktop screenshots, and sync mid-session PC/Phone switches via sendContextUpdate', async (t) => {
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+  const runtimeEmitter = new EventEmitter();
+  const sentClient: Array<Record<string, unknown>> = [];
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    send(data: string) {
+      sentClient.push(JSON.parse(data));
+    },
+    close() {
+      this.readyState = 3;
+      socket.emit('close');
+    },
+  });
+  t.after(() => socket.close());
+
+  let activeTarget: 'pc' | 'phone' = 'phone';
+  let invoke!: (message: Pick<LiveServerMessage, 'toolCall' | 'serverContent'>) => void;
+  const toolPayloads: any[] = [];
+  const contextUpdates: any[] = [];
+  const videoFrames: Array<{ data: string; mimeType: string }> = [];
+
+  const runtime = Object.assign(runtimeEmitter, {
+    arbiter,
+    getSettings: () => ({
+      noVision: false,
+      voice: { liveModel: 'gemini-4-live', idleTimeoutSec: 60, liveToolControl: true },
+    }),
+    windowsDriver: { getRuntimeMode: () => 'unix-host', hasNativeCaptureProvider: () => false },
+    getControlTargetState: () => ({
+      activeTarget,
+      swappedAt: new Date().toISOString(),
+      swappedBy: 'system',
+      androidConnected: true,
+      androidDeviceModel: 'Pixel',
+    }),
+    setControlTarget: (next: 'pc' | 'phone') => {
+      activeTarget = next;
+      const state = {
+        activeTarget,
+        swappedAt: new Date().toISOString(),
+        swappedBy: 'phone',
+        androidConnected: true,
+        androidDeviceModel: 'Pixel',
+      };
+      runtimeEmitter.emit('sse', { type: 'control_target', data: state });
+      return state;
+    },
+    pushSystemMessage() {},
+    pushVoiceTranscript() {},
+    executeTool: async (name: string) => {
+      if (name === 'switch_control_target') {
+        activeTarget = 'pc';
+        return { ok: true, activeTarget: 'pc' };
+      }
+      if (name === 'get_desktop_state') {
+        return {
+          ok: true,
+          activeWindow: 'VS Code',
+          screenshotDataUrl: 'data:image/jpeg;base64,AAAA',
+        };
+      }
+      return { ok: true };
+    },
+  }) as unknown as OmniDeskRuntime;
+
+  const ai = {
+    live: {
+      connect: async ({ callbacks }: any) => {
+        invoke = callbacks.onmessage;
+        return {
+          close() {},
+          sendToolResponse(payload: any) {
+            toolPayloads.push(payload);
+          },
+          sendContextUpdate(payload: any) {
+            contextUpdates.push(payload);
+          },
+          sendRealtimeInput(input: any) {
+            if (input.video) videoFrames.push(input.video);
+          },
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai);
+  socket.emit('message', JSON.stringify({ type: 'voice', enabled: true }));
+
+  // Streaming split user transcript mentioning desktop triggers PC target switch + sendContextUpdate
+  invoke({ serverContent: { inputTranscription: { text: 'Can you tell me ' } } });
+  invoke({ serverContent: { inputTranscription: { text: 'what is on my desktop right now?' } } });
+  assert.equal(activeTarget, 'pc');
+  assert.equal(contextUpdates.length, 1);
+  assert.doesNotMatch(String(contextUpdates[0].systemInstruction), /ACTIVE TARGET IS PHONE/);
+
+  // External UI swap back to phone propagates via runtime SSE -> sendContextUpdate
+  runtimeEmitter.emit('sse', {
+    type: 'control_target',
+    data: { activeTarget: 'phone', swappedBy: 'pc' },
+  });
+  assert.equal(contextUpdates.length, 2);
+  assert.match(String(contextUpdates[1].systemInstruction), /ACTIVE TARGET IS PHONE/);
+
+  // Batched tool call sends a single functionResponses array with INTERRUPT scheduling and forwards JPEG frame
+  invoke({
+    toolCall: {
+      functionCalls: [
+        { id: 'b1', name: 'switch_control_target', args: { target: 'pc' } },
+        { id: 'b2', name: 'get_desktop_state', args: { include_screenshot: true } },
+      ],
+    },
+  });
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(toolPayloads.length, 1, 'Batched toolCall should send one combined sendToolResponse');
+  assert.equal(toolPayloads[0].functionResponses.length, 2);
+  assert.equal(toolPayloads[0].functionResponses[0].scheduling, 'INTERRUPT');
+  assert.equal(toolPayloads[0].functionResponses[1].scheduling, 'INTERRUPT');
+  assert.deepEqual(videoFrames, [{ data: 'AAAA', mimeType: 'image/jpeg' }]);
+});
+
+test('live voice exposes non-blocking hybrid delegation tools and streams sub-step progress labels for both PC and Phone', async (t) => {
+  const decls = buildLiveFunctionDeclarations();
+  for (const name of ['delegate_desktop_task', 'delegate_browser_task', 'delegate_phone_task']) {
+    const decl = decls.find((d) => d.name === name);
+    assert.ok(decl, `missing live delegation tool ${name}`);
+    assert.equal(decl.behavior, 'NON_BLOCKING', `${name} must be NON_BLOCKING`);
+  }
+
+  const pcPrompt = buildLiveSystemInstruction('pc', 'gemini-3.5-pro');
+  assert.match(pcPrompt, /delegate_desktop_task/);
+  assert.match(pcPrompt, /delegate_phone_task/);
+  assert.match(pcPrompt, /gemini-3\.5-pro/);
+
+  const phonePrompt = buildLiveSystemInstruction('phone', 'gemini-3.5-pro');
+  assert.match(phonePrompt, /delegate_phone_task/);
+  assert.match(phonePrompt, /delegate_desktop_task/);
+  assert.match(phonePrompt, /gemini-3\.5-pro/);
+
+  const arbiter = new PriorityArbiter('full', 'direct');
+  const sent: Array<Record<string, unknown>> = [];
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    send(data: string) {
+      sent.push(JSON.parse(data));
+    },
+    close() {
+      this.readyState = 3;
+      socket.emit('close');
+    },
+  });
+  t.after(() => socket.close());
+
+  const runtimeEmitter = new EventEmitter();
+  let invoke!: (message: Pick<LiveServerMessage, 'toolCall' | 'serverContent'>) => void;
+  const toolPayloads: any[] = [];
+
+  const runtime = Object.assign(runtimeEmitter, {
+    arbiter,
+    providerStore: {
+      getPublicState: () => ({ activeProvider: 'google', activeModel: 'gemini-3.5-pro' }),
+    },
+    getSettings: () => ({
+      geminiModel: 'gemini-3.5-pro',
+      voice: { liveModel: 'gemini-4-live', idleTimeoutSec: 60, liveToolControl: true },
+    }),
+    getControlTargetState: () => ({ activeTarget: 'phone' as const, androidConnected: true }),
+    windowsDriver: { getRuntimeMode: () => 'windows-native', hasNativeCaptureProvider: () => true },
+    pushSystemMessage() {},
+    pushVoiceTranscript() {},
+    executeTool: async (name: string) => {
+      if (name === 'delegate_phone_task') {
+        runtimeEmitter.emit('sse', {
+          type: 'live_action',
+          data: { status: 'running', toolName: 'android_phone_action', label: 'Launching WhatsApp' },
+        });
+        await new Promise((r) => setTimeout(r, 15));
+        return {
+          ok: true,
+          mode: 'delegate',
+          target: 'phone',
+          model: 'gemini-3.5-pro',
+          report: 'Opened WhatsApp and sent the message.',
+        };
+      }
+      return { ok: true };
+    },
+  }) as unknown as OmniDeskRuntime;
+
+  const ai = {
+    live: {
+      connect: async ({ callbacks }: any) => {
+        invoke = callbacks.onmessage;
+        return {
+          close() {},
+          sendToolResponse(payload: any) {
+            toolPayloads.push(payload);
+          },
+          sendRealtimeInput() {},
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai);
+  socket.emit('message', JSON.stringify({ type: 'voice', enabled: true }));
+
+  invoke({
+    toolCall: {
+      functionCalls: [{ id: 'del1', name: 'delegate_phone_task', args: { goal: 'Send hello on WhatsApp' } }],
+    },
+  });
+  await new Promise((r) => setTimeout(r, 50));
+
+  const toolEvents = sent.filter((m) => m.type === 'tool_status');
+  assert.ok(
+    toolEvents.some((e) => e.status === 'running' && /Delegating phone task \(gemini-3\.5-pro\)/.test(String(e.label))),
+    'initial running tool_status should display delegated target and picked model',
+  );
+  assert.ok(
+    toolEvents.some((e) => e.status === 'running' && e.label === 'Launching WhatsApp'),
+    'sub-step live_action SSE events should forward as tool_status progress labels',
+  );
+  assert.ok(toolEvents.some((e) => e.status === 'completed' && e.name === 'delegate_phone_task'));
+  assert.equal(toolPayloads.length, 1);
+  assert.equal(toolPayloads[0].functionResponses[0].response.output.report, 'Opened WhatsApp and sent the message.');
 });
 
 

@@ -27,6 +27,30 @@ function pcm16Base64ToFloat32(base64Audio: string): Float32Array {
   return float32;
 }
 
+export interface NativePhoneHost {
+  hasNativeMic?: () => boolean;
+  hasMicPermission?: () => boolean;
+  startCapture?: () => string;
+  stopCapture?: () => void;
+  isAccessibilityRunning?: () => boolean;
+  isAccessibilityListed?: () => boolean;
+  openAccessibilitySettings?: () => void;
+  openNativeScreen?: () => void;
+  openPairing?: () => void;
+  onLevels?: (user: number, ai: number, active: boolean, muted: boolean) => void;
+}
+
+interface NativePhoneWindow extends Window {
+  OmniPhoneLiveNative?: NativePhoneHost;
+  __omnideskNativeMicChunk?: (base64Pcm16: string, level: number) => void;
+  __omnideskNativeMicPermission?: (granted: boolean) => void;
+}
+
+function getNativePhoneHost(): NativePhoneHost | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as NativePhoneWindow).OmniPhoneLiveNative;
+}
+
 const PRE_ROLL_MAX_CHUNKS = 8;
 
 export function usePhoneLiveVoice({
@@ -53,6 +77,8 @@ export function usePhoneLiveVoice({
   const connectingRef = useRef(false);
   const aiMutedRef = useRef(false);
   const handsFreeRef = useRef(false);
+  const nativeMicActiveRef = useRef(false);
+  const autoArmedRef = useRef(false);
   const activeTargetRef = useRef<ControlTarget>(activeTarget);
   activeTargetRef.current = activeTarget;
 
@@ -73,14 +99,12 @@ export function usePhoneLiveVoice({
   const publishLevels = useCallback(() => {
     setUserLevel(userLevelRef.current);
     setAiLevel(aiLevelRef.current);
-    const nativeHost = (
-      window as unknown as {
-        OmniPhoneLiveNative?: {
-          onLevels?: (user: number, ai: number, active: boolean, muted: boolean) => void;
-        };
-      }
-    ).OmniPhoneLiveNative;
-    nativeHost?.onLevels?.(userLevelRef.current, aiLevelRef.current, activeRef.current, aiMutedRef.current);
+    getNativePhoneHost()?.onLevels?.(
+      userLevelRef.current,
+      aiLevelRef.current,
+      activeRef.current,
+      aiMutedRef.current,
+    );
   }, []);
 
   const stopPlayback = useCallback(() => {
@@ -97,6 +121,19 @@ export function usePhoneLiveVoice({
   }, []);
 
   const stopCapture = useCallback(() => {
+    if (nativeMicActiveRef.current) {
+      nativeMicActiveRef.current = false;
+      try {
+        getNativePhoneHost()?.stopCapture?.();
+      } catch {
+        // ignore
+      }
+    }
+    if (typeof window !== 'undefined') {
+      const w = window as unknown as NativePhoneWindow;
+      delete w.__omnideskNativeMicChunk;
+      delete w.__omnideskNativeMicPermission;
+    }
     if (processorRef.current) {
       try {
         processorRef.current.disconnect();
@@ -153,7 +190,72 @@ export function usePhoneLiveVoice({
     }
   }, []);
 
+  const handlePcm16Frame = useCallback((encoded: string, rawLevel: number) => {
+    const level = Number.isFinite(rawLevel) ? Math.max(0, Math.min(1, rawLevel)) : 0;
+    userLevelRef.current = Math.max(userLevelRef.current * 0.5, level);
+
+    const vad = vadGateRef.current.update(level, Date.now());
+    if (vad.justActivated) {
+      setSpeechDetected(true);
+      // Direct speech-to-orb activation when hands-free is armed and socket is idle
+      if (handsFreeRef.current && !activeRef.current && !connectingRef.current) {
+        void startLiveRef.current();
+      }
+    } else if (vad.justEnded) {
+      setSpeechDetected(false);
+    }
+
+    const socket = wsRef.current;
+    if (activeRef.current && socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ audio: encoded }));
+    } else if (handsFreeRef.current || connectingRef.current) {
+      // Keep short rolling pre-roll buffer so opening syllables aren't clipped while socket connects
+      preRollRef.current.push(encoded);
+      if (preRollRef.current.length > PRE_ROLL_MAX_CHUNKS) {
+        preRollRef.current.shift();
+      }
+    }
+  }, []);
+
   const ensureMicPipeline = useCallback(async () => {
+    const nativeHost = getNativePhoneHost();
+    if (nativeHost?.hasNativeMic?.() && typeof nativeHost.startCapture === 'function') {
+      const w = window as unknown as NativePhoneWindow;
+      w.__omnideskNativeMicChunk = handlePcm16Frame;
+      if (nativeMicActiveRef.current) {
+        ensureLevelTimer();
+        return;
+      }
+      const outcome = nativeHost.startCapture();
+      if (outcome === 'started') {
+        nativeMicActiveRef.current = true;
+        ensureLevelTimer();
+        return;
+      }
+      if (outcome === 'permission_requested') {
+        const granted = await new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => {
+            delete w.__omnideskNativeMicPermission;
+            resolve(false);
+          }, 30_000);
+          w.__omnideskNativeMicPermission = (ok: boolean) => {
+            clearTimeout(timer);
+            delete w.__omnideskNativeMicPermission;
+            resolve(Boolean(ok));
+          };
+        });
+        if (!granted) {
+          delete w.__omnideskNativeMicChunk;
+          throw new Error('Allow Microphone permission for OmniDesk in Android Settings.');
+        }
+        nativeMicActiveRef.current = true;
+        ensureLevelTimer();
+        return;
+      }
+      delete w.__omnideskNativeMicChunk;
+      throw new Error('Could not start phone microphone. Close other apps using the mic and try again.');
+    }
+
     if (mediaStreamRef.current && inputCtxRef.current && processorRef.current) {
       if (inputCtxRef.current.state === 'suspended') {
         await inputCtxRef.current.resume().catch(() => {});
@@ -161,7 +263,9 @@ export function usePhoneLiveVoice({
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error('Microphone unavailable. Open over HTTPS or localhost.');
+      throw new Error(
+        'Microphone requires HTTPS or the OmniDesk Android app. Scan the HTTPS Tunnel QR or open in the OmniDesk app.',
+      );
     }
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
@@ -194,40 +298,17 @@ export function usePhoneLiveVoice({
     processor.onaudioprocess = (event) => {
       const float32 = event.inputBuffer.getChannelData(0);
       const level = computeSpeechRms(float32);
-      userLevelRef.current = Math.max(userLevelRef.current * 0.5, level);
-
       // Proper hardware-rate -> 16kHz PCM16 resampling for Android & desktop browsers
       const pcm16 = downsampleFloat32ToPcm16(float32, inputCtx.sampleRate, GEMINI_LIVE_INPUT_SAMPLE_RATE);
       const encoded = int16ToBase64(pcm16);
-
-      const vad = vadGateRef.current.update(level, Date.now());
-      if (vad.justActivated) {
-        setSpeechDetected(true);
-        // Direct speech-to-orb activation when hands-free is armed and socket is idle
-        if (handsFreeRef.current && !activeRef.current && !connectingRef.current) {
-          void startLiveRef.current();
-        }
-      } else if (vad.justEnded) {
-        setSpeechDetected(false);
-      }
-
-      const socket = wsRef.current;
-      if (activeRef.current && socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ audio: encoded }));
-      } else if (handsFreeRef.current || connectingRef.current) {
-        // Keep short rolling pre-roll buffer so opening syllables aren't clipped while socket connects
-        preRollRef.current.push(encoded);
-        if (preRollRef.current.length > PRE_ROLL_MAX_CHUNKS) {
-          preRollRef.current.shift();
-        }
-      }
+      handlePcm16Frame(encoded, level);
     };
 
     source.connect(processor);
     processor.connect(silentGain);
     silentGain.connect(inputCtx.destination);
     ensureLevelTimer();
-  }, [ensureLevelTimer]);
+  }, [ensureLevelTimer, handlePcm16Frame]);
 
   const stop = useCallback(
     (quiet = false, keepHandsFree = false) => {
@@ -247,7 +328,9 @@ export function usePhoneLiveVoice({
       }
       stopLevelTimerIfIdle();
       publishLevels();
-      if (!quiet) onStatus(null);
+      if (!quiet) {
+        onStatus(keepHandsFree ? 'Voice wake ready — just speak' : null);
+      }
     },
     [closeSocketOnly, onStatus, publishLevels, stopCapture, stopLevelTimerIfIdle, stopPlayback],
   );
@@ -287,6 +370,21 @@ export function usePhoneLiveVoice({
     setToolHint(null);
     const targetLabel = activeTargetRef.current === 'phone' ? 'Phone' : 'PC';
     onStatus(`Connecting voice (${targetLabel})…`);
+
+    // Pre-warm 24kHz output context during the tap gesture so Android WebView/mobile audio never clips
+    try {
+      const AudioCtxCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtxCtor && !outputCtxRef.current) {
+        outputCtxRef.current = new AudioCtxCtor({ sampleRate: 24000 });
+      }
+      if (outputCtxRef.current?.state === 'suspended') {
+        void outputCtxRef.current.resume().catch(() => {});
+      }
+    } catch {
+      // Fallback to lazy init on first audio chunk
+    }
 
     try {
       await ensureMicPipeline();
@@ -328,6 +426,8 @@ export function usePhoneLiveVoice({
             reason?: string;
             name?: string;
             status?: string;
+            label?: string;
+            error?: string;
           };
           if (msg.type === 'status') {
             connectingRef.current = false;
@@ -350,18 +450,26 @@ export function usePhoneLiveVoice({
             setAiMuted(muted);
             if (muted) stopPlayback();
           } else if (msg.type === 'tool_status' && msg.status === 'running' && msg.name) {
-            const friendly = msg.name.replace(/_/g, ' ');
+            const friendly =
+              typeof msg.label === 'string' && msg.label.trim()
+                ? msg.label.trim()
+                : `Running ${msg.name.replace(/_/g, ' ')}…`;
             setToolHint(friendly);
-            onStatus(`Running ${friendly}…`);
+            onStatus(friendly);
           } else if (msg.type === 'tool_status') {
             setToolHint(null);
-            const label = activeTargetRef.current === 'phone' ? 'Phone' : 'PC';
-            onStatus(`Listening · ${label}`);
+            if (msg.status === 'error' && msg.error) {
+              onError(msg.error);
+            } else {
+              const label = activeTargetRef.current === 'phone' ? 'Phone' : 'PC';
+              onStatus(`Listening · ${label}`);
+            }
           } else if (msg.type === 'error') {
+            onStatus(null);
             onError(msg.message || 'Voice session could not start.');
             stop(true, false);
           } else if (msg.type === 'idle_timeout' || msg.type === 'aborted' || msg.type === 'yielded') {
-            onStatus(msg.reason || msg.message || 'Voice paused.');
+            onStatus(msg.reason || msg.message || (handsFreeRef.current ? 'Voice wake ready — just speak' : null));
             stop(true, handsFreeRef.current);
           }
         } catch {
@@ -371,19 +479,21 @@ export function usePhoneLiveVoice({
 
       socket.onerror = () => {
         if (wsRef.current !== socket) return;
+        onStatus(handsFreeRef.current ? 'Voice wake ready — just speak' : null);
         onError('Voice connection dropped. Tap the orb to reconnect.');
         stop(true, handsFreeRef.current);
       };
 
       socket.onclose = () => {
         if (wsRef.current === socket) {
-          stop(true, handsFreeRef.current);
+          stop(false, handsFreeRef.current);
         }
       };
 
       ensureLevelTimer();
     } catch (err) {
       if (generation !== generationRef.current) return;
+      onStatus(null);
       onError(err instanceof Error ? err.message : 'Could not start voice session.');
       stop(true, false);
     }
@@ -422,6 +532,7 @@ export function usePhoneLiveVoice({
     } catch (err) {
       handsFreeRef.current = false;
       setHandsFree(false);
+      onStatus(null);
       onError(err instanceof Error ? err.message : 'Microphone access blocked.');
     }
   }, [enabled, ensureMicPipeline, onError, onStatus, stopCapture, stopLevelTimerIfIdle]);
@@ -437,9 +548,21 @@ export function usePhoneLiveVoice({
     publishLevels();
   }, [publishLevels, stopPlayback]);
 
+  // Inside the Android companion app with mic permission already granted, auto-arm
+  // hands-free speech detection so speaking directly activates the Voice Orb.
   useEffect(() => {
-    if (!enabled) stop(true, false);
-  }, [enabled, stop]);
+    if (!enabled) {
+      autoArmedRef.current = false;
+      stop(true, false);
+      return;
+    }
+    if (autoArmedRef.current || handsFreeRef.current || activeRef.current) return;
+    const nativeHost = getNativePhoneHost();
+    if (nativeHost?.hasNativeMic?.() && nativeHost?.hasMicPermission?.()) {
+      autoArmedRef.current = true;
+      void enableHandsFree();
+    }
+  }, [enabled, enableHandsFree, stop]);
 
   useEffect(() => {
     return () => stop(true, false);

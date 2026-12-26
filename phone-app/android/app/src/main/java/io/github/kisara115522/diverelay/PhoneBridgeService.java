@@ -81,6 +81,10 @@ public class PhoneBridgeService extends Service {
                 stopForeground(true);
                 stopSelf();
             }
+        } else {
+            Thread registrar = new Thread(this::registerWithDesktop, "phone-bridge-reregister");
+            registrar.setDaemon(true);
+            registrar.start();
         }
         return START_STICKY;
     }

@@ -4,18 +4,18 @@ Native Android client for OmniDesk. It reuses the PC app's existing pairing, Web
 stream, input, voice and target-swap protocols; it does not define a new remote protocol.
 
 - Package: `com.omnidesk.phone`
-- Version: `0.5.12-omni` (versionCode 23)
+- Version: `0.5.13-omni` (versionCode 24)
 - minSdk 29 / targetSdk 36 / compileSdk 36
 - App label: `OmniDesk Phone`
 
 ## Download / install
 
-The v2.0.12 GitHub release attaches these APKs:
+The v2.0.13 GitHub release attaches these APKs:
 
-- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.12/OmniDeskPhone-0.5.12-omni-release.apk`
-- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.12/OmniDeskPhone-0.5.12-omni-debug.apk`
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.13/OmniDeskPhone-0.5.13-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.13/OmniDeskPhone-0.5.13-omni-debug.apk`
 
-For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.12 release APK, enable Accessibility when asked, and pair again from the PC QR.
+For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.13 release APK, enable Accessibility when asked, and pair again from the PC QR.
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before
@@ -44,12 +44,7 @@ which enables accessibility and starts the local bridge without USB/wireless deb
   action list. The native screen shows the same working panel.
 - **Live screen:** binary JPEG frames from the WS; tap/drag/type/hotkey/scroll input,
   with move coalescing, the stale-tap guard and drag cancel.
-- **Voice:** push-to-talk and live microphone start Gemini Live on the paired session.
-  Spoken AI replies turn on when the mic is active. A movable meter shows both the
-  user's voice and Gemini Live's voice. While the target is Phone, Live Voice controls
-  the phone itself. The phone model menu lists Gemini Live models separately from chat
-  models. **Hey Omni**, **switch to phone**, or **control this phone** switches
-  to phone control. **switch to PC** switches back.
+- **Voice (Hybrid Gemini Live + Picked Reasoning Model):** push-to-talk, live microphone, and speech-activated Voice Orb connect to `gemini-4-live` in fast native mode for sub-second PC/Phone commands and automatically hand off complex multi-step workflows (`delegate_phone_task`, `delegate_desktop_task`, `delegate_browser_task`) to your picked PC agent model while streaming live sub-step progress to the Voice Orb. Spoken AI replies turn on when the mic is active, with pre-warmed 24 kHz audio playback. **Hey Omni**, **switch to phone**, or **control this phone** switches to phone control; **switch to PC** switches back.
 - **Phone snapshots:** Accessibility can return named controls, and the bridge can click,
   long-press, or set the value of one matched control.
 - **Target switching:** PC ↔ Phone via `/api/remote/target`. Phone target keeps commands on the phone.

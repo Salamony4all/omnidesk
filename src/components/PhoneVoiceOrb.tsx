@@ -80,7 +80,7 @@ export function PhoneVoiceOrb({
   const userBarScale = 0.55 + userLevel * 0.95;
   const aiBarScale = 0.55 + (aiMuted ? 0 : aiLevel) * 0.95;
   const caption = toolHint
-    ? `Running ${toolHint}…`
+    ? toolHint
     : transcript
       ? transcript
       : connecting

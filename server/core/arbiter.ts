@@ -513,7 +513,12 @@ export class PriorityArbiter extends EventEmitter {
     }
 
     if (policy === 'guide') {
-      if (isReadOnlyAction || toolName === 'delegate_desktop_task' || toolName === 'delegate_browser_task') {
+      if (
+        isReadOnlyAction ||
+        toolName === 'delegate_desktop_task' ||
+        toolName === 'delegate_browser_task' ||
+        toolName === 'delegate_phone_task'
+      ) {
         return { allowed: true, requiresConfirmation: false };
       }
       return {
@@ -525,7 +530,12 @@ export class PriorityArbiter extends EventEmitter {
     }
 
     if (policy === 'dry_run') {
-      if (isReadOnlyAction || toolName === 'delegate_desktop_task' || toolName === 'delegate_browser_task') {
+      if (
+        isReadOnlyAction ||
+        toolName === 'delegate_desktop_task' ||
+        toolName === 'delegate_browser_task' ||
+        toolName === 'delegate_phone_task'
+      ) {
         return { allowed: true, requiresConfirmation: false };
       }
       return {

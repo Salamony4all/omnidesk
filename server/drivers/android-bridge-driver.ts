@@ -33,26 +33,31 @@ export class AndroidBridgeDriver {
 
   private async call<T>(path: string, init?: RequestInit): Promise<T> {
     const bridge = getPhoneBridge();
-    if (!bridge) throw new Error('No phone bridge registered.');
     const method = (init?.method || 'GET').toUpperCase();
     const payload = typeof init?.body === 'string' ? init.body : undefined;
-    try {
-      const response = await fetch(new URL(path, bridge.url), {
-        ...init,
-        signal: init?.signal ?? AbortSignal.timeout(1500),
-        headers: {
-          Authorization: `Bearer ${bridge.token}`,
-          'Content-Type': 'application/json',
-          ...(init?.headers || {}),
-        },
-      });
-      return this.parseBody<T>(await response.text(), response.status, response.ok);
-    } catch (directError) {
-      const relay = getPhoneBridgeRelay();
-      if (!relay) throw directError;
-      const relayed = await relay(path, method, payload);
-      return this.parseBody<T>(relayed.body, relayed.status, relayed.status >= 200 && relayed.status < 300);
+    if (bridge) {
+      try {
+        const response = await fetch(new URL(path, bridge.url), {
+          ...init,
+          signal: init?.signal ?? AbortSignal.timeout(1500),
+          headers: {
+            Authorization: `Bearer ${bridge.token}`,
+            'Content-Type': 'application/json',
+            ...(init?.headers || {}),
+          },
+        });
+        return this.parseBody<T>(await response.text(), response.status, response.ok);
+      } catch (directError) {
+        const relay = getPhoneBridgeRelay();
+        if (!relay) throw directError;
+        const relayed = await relay(path, method, payload);
+        return this.parseBody<T>(relayed.body, relayed.status, relayed.status >= 200 && relayed.status < 300);
+      }
     }
+    const relay = getPhoneBridgeRelay();
+    if (!relay) throw new Error('No phone bridge registered.');
+    const relayed = await relay(path, method, payload);
+    return this.parseBody<T>(relayed.body, relayed.status, relayed.status >= 200 && relayed.status < 300);
   }
 
   async status(): Promise<BridgeStatus> {
@@ -64,7 +69,7 @@ export class AndroidBridgeDriver {
     | { ok: false; error: string }
   > {
     const bridge = getPhoneBridge();
-    if (!bridge) {
+    if (!bridge && !getPhoneBridgeRelay()) {
       return { ok: false, error: 'The OmniDesk phone bridge is not running yet. Open OmniDesk on the phone.' };
     }
 
@@ -110,7 +115,7 @@ export class AndroidBridgeDriver {
 
   async executeAction(input: AndroidPhoneActionInput): Promise<AndroidPhoneActionResult> {
     const bridge = getPhoneBridge();
-    if (!bridge) return { ok: false, action: input.action, summary: 'No phone bridge registered', error: 'Start the phone bridge and register it with this PC first.' };
+    if (!bridge && !getPhoneBridgeRelay()) return { ok: false, action: input.action, summary: 'No phone bridge registered', error: 'Start the phone bridge and register it with this PC first.' };
 
     let status: BridgeStatus;
     try {

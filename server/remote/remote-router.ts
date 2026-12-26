@@ -663,6 +663,15 @@ export function createRemoteControlRouter(
     res.json({ ok: true, bridge: null });
   });
 
+  router.post('/phone-bridge/refresh', requireRemoteAuth, async (_req, res) => {
+    const phoneControl = await runtime.refreshPhoneControlStatus();
+    res.json({
+      ok: true,
+      phoneControl,
+      controlTarget: runtime.getControlTargetState(),
+    });
+  });
+
   // Swap active control target between PC and Android Phone (live-synced across PC & Phone)
   router.post('/target', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
     const current = runtime.getControlTargetState().activeTarget;

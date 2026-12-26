@@ -12,6 +12,17 @@
       "pairedAt": "2026-12-26T14:24:14.389Z",
       "lastSeenAt": "2026-12-26T14:24:14.389Z",
       "remoteIp": "127.0.0.1"
+    },
+    {
+      "id": "dev_9296655277a2",
+      "tokenHash": "7391649eb8083d164c25715ec91d335d833880df855cc723280dab0c922497da",
+      "sessionCode": "XHKR-Y2S3",
+      "sessionCodeHash": "97f72a4b52ee7e0a305e687b455485846655be23680b2b392bd9d6c6360ab82e",
+      "label": "Linux Browser",
+      "userAgentSummary": "Linux Browser",
+      "pairedAt": "2026-12-26T15:05:43.849Z",
+      "lastSeenAt": "2026-12-26T15:05:43.849Z",
+      "remoteIp": "127.0.0.1"
     }
   ]
 }

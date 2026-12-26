@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { LiveScreenResolution, LiveScreenStats } from '../../shared/types.ts';
+import type {
+  ControlTargetState,
+  LiveScreenResolution,
+  LiveScreenStats,
+} from '../../shared/types.ts';
 import {
   computeSpeechRms,
   downsampleFloat32ToPcm16,
@@ -40,6 +44,7 @@ export interface UseVoiceOptions {
   onVoiceCommand?: (text: string) => void;
   onStatusMessage: (text: string) => void;
   onOutputMutedChange?: (muted: boolean) => void;
+  onControlTargetChange?: (target: ControlTargetState) => void;
 }
 
 function encodePcm16ToWavBase64(chunks: Float32Array[], sampleRate: number): string {
@@ -95,6 +100,7 @@ export function useVoice({
   onVoiceCommand,
   onStatusMessage,
   onOutputMutedChange,
+  onControlTargetChange,
 }: UseVoiceOptions) {
   const [pttActive, setPttActive] = useState(false);
   const [localVoiceActive, setLocalVoiceActive] = useState(false);
@@ -127,6 +133,8 @@ export function useVoice({
   const liveScreenResolutionRef = useRef<LiveScreenResolution>(liveScreenResolution);
   const noVisionRef = useRef(noVision);
   const outputMutedRef = useRef(liveOutputMutedDefault);
+  const onControlTargetChangeRef = useRef(onControlTargetChange);
+  onControlTargetChangeRef.current = onControlTargetChange;
   const screenRequested = useRef(false);
   const connected = useRef(false);
   const remainingRef = useRef(idleTimeoutSec);
@@ -653,7 +661,7 @@ export function useVoice({
         )
           return;
         const float32 = ev.inputBuffer.getChannelData(0);
-        if (computeSpeechRms(float32) > 0.06) {
+        if (computeSpeechRms(float32) > 0.04) {
           remainingRef.current = idleTimeoutRef.current;
           setIdleRemainingSec(idleTimeoutRef.current);
         }
@@ -684,6 +692,18 @@ export function useVoice({
     async (options?: { withScreen?: boolean; screenOnly?: boolean }) => {
       screenOnlyRef.current = Boolean(options?.screenOnly);
       setLiveScreenOnly(screenOnlyRef.current);
+      // Pre-warm 24kHz playback AudioContext inside the user click gesture so autoplay never suspends it.
+      if (!screenOnlyRef.current && !outputMutedRef.current && !outputAudioCtxRef.current) {
+        try {
+          const outCtx = new AudioContext({ sampleRate: 24000 });
+          if (outCtx.state === 'suspended') {
+            void outCtx.resume().catch(() => {});
+          }
+          outputAudioCtxRef.current = outCtx;
+        } catch {
+          // Will retry lazily in playPcm24k
+        }
+      }
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${protocol}//${window.location.host}/ws/live`);
       wsRef.current = ws;
@@ -766,10 +786,27 @@ export function useVoice({
             setIdleRemainingSec(idleTimeoutRef.current);
             if (screenOnlyRef.current) return;
             if (msg.status === 'running') {
-              setLiveToolStatus(`Running ${msg.name}...`);
+              const label =
+                typeof (msg as { label?: string }).label === 'string' &&
+                (msg as { label?: string }).label!.trim()
+                  ? (msg as { label?: string }).label!.trim()
+                  : `Running ${msg.name}...`;
+              setLiveToolStatus(label);
             } else {
               setLiveToolStatus(null);
+              if (msg.status === 'error' && msg.error) {
+                onStatusMessage(`Live tool ${msg.name} failed: ${msg.error}`);
+              }
             }
+          } else if (msg.type === 'control_target' && msg.data) {
+            onControlTargetChangeRef.current?.(msg.data as ControlTargetState);
+          } else if (
+            msg.type === 'input_transcript' ||
+            msg.type === 'output_transcript' ||
+            msg.type === 'interaction_status'
+          ) {
+            remainingRef.current = idleTimeoutRef.current;
+            setIdleRemainingSec(idleTimeoutRef.current);
           } else if (msg.type === 'audio' && msg.data) {
             remainingRef.current = idleTimeoutRef.current;
             setIdleRemainingSec(idleTimeoutRef.current);

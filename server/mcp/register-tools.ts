@@ -354,6 +354,28 @@ export function createOmniDeskMcpServer(
     },
   );
 
+  // 11b. Delegated Quota-Saver — Phone Task
+  server.tool(
+    'delegate_phone_task',
+    'Quota-Saver: Delegate a multi-step Android phone workflow to the local OmniDesk worker model and return a concise completion report.',
+    {
+      goal: z.string().describe('High-level Android phone automation goal'),
+      max_steps: z.number().int().optional(),
+      policy: z.enum(['full', 'confirm_risky', 'guide', 'dry_run', 'read_only']).optional(),
+      host_name: z.string().optional(),
+    },
+    async (args) => {
+      const result = await runtime.executeTool('delegate_phone_task', args, {
+        source: 'mcp_host',
+        hostName: getHostName(args.host_name),
+        mode: 'delegate',
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+      };
+    },
+  );
+
   // 12. Safety & Session Control — Abort
   server.tool(
     'abort_active_task',

@@ -147,6 +147,8 @@ export function formatLiveActionLabel(
       return 'Delegating desktop task';
     case 'delegate_browser_task':
       return 'Delegating browser task';
+    case 'delegate_phone_task':
+      return 'Delegating phone task';
     case 'model_fallback': {
       const toModel = typeof args.toModel === 'string' ? args.toModel.trim() : '';
       return toModel ? `Switching to ${truncate(toModel, 26)}` : 'Switching fallback model';

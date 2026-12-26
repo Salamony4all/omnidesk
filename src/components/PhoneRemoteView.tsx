@@ -67,7 +67,7 @@ import {
   type ScreenFrameState,
 } from './RemoteScreenStage.tsx';
 import { PhoneVoiceOrb } from './PhoneVoiceOrb.tsx';
-import { usePhoneLiveVoice } from '../hooks/usePhoneLiveVoice.ts';
+import { usePhoneLiveVoice, type NativePhoneHost } from '../hooks/usePhoneLiveVoice.ts';
 
 interface RemoteBootstrapPayload {
   ok: boolean;
@@ -94,6 +94,7 @@ type RemoteTheme = 'light' | 'dark';
 
 const REMOTE_THEME_KEY = 'omnidesk_remote_theme';
 const REMOTE_STREAM_MODE_KEY = 'omnidesk_remote_stream_mode';
+const EMPTY_ACTIONS: LiveActionStep[] = [];
 
 const QUICK_PROMPTS = [
   "What's on my screen right now?",
@@ -190,6 +191,8 @@ export function PhoneRemoteView() {
   const [pauseReplyInput, setPauseReplyInput] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
   const [swappingTarget, setSwappingTarget] = useState(false);
+  const [refreshingPhoneBridge, setRefreshingPhoneBridge] = useState(false);
+  const [nativeResumeTick, setNativeResumeTick] = useState(0);
   const [voiceMode, setVoiceMode] = useState<'ptt' | 'live'>('ptt');
   const [pttActive, setPttActive] = useState(false);
   const [liveMicActive, setLiveMicActive] = useState(false);
@@ -627,6 +630,56 @@ export function PhoneRemoteView() {
     }
   }, [remoteFetch]);
 
+  const refreshPhoneBridgeStatus = useCallback(async () => {
+    if (!tokenRef.current) return;
+    setRefreshingPhoneBridge(true);
+    try {
+      const res = await remoteFetch('/api/remote/phone-bridge/refresh', { method: 'POST' });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        phoneControl?: PhoneControlStatus;
+        controlTarget?: ControlTargetState;
+      };
+      if (data.ok) {
+        setBoot((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...(data.phoneControl ? { phoneControl: data.phoneControl } : {}),
+                ...(data.controlTarget ? { controlTarget: data.controlTarget } : {}),
+              }
+            : prev,
+        );
+      }
+    } catch {
+      // Ignore transient refresh failures
+    } finally {
+      setRefreshingPhoneBridge(false);
+    }
+  }, [remoteFetch]);
+
+  useEffect(() => {
+    if (!authToken || !wsConnected) return;
+    // Immediately probe phone bridge readiness once the WebSocket relay channel is open
+    void refreshPhoneBridgeStatus();
+  }, [authToken, wsConnected, refreshPhoneBridgeStatus]);
+
+  useEffect(() => {
+    const host = window as Window & { omnideskOnNativeResume?: () => void };
+    const onNativeResume = () => {
+      setNativeResumeTick((n) => n + 1);
+      if (tokenRef.current) {
+        void refreshPhoneBridgeStatus();
+      }
+    };
+    host.omnideskOnNativeResume = onNativeResume;
+    return () => {
+      if (host.omnideskOnNativeResume === onNativeResume) {
+        delete host.omnideskOnNativeResume;
+      }
+    };
+  }, [refreshPhoneBridgeStatus]);
+
   const applyRuntimeEvent = useCallback((eventName: string, data: unknown) => {
     if (eventName === 'arbiter') {
       const arbiter = data as ArbiterState;
@@ -751,7 +804,7 @@ export function PhoneRemoteView() {
   );
 
   // Track whether an AI task is currently active
-    const recentActions = boot?.recentActions ?? [];
+    const recentActions = boot?.recentActions ?? EMPTY_ACTIONS;
     const runningSteps = recentActions.filter((a) => a.status === 'running');
     const taskRunning =
       boot?.arbiter?.activeController === 'text_chat' ||
@@ -763,13 +816,15 @@ export function PhoneRemoteView() {
 
     // Throttle the visible action history to ~4 Hz so rapid tool events do not
     // flood the phone screen; the live running line still reflects the latest step.
-    const [throttledActions, setThrottledActions] = useState<LiveActionStep[]>(boot?.recentActions ?? []);
+    const [throttledActions, setThrottledActions] = useState<LiveActionStep[]>(recentActions);
     useEffect(() => {
       if (!recentActions.length) {
-        setThrottledActions(recentActions);
+        setThrottledActions((prev) => (prev.length === 0 ? prev : EMPTY_ACTIONS));
         return;
       }
-      const id = window.setInterval(() => setThrottledActions(recentActions), 250);
+      const id = window.setInterval(() => {
+        setThrottledActions((prev) => (prev === recentActions ? prev : recentActions));
+      }, 250);
       return () => window.clearInterval(id);
     }, [recentActions]);
 
@@ -1672,15 +1727,17 @@ export function PhoneRemoteView() {
     await handleSelectTarget(swapControlTarget(activeControlTarget));
   };
 
+  const handleLiveControlTarget = useCallback((nextTarget: ControlTargetState) => {
+    setBoot((prev) => (prev ? { ...prev, controlTarget: nextTarget } : prev));
+  }, []);
+
   const phoneLive = usePhoneLiveVoice({
     remoteFetch,
     activeTarget: activeControlTarget,
     enabled: Boolean(authToken) && !boot?.arbiter?.hardStopped,
     onStatus: setPttStatus,
     onError: setActionError,
-    onControlTarget: (nextTarget) => {
-      setBoot((prev) => (prev ? { ...prev, controlTarget: nextTarget } : prev));
-    },
+    onControlTarget: handleLiveControlTarget,
   });
 
   const stopLiveMic = useCallback(() => {
@@ -2252,19 +2309,53 @@ export function PhoneRemoteView() {
       )}
 
       {/* Compact Phone Accessibility Hint only when Phone is selected and Accessibility is not enabled yet */}
-      {activeControlTarget === 'phone' &&
-        !(boot?.phoneControl?.ready || boot?.controlTarget?.androidConnected) && (
+      {(() => {
+        void nativeResumeTick;
+        const nativeHost = (window as unknown as { OmniPhoneLiveNative?: NativePhoneHost }).OmniPhoneLiveNative;
+        const nativeRunning = Boolean(nativeHost?.isAccessibilityRunning?.());
+        const nativeListed = Boolean(nativeHost?.isAccessibilityListed?.());
+        const phoneReady = Boolean(boot?.phoneControl?.ready || boot?.controlTarget?.androidConnected || nativeRunning);
+        if (activeControlTarget !== 'phone' || phoneReady) return null;
+        const needsToggleReset = nativeListed && !nativeRunning;
+        return (
           <div
             data-testid="phone-self-control-banner"
-            className="rounded-xl border border-teal-200/80 dark:border-teal-500/30 bg-teal-50/70 dark:bg-teal-500/10 px-3 py-2 text-xs text-teal-900 dark:text-teal-200 flex items-center gap-2"
+            className="rounded-xl border border-teal-200/80 dark:border-teal-500/30 bg-teal-50/70 dark:bg-teal-500/10 px-3 py-2.5 text-xs text-teal-900 dark:text-teal-200 flex flex-col gap-2"
           >
-            <Smartphone className="w-3.5 h-3.5 shrink-0" />
-            <span className="leading-snug">
-              {boot?.phoneControl?.message ||
-                'Turn on OmniDesk Accessibility on this phone to enable direct phone control.'}
-            </span>
+            <div className="flex items-start gap-2">
+              <Smartphone className="w-4 h-4 shrink-0 mt-0.5" />
+              <span className="leading-snug">
+                {needsToggleReset
+                  ? 'OmniDesk Accessibility is turned on in Android Settings but needs a quick off/on toggle after updating.'
+                  : boot?.phoneControl?.message ||
+                    'Turn on OmniDesk Accessibility on this phone to enable direct phone control.'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {nativeHost?.openAccessibilitySettings && (
+                <button
+                  type="button"
+                  data-testid="phone-open-accessibility-btn"
+                  onClick={() => nativeHost.openAccessibilitySettings?.()}
+                  className="min-h-[36px] px-3 rounded-lg text-xs font-semibold bg-teal-600 text-white hover:bg-teal-700 transition-colors"
+                >
+                  Open Accessibility
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="phone-recheck-accessibility-btn"
+                disabled={refreshingPhoneBridge}
+                onClick={() => void refreshPhoneBridgeStatus()}
+                className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium border border-teal-300/80 dark:border-teal-400/30 text-teal-900 dark:text-teal-100 hover:bg-teal-100/70 dark:hover:bg-teal-500/20 disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingPhoneBridge ? 'animate-spin' : ''}`} />
+                {refreshingPhoneBridge ? 'Checking…' : 'Recheck'}
+              </button>
+            </div>
           </div>
-        )}
+        );
+      })()}
 
       {/* Chat Stream */}
       <div className="space-y-2.5 pb-2">
@@ -2358,7 +2449,7 @@ export function PhoneRemoteView() {
         <div className="px-3.5 pt-1.5 flex items-center justify-between gap-2 text-[11px] text-teal-700 dark:text-teal-300">
           <span className="truncate font-medium">
             {phoneLive.toolHint
-              ? `Running ${phoneLive.toolHint}…`
+              ? phoneLive.toolHint
               : pttTranscript
                 ? `"${pttTranscript}"`
                 : pttStatus || (phoneLive.handsFree ? 'Voice wake active — speak anytime' : '')}
@@ -2699,6 +2790,22 @@ export function PhoneRemoteView() {
 
             <div className="flex items-center gap-1.5 flex-wrap">
               <PWAInstallButton compact />
+              {(window as unknown as { OmniPhoneLiveNative?: NativePhoneHost }).OmniPhoneLiveNative
+                ?.openNativeScreen && (
+                <button
+                  type="button"
+                  data-testid="phone-native-screen-btn"
+                  onClick={() =>
+                    (
+                      window as unknown as { OmniPhoneLiveNative?: NativePhoneHost }
+                    ).OmniPhoneLiveNative?.openNativeScreen?.()
+                  }
+                  className="min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-[11px] font-medium"
+                >
+                  <Monitor className="w-3 h-3" />
+                  Native Screen
+                </button>
+              )}
               <button
                 type="button"
                 data-testid="phone-target-swap-btn"

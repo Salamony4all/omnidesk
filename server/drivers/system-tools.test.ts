@@ -194,3 +194,50 @@ test('OmniDeskRuntime delegate_desktop_task executes multi-step child tools and 
     await fs.rm(tempData, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+test('OmniDeskRuntime delegate_phone_task switches target to phone and runs picked model worker loop', async () => {
+  const prevDataDir = process.env.OMNIDESK_DATA_DIR;
+  const tempData = await fs.mkdtemp(path.join(os.tmpdir(), 'omnidesk-phone-del-test-'));
+  process.env.OMNIDESK_DATA_DIR = tempData;
+  let runtime: OmniDeskRuntime | null = null;
+  try {
+    runtime = new OmniDeskRuntime(3998);
+    runtime.updateSettings({ safetyPolicy: 'full', noVision: true });
+    assert.equal(runtime.getControlTargetState().activeTarget, 'pc');
+
+    const childTools: string[] = [];
+    runtime.workerBrain.generateText = async (input) => {
+      assert.equal(typeof input.onExecuteTool, 'function');
+      assert.match(String(input.systemInstruction || ''), /Android Phone Worker/i);
+      const obs = await input.onExecuteTool!('android_phone_screen', {});
+      childTools.push(`screen:${typeof obs.summary}`);
+      return {
+        text: 'Completed multi-step phone workflow.',
+        providerUsed: 'google',
+        modelUsed: 'gemini-3.5-flash-lite',
+        stepsExecuted: 2,
+      };
+    };
+
+    const res = (await runtime.executeTool(
+      'delegate_phone_task',
+      { goal: 'Open WhatsApp and check latest message', max_steps: 6 },
+      { source: 'live_voice', hostName: 'Gemini Live', mode: 'delegate' },
+    )) as Record<string, unknown>;
+
+    assert.equal(runtime.getControlTargetState().activeTarget, 'phone');
+    assert.equal(res.ok, true);
+    assert.equal(res.target, 'phone');
+    assert.equal(res.provider, 'google');
+    assert.equal(res.model, 'gemini-3.5-flash-lite');
+    assert.equal(res.actionsExecuted, 1);
+    assert.equal(res.report, 'Completed multi-step phone workflow.');
+    assert.deepEqual(childTools, ['screen:string']);
+  } finally {
+    runtime?.dispose();
+    if (prevDataDir === undefined) delete process.env.OMNIDESK_DATA_DIR;
+    else process.env.OMNIDESK_DATA_DIR = prevDataDir;
+    await fs.rm(tempData, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+

@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.13
+
+### Sub-second Gemini Live execution, hybrid PC/Phone reasoning delegation & Android 0.5.13
+
+- **Fixed PC Gemini Live 26s hang & `"A system error occurred"`:** Connects `gemini-4-live` in fast native mode (omitting the stalling background-thinker config), dispatches direct live tool calls in under 1 second, batches multi-tool responses with `INTERRUPT` scheduling so spoken answers read real tool output, forwards on-demand screenshots even with continuous Screen sharing off, and syncs PC ⇄ Phone target changes mid-session via `sendContextUpdate`.
+- **Hybrid Live Voice → Picked Model delegation for both PC & Phone:** Keeps `gemini-4-live` ultra-responsive for quick 1–2 step commands while handing off complex multi-step PC, browser, and Android phone workflows (`delegate_desktop_task`, `delegate_browser_task`, and the new `delegate_phone_task`) to your selected top-bar reasoning model in the background.
+- **Keep-alive & live sub-step progress streaming:** Prevents live voice idle disconnects during long multi-step delegations, streams real-time sub-step progress labels to both the PC Console and the Android Phone Voice Orb, pre-warms 24 kHz audio output on tap for both desktop and Android WebView, and surfaces tool errors cleanly.
+- **Updater feed & Android 0.5.13 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.13.exe`, and the release attaches `OmniDeskPhone-0.5.13-omni-release.apk` and `OmniDeskPhone-0.5.13-omni-debug.apk`.
+
+### Included from v2.0.12
 ## OmniDesk MCP v2.0.12
 
 ### Seamless PC ⇄ Phone switching, speech-activated Voice Orb, 1–2 step pairing & Android 0.5.12
@@ -163,11 +173,11 @@
 
 ### Update on Windows
 
-**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup. With **Download and Install Updates Automatically** on, the packaged Setup app downloads and installs the update without **Download** or **Restart & Install**. Turn that setting off to use the manual buttons. All settings, encrypted provider keys, pairing, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.12.exe`.
+**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup. With **Download and Install Updates Automatically** on, the packaged Setup app downloads and installs the update without **Download** or **Restart & Install**. Turn that setting off to use the manual buttons. All settings, encrypted provider keys, pairing, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.13.exe`.
 
-**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.12.exe`.
+**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.13.exe`.
 
-**Clean reinstall** — Uninstall OmniDesk MCP, optionally delete `%APPDATA%\OmniDesk MCP\`, then run `OmniDesk-MCP-Setup-2.0.12.exe`. On the phone, uninstall OmniDesk Phone and install `OmniDeskPhone-0.5.12-omni-release.apk`, then pair again.
+**Clean reinstall** — Uninstall OmniDesk MCP, optionally delete `%APPDATA%\OmniDesk MCP\`, then run `OmniDesk-MCP-Setup-2.0.13.exe`. On the phone, uninstall OmniDesk Phone and install `OmniDeskPhone-0.5.13-omni-release.apk`, then pair again.
 
 **Phone app** — OmniDesk Phone downloads a newer APK when one is published. Android still asks for one **UPDATE** tap. A silent phone install is not available.
 
