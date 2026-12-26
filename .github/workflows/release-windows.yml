@@ -1,4 +1,4 @@
-name: Release Windows Installer (.exe)
+name: Release Windows (.exe) & Android (.apk)
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  build-windows:
+  build-and-release:
     runs-on: windows-latest
 
     steps:
@@ -21,6 +21,12 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: '22'
+
+      - name: Setup JDK 21 for Android build
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
 
       - name: Install root dependencies
         shell: pwsh
@@ -34,6 +40,94 @@ jobs:
 
       - name: Build frontend and Node MCP/HTTP backend bundles
         run: npm run build
+
+      - name: Run server E2E tests
+        run: npm run test:e2e
+
+      - name: Build & sign Android companion APKs (debug + release)
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $androidHome = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } elseif ($env:ANDROID_SDK_ROOT) { $env:ANDROID_SDK_ROOT } else { 'C:\Android\android-sdk' }
+          if (-not (Test-Path $androidHome)) {
+            throw "Android SDK not found at $androidHome"
+          }
+          $env:ANDROID_HOME = $androidHome
+          $env:ANDROID_SDK_ROOT = $androidHome
+
+          $sdkManager = Get-ChildItem -Path "$androidHome\cmdline-tools" -Filter "sdkmanager.bat" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($sdkManager) {
+            "y`ny`ny`ny`ny`ny`n" | & $sdkManager.FullName --licenses | Out-Null
+            & $sdkManager.FullName "platforms;android-36" "build-tools;36.0.0"
+          }
+
+          $gradleFile = Get-Content -Raw phone-app/android/app/build.gradle
+          $verMatch = [regex]::Match($gradleFile, "versionName\s+['""]([^'""]+)['""]")
+          if (-not $verMatch.Success) {
+            throw "Could not parse versionName from phone-app/android/app/build.gradle"
+          }
+          $androidVersion = $verMatch.Groups[1].Value
+          Write-Host "Building OmniDesk Phone $androidVersion..."
+
+          Push-Location phone-app/android
+          try {
+            & .\gradlew.bat assembleDebug assembleRelease --no-daemon
+            if ($LASTEXITCODE -ne 0) { throw "Gradle build failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+
+          New-Item -ItemType Directory -Force -Path phone-app/release-assets | Out-Null
+          Remove-Item -Path phone-app/release-assets/*.apk -Force -ErrorAction SilentlyContinue
+
+          $debugSrc = "phone-app/android/app/build/outputs/apk/debug/app-debug.apk"
+          $debugOut = "phone-app/release-assets/OmniDeskPhone-$androidVersion-debug.apk"
+          Copy-Item -Path $debugSrc -Destination $debugOut -Force
+
+          $releaseSrc = "phone-app/android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if (-not (Test-Path $releaseSrc)) {
+            $releaseSrc = "phone-app/android/app/build/outputs/apk/release/app-release.apk"
+          }
+          $releaseOut = "phone-app/release-assets/OmniDeskPhone-$androidVersion-release.apk"
+
+          $buildToolsDir = Get-ChildItem -Path "$androidHome\build-tools" -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          if (-not $buildToolsDir) { throw "Android build-tools not found under $androidHome\build-tools" }
+          $zipalign = Join-Path $buildToolsDir.FullName "zipalign.exe"
+          $apksigner = Join-Path $buildToolsDir.FullName "apksigner.bat"
+
+          $alignedApk = Join-Path $env:RUNNER_TEMP "app-release-aligned.apk"
+          & $zipalign -f -p 4 $releaseSrc $alignedApk
+          if ($LASTEXITCODE -ne 0) { throw "zipalign failed with exit code $LASTEXITCODE" }
+
+          $keystorePath = ""
+          $ksPass = "omnidesk"
+          $keyAlias = "omnidesk"
+          $keyPass = "omnidesk"
+
+          if ($env:ANDROID_KEYSTORE_BASE64) {
+            $keystorePath = Join-Path $env:RUNNER_TEMP "release.keystore"
+            [IO.File]::WriteAllBytes($keystorePath, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
+            if ($env:ANDROID_KEYSTORE_PASS) { $ksPass = $env:ANDROID_KEYSTORE_PASS }
+            if ($env:ANDROID_KEY_ALIAS) { $keyAlias = $env:ANDROID_KEY_ALIAS }
+            if ($env:ANDROID_KEY_PASS) { $keyPass = $env:ANDROID_KEY_PASS }
+          } elseif (Test-Path "phone-app/android/release.keystore") {
+            $keystorePath = (Resolve-Path "phone-app/android/release.keystore").Path
+          } else {
+            $keystorePath = Join-Path $env:RUNNER_TEMP "demo-release.keystore"
+            & keytool -genkeypair -v -keystore $keystorePath -storepass $ksPass -alias $keyAlias -keypass $keyPass -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=OmniDesk Phone, O=OmniDesk, C=US"
+            if ($LASTEXITCODE -ne 0) { throw "keytool failed with exit code $LASTEXITCODE" }
+          }
+
+          & $apksigner sign --ks $keystorePath --ks-pass "pass:$ksPass" --key-pass "pass:$keyPass" --ks-key-alias $keyAlias --out $releaseOut $alignedApk
+          if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed with exit code $LASTEXITCODE" }
+          & $apksigner verify $releaseOut
+          if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed with exit code $LASTEXITCODE" }
+          Write-Host "Built & verified $debugOut and $releaseOut"
 
       - name: Install isolated Electron desktop dependencies
         working-directory: desktop
@@ -53,8 +147,24 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $version = (Get-Content -Raw desktop/package.json | ConvertFrom-Json).version
           $tag = "v$version"
+
+          $releaseExists = $true
+          try {
+            gh release view $tag | Out-Null
+          } catch {
+            $releaseExists = $false
+          }
+          if (-not $releaseExists) {
+            if (Test-Path RELEASE_NOTES.md) {
+              gh release create $tag --title "OmniDesk MCP $tag" --notes-file RELEASE_NOTES.md
+            } else {
+              gh release create $tag --title "OmniDesk MCP $tag" --generate-notes
+            }
+          }
+
           $apkFiles = @(Get-ChildItem -Path phone-app/release-assets -Filter *.apk | Sort-Object Name)
           if ($apkFiles.Count -lt 2) {
             throw "Expected debug and release APKs in phone-app/release-assets, found $($apkFiles.Count)."
@@ -62,6 +172,7 @@ jobs:
           foreach ($apk in $apkFiles) {
             gh release upload $tag $apk.FullName --clobber
           }
+
           $exeFiles = @(Get-ChildItem -Path release -Filter *.exe | Sort-Object Name)
           $hashed = @($exeFiles + $apkFiles)
           if ($hashed.Count -gt 0) {
@@ -76,10 +187,10 @@ jobs:
             gh release edit $tag --title "OmniDesk MCP $tag" --notes-file RELEASE_NOTES.md
           }
 
-      - name: Upload Windows .exe artifacts
+      - name: Upload Windows .exe & Android .apk artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: OmniDesk-MCP-Windows-Installers
+          name: OmniDesk-MCP-Release-Artifacts
           path: |
             release/*.exe
             release/latest.yml

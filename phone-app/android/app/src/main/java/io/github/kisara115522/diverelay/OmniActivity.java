@@ -700,9 +700,29 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         chatWebView.addJavascriptInterface(new PhoneBridgeJs(), "OmniPhoneBridge");
         chatWebView.addJavascriptInterface(new PhoneLiveNativeJs(), "OmniPhoneLiveNative");
         chatWebView.setWebViewClient(new WebViewClient() {
+            private boolean isTrustedHost(String url) {
+                if (url == null || baseUrl == null) return false;
+                return url.startsWith(baseUrl);
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
+                String url = request != null && request.getUrl() != null ? request.getUrl().toString() : null;
+                if (isTrustedHost(url)) return false;
+                if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    try {
+                        startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+                    } catch (Exception ignored) {
+                    }
+                }
+                return true;
+            }
+
             @Override
             public void onPageFinished(WebView view, String url) {
-                injectNativeSession(view);
+                if (isTrustedHost(url)) {
+                    injectNativeSession(view);
+                }
             }
         });
         // Load the chat shell without putting the bearer token or session code in the URL.
@@ -724,19 +744,24 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private final class PhoneBridgeJs {
         @android.webkit.JavascriptInterface
         public String call(String path, String method, String body) {
-            startPhoneBridge();
-            try {
-                Thread.sleep(250);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
+            if (!BridgePrefs.isRunning(OmniActivity.this)) {
+                startPhoneBridge();
+                try {
+                    Thread.sleep(250);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                }
             }
             String safePath = path == null || path.isEmpty() ? "/status" : path;
             if (!safePath.equals("/status")
+                    && !safePath.equals("/health")
                     && !safePath.equals("/ui")
                     && !safePath.equals("/tap")
                     && !safePath.equals("/long_press")
                     && !safePath.equals("/swipe")
                     && !safePath.equals("/type")
+                    && !safePath.equals("/node_action")
+                    && !safePath.equals("/key")
                     && !safePath.equals("/launch")) {
                 try {
                     JSONObject envelope = new JSONObject();

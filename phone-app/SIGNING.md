@@ -17,7 +17,7 @@ apksigner sign \
   --ks-pass pass:omnidesk \
   --key-pass pass:omnidesk \
   --ks-key-alias omnidesk \
-  --out dist/OmniDeskPhone-0.5.11-omni-release.apk \
+  --out dist/OmniDeskPhone-0.5.12-omni-release.apk \
   app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 

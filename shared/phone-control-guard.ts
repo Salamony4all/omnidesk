@@ -51,20 +51,53 @@ export interface PhoneControlPhrase {
   remainder: string;
 }
 
-/** Wake and switch phrases that move control onto the phone, or back to the PC. */
+/** Wake and switch phrases that move control onto the phone or back to the PC while preserving the task remainder. */
 export function parsePhoneControlPhrase(raw: string): PhoneControlPhrase {
   const text = raw.trim();
-  const lower = text.toLowerCase().replace(/[.!?]+$/g, '').trim();
-  if (/^(switch|swap)\s+to\s+(pc|computer|desktop)\b/.test(lower)) {
-    return { switchTo: 'pc', remainder: '' };
+  if (!text) return { switchTo: null, remainder: '' };
+
+  const stripConnector = (value: string) =>
+    value
+      .replace(/^[,:;\-\s]+/, '')
+      .replace(/^(?:and|then|to)\s+/i, '')
+      .trim();
+
+  // Leading PC switch phrases (preserves remainder like "switch to PC and open Chrome")
+  const pcLeading =
+    /^(?:(?:please|can you|could you)\s+)?(?:switch|swap|change|go|move|back)(?:\s+back)?\s+to\s+(?:the\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)\b/i.exec(text) ||
+    /^(?:(?:please|can you|could you)\s+)?(?:control|use)\s+(?:the\s+|this\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)\b/i.exec(text) ||
+    /^on\s+(?:the\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)\b/i.exec(text) ||
+    /^pc\s+control\b/i.exec(text);
+  if (pcLeading) {
+    const rest = stripConnector(text.slice(pcLeading[0].length));
+    return { switchTo: 'pc', remainder: rest.replace(/^[.!?]+$/, '').trim() };
   }
-  const phoneSwitch =
-    /^(?:(?:hey|ok|okay)\s+)?omni\b[,:]?\s*/i.exec(text) ||
-    /^(?:switch|swap)\s+to\s+(?:the\s+)?phone\b[,:]?\s*/i.exec(text) ||
-    /^(?:control|use)\s+(?:the\s+|this\s+|my\s+)?phone\b[,:]?\s*/i.exec(text) ||
-    /^phone control\b[,:]?\s*/i.exec(text);
-  if (!phoneSwitch) return { switchTo: null, remainder: text };
-  return { switchTo: 'phone', remainder: text.slice(phoneSwitch[0].length).trim() };
+
+  // Leading Phone switch phrases (preserves remainder like "switch to phone and open YouTube")
+  const phoneLeading =
+    /^(?:(?:hey|ok|okay)\s+)?omni\b/i.exec(text) ||
+    /^(?:(?:please|can you|could you)\s+)?(?:switch|swap|change|go|move|back)(?:\s+back)?\s+to\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)\b/i.exec(text) ||
+    /^(?:(?:please|can you|could you)\s+)?(?:control|use)\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)\b/i.exec(text) ||
+    /^on\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)\b/i.exec(text) ||
+    /^phone\s+control\b/i.exec(text);
+  if (phoneLeading) {
+    const rest = stripConnector(text.slice(phoneLeading[0].length));
+    return { switchTo: 'phone', remainder: rest.replace(/^[.!?]+$/, '').trim() };
+  }
+
+  // Trailing device targeting: "open YouTube on my phone" or "open Chrome on my PC"
+  const trailingPhone = /\s+on\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)[.!?]*$/i.exec(text);
+  if (trailingPhone) {
+    const remainder = text.slice(0, trailingPhone.index).trim();
+    if (remainder) return { switchTo: 'phone', remainder };
+  }
+  const trailingPc = /\s+on\s+(?:the\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)[.!?]*$/i.exec(text);
+  if (trailingPc) {
+    const remainder = text.slice(0, trailingPc.index).trim();
+    if (remainder) return { switchTo: 'pc', remainder };
+  }
+
+  return { switchTo: null, remainder: text };
 }
 
 /**

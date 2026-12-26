@@ -4,23 +4,18 @@ Native Android client for OmniDesk. It reuses the PC app's existing pairing, Web
 stream, input, voice and target-swap protocols; it does not define a new remote protocol.
 
 - Package: `com.omnidesk.phone`
-- Version: `0.5.9-omni` (versionCode 20)
+- Version: `0.5.12-omni` (versionCode 23)
 - minSdk 29 / targetSdk 36 / compileSdk 36
 - App label: `OmniDesk Phone`
 
 ## Download / install
 
-| Artifact | Size | SHA-256 | Signing |
-| --- | ---: | --- | --- |
-| `dist/OmniDeskPhone-0.5.9-omni-debug.apk` | 15,034,370 | `49af97b8bc0170889e0b08447f1453cba14dd8ddbe9eded7561cc5b3e9f0d667` | Android debug key; allows cleartext LAN HTTP for testing |
-| `dist/OmniDeskPhone-0.5.9-omni-release.apk` | 12,426,183 | `2be5947a7973737776540ca21dc54fd95e122fa6fc6c303a69ed3950c834e45b` | Demo release key (`android/release.keystore`); LAN HTTP and HTTPS tunnel pairing |
+The v2.0.12 GitHub release attaches these APKs:
 
-The v2.0.9 GitHub release attaches these APKs:
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.12/OmniDeskPhone-0.5.12-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.12/OmniDeskPhone-0.5.12-omni-debug.apk`
 
-- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.9/OmniDeskPhone-0.5.9-omni-release.apk`
-- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.9/OmniDeskPhone-0.5.9-omni-debug.apk`
-
-For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.9 release APK, enable Accessibility when asked, and pair again from the PC QR.
+For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.12 release APK, enable Accessibility when asked, and pair again from the PC QR.
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before

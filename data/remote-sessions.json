@@ -1,0 +1,17 @@
+{
+  "enabled": true,
+  "selectedHost": "",
+  "sessions": [
+    {
+      "id": "dev_f898ccf7bd42",
+      "tokenHash": "e6b9fe49c51e061c89015163ef904066e9a1cb4a400e723a5095455db7edd191",
+      "sessionCode": "E6TS-VWVU",
+      "sessionCodeHash": "273dbcf1b81b5883106ecf2d29d3fa639e568f939d959d78357932ac99a9fbfc",
+      "label": "Linux Browser",
+      "userAgentSummary": "Linux Browser",
+      "pairedAt": "2026-12-26T14:24:14.389Z",
+      "lastSeenAt": "2026-12-26T14:24:14.389Z",
+      "remoteIp": "127.0.0.1"
+    }
+  ]
+}

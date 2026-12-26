@@ -187,7 +187,18 @@ export class AndroidBridgeDriver {
         case 'launch_app': {
           const pkg = resolveAndroidAppPackage(input.packageName ?? input.text ?? '');
           if (!pkg.ok) return { ok: false, action: 'launch_app', summary: 'Invalid app or package name', error: pkg.error };
-          await this.call('/launch', { method: 'POST', body: JSON.stringify({ package: pkg.value }) });
+          const launched = await this.call<{ ok?: boolean; result?: string; error?: string }>('/launch', {
+            method: 'POST',
+            body: JSON.stringify({ package: pkg.value }),
+          });
+          if (launched.ok === false || (launched.result && launched.result.startsWith('launch_failed'))) {
+            return {
+              ok: false,
+              action: 'launch_app',
+              summary: `Could not launch ${pkg.value} on phone`,
+              error: launched.error || launched.result || 'App launch failed.',
+            };
+          }
           return { ok: true, action: 'launch_app', summary: `Launched ${pkg.value} on phone` };
         }
         case 'key': {

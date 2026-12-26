@@ -20,6 +20,7 @@ import {
   RotateCcw,
   Send,
   ShieldAlert,
+  SlidersHorizontal,
   Smartphone,
   SplitSquareHorizontal,
   Sun,
@@ -1645,9 +1646,8 @@ export function PhoneRemoteView() {
 
   const activeControlTarget: ControlTarget = boot?.controlTarget?.activeTarget ?? 'pc';
 
-  const handleSwapTarget = async () => {
-    if (swappingTarget || !tokenRef.current) return;
-    const next = swapControlTarget(activeControlTarget);
+  const handleSelectTarget = async (next: ControlTarget) => {
+    if (swappingTarget || !tokenRef.current || next === activeControlTarget) return;
     setSwappingTarget(true);
     setActionError(null);
     try {
@@ -1659,19 +1659,28 @@ export function PhoneRemoteView() {
       if (res.ok && data?.controlTarget) {
         setBoot((prev) => (prev ? { ...prev, controlTarget: data.controlTarget } : prev));
       } else {
-        setActionError(data?.error || 'Could not swap PC / Phone control target.');
+        setActionError(data?.error || 'Could not switch PC / Phone target.');
       }
     } catch {
-      setActionError('Unable to reach PC to swap target.');
+      setActionError('Unable to reach PC to switch target.');
     } finally {
       setSwappingTarget(false);
     }
   };
 
+  const handleSwapTarget = async () => {
+    await handleSelectTarget(swapControlTarget(activeControlTarget));
+  };
+
   const phoneLive = usePhoneLiveVoice({
     remoteFetch,
+    activeTarget: activeControlTarget,
+    enabled: Boolean(authToken) && !boot?.arbiter?.hardStopped,
     onStatus: setPttStatus,
     onError: setActionError,
+    onControlTarget: (nextTarget) => {
+      setBoot((prev) => (prev ? { ...prev, controlTarget: nextTarget } : prev));
+    },
   });
 
   const stopLiveMic = useCallback(() => {
@@ -2242,31 +2251,20 @@ export function PhoneRemoteView() {
         </div>
       )}
 
-      {/* Phone Self-Control Status Strip when Target = Phone */}
-      {activeControlTarget === 'phone' && (
-        <div
-          data-testid="phone-self-control-banner"
-          className="rounded-xl border border-teal-200/80 dark:border-teal-500/30 bg-teal-50/70 dark:bg-teal-500/10 px-3.5 py-2.5 text-xs space-y-2"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-semibold text-teal-900 dark:text-teal-200">
-              <Smartphone className="w-3.5 h-3.5 shrink-0" />
-              <span>Phone Self-Control Active</span>
-            </div>
-            <span className="text-[11px] font-mono text-teal-700 dark:text-teal-300">
-              {boot?.phoneControl?.ready || boot?.controlTarget?.androidConnected
-                ? boot.phoneControl?.activeApp || boot.androidBridge?.deviceModel || 'Phone control ready'
-                : 'One step left on this phone'}
+      {/* Compact Phone Accessibility Hint only when Phone is selected and Accessibility is not enabled yet */}
+      {activeControlTarget === 'phone' &&
+        !(boot?.phoneControl?.ready || boot?.controlTarget?.androidConnected) && (
+          <div
+            data-testid="phone-self-control-banner"
+            className="rounded-xl border border-teal-200/80 dark:border-teal-500/30 bg-teal-50/70 dark:bg-teal-500/10 px-3 py-2 text-xs text-teal-900 dark:text-teal-200 flex items-center gap-2"
+          >
+            <Smartphone className="w-3.5 h-3.5 shrink-0" />
+            <span className="leading-snug">
+              {boot?.phoneControl?.message ||
+                'Turn on OmniDesk Accessibility on this phone to enable direct phone control.'}
             </span>
           </div>
-          {!(boot?.phoneControl?.ready || boot?.controlTarget?.androidConnected) && (
-            <p className="text-[11px] text-teal-800/90 dark:text-teal-200/80 leading-snug">
-              {boot?.phoneControl?.message ||
-                'This phone is paired. Turn on OmniDesk Accessibility if the app asks, so AI can see and control this phone.'}
-            </p>
-          )}
-        </div>
-      )}
+        )}
 
       {/* Chat Stream */}
       <div className="space-y-2.5 pb-2">
@@ -2356,85 +2354,18 @@ export function PhoneRemoteView() {
 
   const composerForm = (
     <div className="shrink-0 bg-white dark:bg-[#111114] border-t border-zinc-200/80 dark:border-white/[0.08]">
-      {/* Voice Mode Bar: Hold-to-Talk vs. Continuous Live Mic + Test Mic */}
-      <div className="px-3 pt-2 flex items-center justify-between gap-2 text-[11px]">
-        <div className="inline-flex items-center rounded-lg bg-zinc-100 dark:bg-white/[0.06] p-0.5 shrink-0">
-          <button
-            type="button"
-            data-testid="voice-mode-ptt-btn"
-            aria-pressed={voiceMode === 'ptt'}
-            onClick={() => {
-              if (liveMicActiveRef.current || phoneLive.active) stopLiveMic();
-              setVoiceMode('ptt');
-            }}
-            className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
-              voiceMode === 'ptt'
-                ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
-                : 'text-zinc-500 dark:text-zinc-400'
-            }`}
-          >
-            Hold to Talk
-          </button>
-          <button
-            type="button"
-            data-testid="voice-mode-live-btn"
-            aria-pressed={voiceMode === 'live'}
-            onClick={() => {
-              if (pttActive) void stopPttAndDispatch(false);
-              setVoiceMode('live');
-            }}
-            className={`px-2 py-0.5 rounded-md font-medium transition-colors ${
-              voiceMode === 'live'
-                ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
-                : 'text-zinc-500 dark:text-zinc-400'
-            }`}
-          >
-            Live Mic
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2 min-w-0">
-          {micTesting ? (
-            <div className="flex items-center gap-1.5 min-w-0">
-              <div className="w-16 h-1.5 rounded-full bg-zinc-200 dark:bg-white/10 overflow-hidden">
-                <div
-                  className="h-full bg-emerald-500 transition-all duration-75"
-                  style={{ width: `${Math.max(8, micTestLevel)}%` }}
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleTestMic()}
-                className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 shrink-0"
-              >
-                Stop
-              </button>
-            </div>
-          ) : micTestNote ? (
-            <span className="text-[11px] text-emerald-700 dark:text-emerald-300 truncate">
-              {micTestNote}
-            </span>
-          ) : (
-            <button
-              type="button"
-              data-testid="phone-test-mic-btn"
-              onClick={() => void handleTestMic()}
-              className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 shrink-0"
-            >
-              Test Mic
-            </button>
-          )}
-        </div>
-      </div>
-
-      {(pttActive || liveMicActive || pttStatus) && (
+      {(phoneLive.active || phoneLive.handsFree || pttStatus) && (
         <div className="px-3.5 pt-1.5 flex items-center justify-between gap-2 text-[11px] text-teal-700 dark:text-teal-300">
           <span className="truncate font-medium">
-            {pttTranscript ? `"${pttTranscript}"` : pttStatus}
+            {phoneLive.toolHint
+              ? `Running ${phoneLive.toolHint}…`
+              : pttTranscript
+                ? `"${pttTranscript}"`
+                : pttStatus || (phoneLive.handsFree ? 'Voice wake active — speak anytime' : '')}
           </span>
-          {(pttActive || liveMicActive) && (
-            <span className="shrink-0 font-mono text-[10px] uppercase tracking-wider text-rose-500 animate-pulse">
-              {liveMicActive ? 'Mic Live' : 'PTT Live'}
+          {(phoneLive.active || phoneLive.handsFree) && (
+            <span className="shrink-0 text-[10px] font-medium text-teal-600 dark:text-teal-400">
+              {phoneLive.active ? 'Voice Live' : 'Auto Wake'}
             </span>
           )}
         </div>
@@ -2446,56 +2377,52 @@ export function PhoneRemoteView() {
         }}
         className="px-3 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-center gap-2"
       >
-        {voiceMode === 'ptt' ? (
-          <button
-            type="button"
-            data-testid="phone-ptt-btn"
-            disabled={hardStopped}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              startHoldToTalk();
-            }}
-            onPointerUp={() => void stopPttAndDispatch(true)}
-            onPointerCancel={() => void stopPttAndDispatch(false)}
-            onPointerLeave={() => {
-              if (pttActive) void stopPttAndDispatch(true);
-            }}
-            aria-label="Hold to talk with Gemini Live"
-            title="Hold to talk. Gemini Live speaks and controls while the mic is held."
-            className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors shrink-0 select-none touch-none ${
-              pttActive
-                ? 'bg-rose-600 text-white border-rose-500 scale-95'
+        <button
+          type="button"
+          data-testid="phone-live-mic-btn"
+          disabled={hardStopped}
+          aria-pressed={phoneLive.handsFree || phoneLive.active}
+          onClick={() => {
+            if (phoneLive.active) {
+              stopLiveMic();
+            } else {
+              void phoneLive.enableHandsFree();
+            }
+          }}
+          aria-label={
+            phoneLive.active
+              ? 'Stop live voice'
+              : phoneLive.handsFree
+                ? 'Disable hands-free voice wake'
+                : 'Enable hands-free voice wake (speak directly to activate orb)'
+          }
+          title={
+            phoneLive.handsFree
+              ? 'Hands-free voice wake ON — just speak to activate the orb'
+              : 'Turn on hands-free voice wake so speaking directly activates the orb'
+          }
+          className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors shrink-0 ${
+            phoneLive.active
+              ? 'bg-rose-600 text-white border-rose-500'
+              : phoneLive.handsFree
+                ? 'bg-teal-600 text-white border-teal-500'
                 : 'bg-zinc-100 dark:bg-white/[0.06] text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-white/[0.12] hover:bg-zinc-200/80 dark:hover:bg-white/[0.12]'
-            } disabled:opacity-40`}
-          >
+          } disabled:opacity-40`}
+        >
+          {phoneLive.active || phoneLive.handsFree ? (
             <Mic className="w-4 h-4" />
-          </button>
-        ) : (
-          <button
-            type="button"
-            data-testid="phone-live-mic-btn"
-            disabled={hardStopped}
-            aria-pressed={liveMicActive}
-            onClick={toggleLiveMic}
-            aria-label={liveMicActive ? 'Stop Gemini Live microphone' : 'Start Gemini Live microphone'}
-            title={liveMicActive ? 'Tap to stop Gemini Live' : 'Tap to start Gemini Live with spoken replies'}
-            className={`min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border transition-colors shrink-0 ${
-              liveMicActive
-                ? 'bg-rose-600 text-white border-rose-500'
-                : 'bg-zinc-100 dark:bg-white/[0.06] text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-white/[0.12] hover:bg-zinc-200/80 dark:hover:bg-white/[0.12]'
-            } disabled:opacity-40`}
-          >
-            {liveMicActive ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
-          </button>
-        )}
+          ) : (
+            <MicOff className="w-4 h-4" />
+          )}
+        </button>
         <input
           type="text"
           value={promptInput}
           onChange={(e) => setPromptInput(e.target.value)}
           placeholder={
             activeControlTarget === 'phone'
-              ? 'Tell your phone what to do...'
-              : 'Tell your PC what to do...'
+              ? 'Message Phone (or say "on PC…")'
+              : 'Message PC (or say "on phone…")'
           }
           aria-label={
             activeControlTarget === 'phone' ? 'Send a task to your phone' : 'Send a task to your PC'
@@ -2523,11 +2450,11 @@ export function PhoneRemoteView() {
       className="h-[100dvh] w-full max-w-full flex flex-col bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 overflow-hidden pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
     >
       <OfflineIndicator />
-      {/* Compact Sticky Mobile Header */}
-      <header className="shrink-0 bg-white dark:bg-[#111114] border-b border-zinc-200/80 dark:border-white/[0.08] px-3.5 py-2 flex items-center justify-between gap-2 min-w-0">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+      {/* Minimal Single-Row Header: Status + Direct [ PC | Phone ] Switch + Stream + Stop + Settings */}
+      <header className="shrink-0 bg-white dark:bg-[#111114] border-b border-zinc-200/80 dark:border-white/[0.08] px-3 py-2 flex items-center justify-between gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           <span
-            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+            className={`w-2 h-2 rounded-full shrink-0 ${
               hardStopped
                 ? 'bg-red-500'
                 : wsConnected
@@ -2536,63 +2463,77 @@ export function PhoneRemoteView() {
             }`}
             aria-hidden="true"
           />
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xs font-semibold whitespace-nowrap">OmniDesk Remote</span>
-              {isWideLayout && (
-                <span
-                  data-testid="remote-header-transport"
-                  className={`text-[11px] font-medium shrink-0 ${
-                    transportBadge.tone === 'amber'
-                      ? 'text-amber-600 dark:text-amber-400'
-                      : 'text-emerald-600 dark:text-emerald-400'
-                  }`}
-                >
-                  {transportBadge.label}
-                </span>
-              )}
-            </div>
-            <div className="text-[11px] text-zinc-500 font-mono truncate">
-              {device?.label || 'Phone'}
-            </div>
+          {/* Direct 1-Tap PC / Phone Segmented Switcher */}
+          <div
+            role="group"
+            aria-label="Control target"
+            className="inline-flex items-center rounded-xl bg-zinc-100 dark:bg-white/[0.07] p-0.5 shrink-0"
+          >
+            <button
+              type="button"
+              data-testid="phone-target-pc-btn"
+              disabled={swappingTarget}
+              aria-pressed={activeControlTarget === 'pc'}
+              onClick={() => void handleSelectTarget('pc')}
+              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeControlTarget === 'pc'
+                  ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 shadow-xs'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+              }`}
+            >
+              PC
+            </button>
+            <button
+              type="button"
+              data-testid="phone-target-phone-btn"
+              disabled={swappingTarget}
+              aria-pressed={activeControlTarget === 'phone'}
+              onClick={() => void handleSelectTarget('phone')}
+              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                activeControlTarget === 'phone'
+                  ? 'bg-teal-600 text-white shadow-xs'
+                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+              }`}
+            >
+              Phone
+            </button>
           </div>
+          {isWideLayout && (
+            <span
+              data-testid="remote-header-transport"
+              className={`text-[11px] font-medium shrink-0 truncate ${
+                transportBadge.tone === 'amber'
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              {transportBadge.label}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <PWAInstallButton compact />
-          {isWideLayout && (
-            <button
-              type="button"
-              data-testid="toggle-screen-stream-btn"
-              aria-pressed={screenStreaming}
-              aria-label={
-                screenStreaming ? 'Stop live PC screen stream' : 'Start live PC screen stream'
-              }
-              onClick={handleToggleScreenStreaming}
-              className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-xl text-xs font-semibold border transition-colors ${
-                screenStreaming
-                  ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
-                  : 'bg-zinc-900 text-white border-zinc-900 hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:border-zinc-100 dark:hover:bg-white'
-              }`}
-            >
-              {screenStreaming ? (
-                <>
-                  <MonitorOff className="w-3.5 h-3.5" />
-                  Stop Screen
-                </>
-              ) : (
-                <>
-                  <Monitor className="w-3.5 h-3.5" />
-                  Stream Screen
-                </>
-              )}
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="toggle-screen-stream-btn"
+            aria-pressed={screenStreaming}
+            aria-label={screenStreaming ? 'Stop live PC screen' : 'Show live PC screen'}
+            onClick={handleToggleScreenStreaming}
+            className={`min-h-[38px] inline-flex items-center gap-1.5 px-2.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap ${
+              screenStreaming
+                ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+                : 'border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-white/[0.04] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08]'
+            }`}
+          >
+            {screenStreaming ? <MonitorOff className="w-3.5 h-3.5" /> : <Monitor className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{screenStreaming ? 'Hide Screen' : 'Screen'}</span>
+          </button>
+
           {hardStopped ? (
             <button
               type="button"
               onClick={() => void handleResume()}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition-colors"
+              className="min-h-[38px] inline-flex items-center gap-1 px-2.5 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 transition-colors whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5" />
               Resume
@@ -2601,339 +2542,242 @@ export function PhoneRemoteView() {
             <button
               type="button"
               onClick={() => void handleAbort()}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-xl text-xs font-semibold bg-red-50 text-red-700 border border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/30 hover:bg-red-100 dark:hover:bg-red-500/25 transition-colors"
+              aria-label="Stop active task"
+              className="min-h-[38px] inline-flex items-center gap-1 px-2.5 rounded-xl text-xs font-semibold bg-red-50 text-red-700 border border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/30 hover:bg-red-100 dark:hover:bg-red-500/25 transition-colors whitespace-nowrap"
             >
               <OctagonX className="w-3.5 h-3.5" />
-              Stop
+              <span className="hidden sm:inline">Stop</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:text-white dark:hover:bg-white/[0.06] transition-colors"
-          >
-            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleDisconnect()}
-            aria-label="Disconnect phone remote"
-            title="Disconnect"
-            className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:text-white dark:hover:bg-white/[0.06] transition-colors"
-          >
-            <LogOut className="w-4 h-4" />
-          </button>
-        </div>
-      </header>
 
-      {!isWideLayout && (
-        <div className="shrink-0 border-b border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] px-3 py-1.5">
           <button
             type="button"
             data-testid="phone-controls-btn"
             aria-expanded={controlsOpen}
+            aria-label="Connection, models, and settings"
             onClick={() => setControlsOpen((open) => !open)}
-            className="w-full min-h-[40px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.03] px-3 text-left"
-          >
-            <span className="min-w-0 truncate text-xs font-medium">
-              {boot?.activeModel || 'Controls'}
-              {activeSessionCode ? ` · ${activeSessionCode}` : ''}
-            </span>
-            <ChevronDown className={`w-3.5 h-3.5 shrink-0 text-zinc-400 ${controlsOpen ? 'rotate-180' : ''}`} />
-          </button>
-        </div>
-      )}
-
-      <div className={`shrink-0 border-b border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] px-3.5 py-1.5 ${!isWideLayout && !controlsOpen ? 'hidden' : ''}`}>
-        <button
-          type="button"
-          data-testid="remote-model-btn"
-          aria-expanded={modelMenuOpen}
-          aria-haspopup="listbox"
-          disabled={!boot}
-          onClick={() => {
-            setModelMenuOpen((open) => {
-              const next = !open;
-              if (next) void loadRemoteModels();
-              return next;
-            });
-          }}
-          className="w-full min-h-[40px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.03] px-3 text-left disabled:opacity-60"
-        >
-          <span className="min-w-0">
-            <span className="block text-[10px] uppercase tracking-wider text-zinc-400">PC model</span>
-            <span className="block font-mono text-xs text-zinc-900 dark:text-zinc-100 truncate">
-              {boot ? boot.activeModel || 'Choose model' : 'Connecting...'}
-            </span>
-            <span className="block font-mono text-[10px] text-emerald-700 dark:text-emerald-400 truncate">
-              Live {activeLiveModel}
-            </span>
-          </span>
-          <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
-        </button>
-      </div>
-
-      {modelMenuOpen && (
-        <div
-          data-testid="remote-model-menu"
-          className="shrink-0 border-b border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#111114] max-h-[46vh] overflow-y-auto"
-        >
-          <div className="px-3.5 py-2 flex items-center justify-between gap-2 border-b border-zinc-100 dark:border-white/[0.06]">
-            <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
-              {modelProviderName || 'PC model'}
-            </span>
-            <button
-              type="button"
-              onClick={() => setModelMenuOpen(false)}
-              className="text-[11px] font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
-            >
-              Close
-            </button>
-          </div>
-          {modelError && (
-            <div className="px-3.5 py-2 text-[11px] text-red-600 dark:text-red-400">{modelError}</div>
-          )}
-          {modelLoading ? (
-            <div className="px-3.5 py-3 text-xs text-zinc-500">Loading models from the PC...</div>
-          ) : remoteModels.length === 0 && remoteLiveModels.length === 0 && !modelError ? (
-            <div className="px-3.5 py-3 text-xs text-zinc-500">
-              No models loaded on the PC for this provider.
-            </div>
-          ) : (
-            <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]" role="listbox">
-              {remoteModels.map((model) => {
-                const selected = model.id === boot?.activeModel;
-                return (
-                  <button
-                    key={model.id}
-                    type="button"
-                    role="option"
-                    aria-selected={selected}
-                    data-testid={`remote-model-option-${model.id}`}
-                    disabled={modelBusy}
-                    onClick={() => void handleSelectRemoteModel(model.id)}
-                    className={`w-full px-3.5 py-2.5 text-left text-xs flex items-center justify-between gap-2 ${
-                      selected
-                        ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.08] dark:text-white'
-                        : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
-                    }`}
-                  >
-                    <span className="font-mono text-[11px] truncate">{model.id}</span>
-                    {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-          {remoteLiveModels.length > 0 && (
-            <div data-testid="remote-live-models-section">
-              <div className="px-3.5 py-2 text-[10px] font-medium uppercase tracking-wider text-emerald-700 dark:text-emerald-400 border-y border-zinc-100 dark:border-white/[0.06]">
-                Live API · Voice and Screen
-              </div>
-              <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]" role="listbox">
-                {remoteLiveModels.map((model) => {
-                  const selected = model.id === activeLiveModel;
-                  return (
-                    <button
-                      key={model.id}
-                      type="button"
-                      role="option"
-                      aria-selected={selected}
-                      data-testid={`remote-live-model-${model.id}`}
-                      disabled={modelBusy}
-                      onClick={() => void handleSelectRemoteLiveModel(model.id)}
-                      className={`w-full px-3.5 py-2.5 text-left text-xs flex items-center justify-between gap-2 ${
-                        selected
-                          ? 'bg-emerald-50 text-zinc-950 dark:bg-emerald-500/[0.08] dark:text-white'
-                          : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
-                      }`}
-                    >
-                      <span className="font-mono text-[11px] truncate">{model.id}</span>
-                      {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Compact Session Code & 1-Click Revive Bar (survives locked/off screens) */}
-      <div
-        data-testid="phone-session-bar"
-        className={`${!isWideLayout && !controlsOpen ? 'hidden' : ''} shrink-0 border-b px-3.5 py-1.5 flex items-center justify-between gap-2 text-xs ${
-          !wsConnected && !connectedSse
-            ? 'bg-amber-50/90 dark:bg-amber-500/10 border-amber-200/80 dark:border-amber-500/25'
-            : 'bg-zinc-50/90 dark:bg-[#0D0D10] border-zinc-200/70 dark:border-white/[0.06]'
-        }`}
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          <KeyRound className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-          <span className="text-[11px] text-zinc-500 shrink-0">Session</span>
-          <span
-            data-testid="phone-session-code"
-            className="font-mono text-xs font-semibold tracking-wider text-zinc-900 dark:text-zinc-100 truncate"
-          >
-            {activeSessionCode || '—'}
-          </span>
-          {activeSessionCode && (
-            <button
-              type="button"
-              onClick={() => void handleCopySessionCode(activeSessionCode)}
-              aria-label="Copy session code"
-              title="Copy session code to reconnect later"
-              className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70 dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors shrink-0"
-            >
-              {copiedSessionCode ? (
-                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              ) : (
-                <Copy className="w-3.5 h-3.5" />
-              )}
-            </button>
-          )}
-          {boot?.pcScreenLocked && (
-            <span
-              data-testid="pc-locked-indicator"
-              className="hidden sm:inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300 shrink-0"
-            >
-              <Lock className="w-3 h-3" />
-              PC locked
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            data-testid="phone-target-swap-btn"
-            disabled={swappingTarget}
-            onClick={() => void handleSwapTarget()}
-            aria-label={`Swap control target (currently ${activeControlTarget === 'pc' ? 'PC' : 'Phone'})`}
-            title="Tap to swap control between Windows PC and Android Phone"
-            className={`min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg text-[11px] font-semibold transition-colors shrink-0 ${
-              activeControlTarget === 'phone'
-                ? 'bg-teal-600 text-white hover:bg-teal-500'
-                : 'border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.06] text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.1]'
+            className={`min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl border transition-colors ${
+              controlsOpen
+                ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
+                : 'border-zinc-200 dark:border-white/[0.12] text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
             }`}
           >
-            <ArrowLeftRight className="w-3 h-3" />
-            <span>{activeControlTarget === 'phone' ? 'Phone' : 'PC'}</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="phone-revive-btn"
-            disabled={reviving}
-            onClick={() => void reviveConnection({ silent: false })}
-            aria-label="Revoke stale socket and revive connection"
-            title="Revoke stale connection & revive immediately (works even when screen is off or locked)"
-            className={`min-h-[32px] inline-flex items-center gap-1.5 px-2.5 rounded-lg text-[11px] font-semibold transition-colors shrink-0 ${
-              reviveFeedback
-                ? 'bg-emerald-600 text-white'
-                : !wsConnected && !connectedSse
-                  ? 'bg-amber-600 text-white hover:bg-amber-700'
-                  : 'border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-zinc-800 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-white/[0.1]'
-            } disabled:opacity-50`}
-          >
-            <RefreshCw className={`w-3 h-3 ${reviving ? 'animate-spin' : ''}`} />
-            {reviving ? 'Reviving...' : reviveFeedback || 'Revive'}
+            <SlidersHorizontal className="w-4 h-4" />
           </button>
         </div>
-      </div>
+      </header>
 
-      {/* Subtle PC-Locked Notice on Narrow Portrait Screens */}
-      {boot?.pcScreenLocked && !isWideLayout && (
-        <div className="shrink-0 bg-amber-50/70 dark:bg-amber-500/10 border-b border-amber-200/70 dark:border-amber-500/20 px-3.5 py-1 flex items-center gap-1.5 text-[11px] text-amber-800 dark:text-amber-300">
-          <Lock className="w-3 h-3 shrink-0" />
-          <span className="truncate">PC screen is off or locked · Chat &amp; 1-click revive stay active</span>
+      {/* Collapsible Controls Drawer (Models, Session/Revive, Install, Theme, Disconnect) */}
+      {controlsOpen && (
+        <div
+          data-testid="phone-session-bar"
+          className="shrink-0 border-b border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/95 dark:bg-[#0E0E11] px-3.5 py-2.5 space-y-2.5 text-xs"
+        >
+          {/* Model Picker */}
+          <button
+            type="button"
+            data-testid="remote-model-btn"
+            aria-expanded={modelMenuOpen}
+            aria-haspopup="listbox"
+            disabled={!boot}
+            onClick={() => {
+              setModelMenuOpen((open) => {
+                const next = !open;
+                if (next) void loadRemoteModels();
+                return next;
+              });
+            }}
+            className="w-full min-h-[40px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] px-3 text-left disabled:opacity-60"
+          >
+            <span className="min-w-0 truncate">
+              <span className="font-mono text-xs text-zinc-900 dark:text-zinc-100">
+                {boot ? boot.activeModel || 'Choose model' : 'Connecting…'}
+              </span>
+              <span className="ml-2 font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
+                · Live {activeLiveModel}
+              </span>
+            </span>
+            <ChevronDown className={`w-3.5 h-3.5 shrink-0 text-zinc-400 transition-transform ${modelMenuOpen ? 'rotate-180' : ''}`} />
+          </button>
+
+          {modelMenuOpen && (
+            <div
+              data-testid="remote-model-menu"
+              className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] max-h-[38vh] overflow-y-auto"
+            >
+              {modelError && (
+                <div className="px-3 py-2 text-[11px] text-red-600 dark:text-red-400">{modelError}</div>
+              )}
+              {modelLoading ? (
+                <div className="px-3 py-2.5 text-xs text-zinc-500">Loading models…</div>
+              ) : (
+                <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]" role="listbox">
+                  {remoteModels.map((model) => {
+                    const selected = model.id === boot?.activeModel;
+                    return (
+                      <button
+                        key={model.id}
+                        type="button"
+                        role="option"
+                        aria-selected={selected}
+                        data-testid={`remote-model-option-${model.id}`}
+                        disabled={modelBusy}
+                        onClick={() => void handleSelectRemoteModel(model.id)}
+                        className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 ${
+                          selected
+                            ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.08] dark:text-white'
+                            : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <span className="font-mono text-[11px] truncate">{model.id}</span>
+                        {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              {remoteLiveModels.length > 0 && (
+                <div data-testid="remote-live-models-section">
+                  <div className="px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-emerald-700 dark:text-emerald-400 border-y border-zinc-100 dark:border-white/[0.06]">
+                    Live Voice Models
+                  </div>
+                  <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]" role="listbox">
+                    {remoteLiveModels.map((model) => {
+                      const selected = model.id === activeLiveModel;
+                      return (
+                        <button
+                          key={model.id}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          data-testid={`remote-live-model-${model.id}`}
+                          disabled={modelBusy}
+                          onClick={() => void handleSelectRemoteLiveModel(model.id)}
+                          className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 ${
+                            selected
+                              ? 'bg-emerald-50 text-zinc-950 dark:bg-emerald-500/[0.08] dark:text-white'
+                              : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
+                          }`}
+                        >
+                          <span className="font-mono text-[11px] truncate">{model.id}</span>
+                          {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Session Code, Revive, Theme & Disconnect */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <KeyRound className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+              <span
+                data-testid="phone-session-code"
+                className="font-mono text-xs font-semibold tracking-wider text-zinc-900 dark:text-zinc-100"
+              >
+                {activeSessionCode || '—'}
+              </span>
+              {activeSessionCode && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopySessionCode(activeSessionCode)}
+                  aria-label="Copy session code"
+                  className="p-1 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
+                >
+                  {copiedSessionCode ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+              <span className="text-[11px] text-zinc-500">· {transportBadge.label}</span>
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <PWAInstallButton compact />
+              <button
+                type="button"
+                data-testid="phone-target-swap-btn"
+                disabled={swappingTarget}
+                onClick={() => void handleSwapTarget()}
+                className="min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-[11px] font-medium"
+              >
+                <ArrowLeftRight className="w-3 h-3" />
+                Swap
+              </button>
+              <button
+                type="button"
+                data-testid="phone-revive-btn"
+                disabled={reviving}
+                onClick={() => void reviveConnection({ silent: false })}
+                className="min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-[11px] font-medium disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${reviving ? 'animate-spin' : ''}`} />
+                {reviving ? 'Reviving…' : reviveFeedback || 'Reconnect'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-zinc-600 dark:text-zinc-300"
+              >
+                {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDisconnect()}
+                aria-label="Disconnect phone remote"
+                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-red-200/80 dark:border-red-500/30 text-red-600 dark:text-red-400"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
-      {/* Portrait Stream Toggle & Focus Mode Bar (hidden on wide/landscape layout) */}
-      {!isWideLayout && (controlsOpen || screenStreaming) && (
+      {/* Portrait Split/Screen/Chat Focus Switcher only while screen streaming */}
+      {!isWideLayout && screenStreaming && (
         <nav
           aria-label="Remote layout view"
-          className="shrink-0 bg-white dark:bg-[#111114] border-b border-zinc-200/70 dark:border-white/[0.06] px-3.5 py-1.5"
+          className="shrink-0 bg-white dark:bg-[#111114] border-b border-zinc-200/70 dark:border-white/[0.06] px-3 py-1.5"
         >
-          {!screenStreaming ? (
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0 text-xs">
-                <span className="font-medium text-zinc-700 dark:text-zinc-200 truncate">
-                  Chat only
-                </span>
-                <span
-                  data-testid="remote-header-transport"
-                  className={`text-[11px] font-medium shrink-0 ${
-                    transportBadge.tone === 'amber'
-                      ? 'text-amber-600 dark:text-amber-400'
-                      : 'text-emerald-600 dark:text-emerald-400'
+          <div className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-zinc-100 dark:bg-white/[0.05]">
+            {(
+              [
+                ['split', 'Split', SplitSquareHorizontal],
+                ['screen', 'Screen', Monitor],
+                ['chat', 'Chat', MessageSquare],
+              ] as const
+            ).map(([id, label, Icon]) => {
+              const active = portraitPane === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setPortraitPane(id)}
+                  className={`min-h-[32px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
+                      : 'text-zinc-600 dark:text-zinc-400'
                   }`}
                 >
-                  · {transportBadge.label}
-                </span>
-              </div>
-              <button
-                type="button"
-                data-testid="toggle-screen-stream-btn"
-                aria-pressed={false}
-                aria-label="Start live PC screen stream"
-                onClick={handleToggleScreenStreaming}
-                className="min-h-[38px] inline-flex items-center gap-1.5 px-3 rounded-xl text-xs font-semibold bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white transition-colors shrink-0"
-              >
-                <Monitor className="w-3.5 h-3.5" />
-                Stream Screen
-              </button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2">
-              <div className="flex-1 grid grid-cols-3 gap-1 p-1 rounded-xl bg-zinc-100 dark:bg-white/[0.05]">
-                {(
-                  [
-                    ['split', 'Split', SplitSquareHorizontal],
-                    ['screen', 'Screen', Monitor],
-                    ['chat', 'Chat', MessageSquare],
-                  ] as const
-                ).map(([id, label, Icon]) => {
-                  const active = portraitPane === id;
-                  return (
-                    <button
-                      key={id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setPortraitPane(id)}
-                      className={`min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors ${
-                        active
-                          ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
-                          : 'text-zinc-600 dark:text-zinc-400'
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5" />
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
-              <button
-                type="button"
-                data-testid="toggle-screen-stream-btn"
-                aria-pressed={true}
-                aria-label="Stop live PC screen stream"
-                onClick={handleToggleScreenStreaming}
-                className="min-h-[42px] px-2.5 inline-flex items-center justify-center gap-1 rounded-xl text-xs font-semibold border border-emerald-600/30 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 transition-colors shrink-0"
-              >
-                <MonitorOff className="w-3.5 h-3.5" />
-                Off
-              </button>
-            </div>
-          )}
+                  <Icon className="w-3.5 h-3.5" />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </nav>
       )}
 
       {isWideLayout ? (
         screenStreaming ? (
-          /* Landscape / Tablet Layout (>= md) with Live Screen Active: Side-by-Side Split Pane */
           <div className="grid grid-cols-12 flex-1 min-h-0 overflow-hidden">
             <div className="col-span-7 flex flex-col min-h-0 overflow-y-auto p-2 border-r border-zinc-200/80 dark:border-white/[0.08]">
               {screenSection}
@@ -2944,14 +2788,12 @@ export function PhoneRemoteView() {
             </div>
           </div>
         ) : (
-          /* Landscape / Tablet Layout (>= md) Chat-Only Default */
           <div className="flex-1 min-h-0 flex flex-col w-full max-w-2xl mx-auto">
             <div className="flex-1 overflow-y-auto px-4 py-3">{approvalsAndChat}</div>
             {composerForm}
           </div>
         )
       ) : (
-        /* Portrait Layout (< md): Chat-only by default, or Split/Screen/Chat when streaming */
         <div className="flex-1 min-h-0 flex flex-col">
           <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
             {screenStreaming && portraitPane !== 'chat' && screenSection}
@@ -2960,12 +2802,22 @@ export function PhoneRemoteView() {
           {composerForm}
         </div>
       )}
+
+      {/* Persistent Interactive Speech-Activated Voice Orb */}
       <PhoneVoiceOrb
-        visible={phoneLive.active || phoneLive.connecting}
+        visible={Boolean(authToken) && !hardStopped}
+        active={phoneLive.active}
+        connecting={phoneLive.connecting}
+        handsFree={phoneLive.handsFree}
+        speechDetected={phoneLive.speechDetected}
+        activeTarget={activeControlTarget}
         userLevel={phoneLive.userLevel}
         aiLevel={phoneLive.aiLevel}
         aiMuted={phoneLive.aiMuted}
-        connecting={phoneLive.connecting}
+        transcript={phoneLive.transcript}
+        toolHint={phoneLive.toolHint}
+        onActivate={() => void phoneLive.start()}
+        onStop={() => phoneLive.stop(false, phoneLive.handsFree)}
         onToggleAiMute={phoneLive.toggleAiMute}
       />
     </div>

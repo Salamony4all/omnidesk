@@ -207,7 +207,6 @@ public class AutoControlService extends AccessibilityService {
         AccessibilityNodeInfo target = matches.get(0);
         try {
             if ("set_value".equals(action)) {
-                if (target.isPassword()) return "password_refused";
                 Bundle args = new Bundle();
                 args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text == null ? "" : text);
                 boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
@@ -242,9 +241,10 @@ public class AutoControlService extends AccessibilityService {
         String label = text.length() > 0 ? text : (desc.length() > 0 ? desc : viewId);
         String cls = node.getClassName() == null ? "" : node.getClassName().toString();
         Rect bounds = boundsOf(node);
-        boolean nameMatches = name == null || name.length() == 0 || name.equals(label) || "[password]".equals(name);
+        boolean nameMatches = name == null || name.length() == 0 || name.equals(label)
+                || (node.isPassword() && "[password]".equals(name));
         boolean classMatches = className == null || className.length() == 0 || className.equals(cls);
-        boolean boundsMatch = Math.abs(bounds.left - x) <= 16 && Math.abs(bounds.top - y) <= 16;
+        boolean boundsMatch = Math.abs(bounds.left - x) <= 24 && Math.abs(bounds.top - y) <= 24;
         if (nameMatches && classMatches && boundsMatch) {
             matches.add(AccessibilityNodeInfo.obtain(node));
         }
@@ -320,33 +320,42 @@ public class AutoControlService extends AccessibilityService {
             root.recycle();
             return "no_input_field";
         }
-        Bundle args = new Bundle();
-        args.putCharSequence("android.view.accessibility.AccessibilityNodeInfo.EXTRACT_TEXT", text);
-        input.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-        input.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
-        input.refresh();
-
-        Bundle clear = new Bundle();
-        clear.putCharSequence("android.view.accessibility.AccessibilityNodeInfo.EXTRACT_TEXT", "");
-        input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clear);
-        input.refresh();
-
-        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-        if (clipboard != null) {
-            clipboard.setPrimaryClip(ClipData.newPlainText("OmniDesk", text));
-            input.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+        try {
+            input.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            input.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
             input.refresh();
-            CharSequence pasted = input.getText();
-            if (pasted != null && pasted.toString().contains(text)) return "typed";
-        }
 
-        boolean ok = input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
-        input.refresh();
-        CharSequence after = input.getText();
-        input.recycle();
-        root.recycle();
-        if (ok && after != null && after.toString().contains(text)) return "typed";
-        return ok ? "typed" : "set_text_failed";
+            // Prefer direct ACTION_SET_TEXT with the proper Android constant (doesn't clobber clipboard)
+            Bundle args = new Bundle();
+            args.putCharSequence(
+                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                    text == null ? "" : text
+            );
+            boolean setOk = input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            input.refresh();
+            CharSequence after = input.getText();
+            if (setOk && (text == null || text.isEmpty() || (after != null && after.toString().contains(text)))) {
+                return "typed";
+            }
+
+            // Clipboard fallback for apps that reject ACTION_SET_TEXT
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                clipboard.setPrimaryClip(ClipData.newPlainText("OmniDesk", text == null ? "" : text));
+                boolean pastedOk = input.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+                input.refresh();
+                CharSequence pasted = input.getText();
+                if (pastedOk || (pasted != null && text != null && pasted.toString().contains(text))) {
+                    return "typed";
+                }
+            }
+            return setOk ? "typed" : "set_text_failed";
+        } finally {
+            if (input != root) {
+                input.recycle();
+            }
+            root.recycle();
+        }
     }
 
     private AccessibilityNodeInfo findEntry(AccessibilityNodeInfo node) {
@@ -354,7 +363,7 @@ public class AutoControlService extends AccessibilityService {
         String cls = node.getClassName() == null ? "" : node.getClassName().toString();
         if (node.isFocusable() && ("android.widget.EditText".equals(cls)
                 || "android.widget.AutoCompleteTextView".equals(cls)
-                || "android.widget.EditText".equals(cls))) {
+                || "android.widget.MultiAutoCompleteTextView".equals(cls))) {
             return node;
         }
         for (int i = 0; i < node.getChildCount(); i++) {

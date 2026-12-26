@@ -73,7 +73,7 @@ export class RemoteLiveVoiceHub {
       ws.once('close', () => {
         this.clients.delete(client);
       });
-      void attachLiveVoiceSession(ws, this.runtime).catch((err) => {
+      void attachLiveVoiceSession(ws, this.runtime, undefined, { autoEnableVoice: true }).catch((err) => {
         if (ws.readyState === ws.OPEN) {
           ws.send(JSON.stringify({ type: 'error', message: err instanceof Error ? err.message : String(err) }));
           ws.close(1011, 'Voice bridge error');

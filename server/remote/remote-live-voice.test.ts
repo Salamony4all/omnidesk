@@ -7,6 +7,10 @@ import { RemotePairingManager } from './remote-pairing.ts';
 import { RemoteLiveVoiceHub } from './remote-live-voice.ts';
 
 test('RemoteLiveVoiceHub rejects missing tickets and accepts a paired phone ticket', async () => {
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  const prevGoogleKey = process.env.GOOGLE_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.GOOGLE_API_KEY;
   const runtime = new OmniDeskRuntime(0);
   const pairing = new RemotePairingManager({ bridgePort: 0 });
   const hub = new RemoteLiveVoiceHub({ runtime, pairing });
@@ -77,5 +81,9 @@ test('RemoteLiveVoiceHub rejects missing tickets and accepts a paired phone tick
     await new Promise<void>((resolve) => server.close(() => resolve()));
     pairing.disable(true);
     runtime.dispose();
+    if (prevGeminiKey !== undefined) process.env.GEMINI_API_KEY = prevGeminiKey;
+    else delete process.env.GEMINI_API_KEY;
+    if (prevGoogleKey !== undefined) process.env.GOOGLE_API_KEY = prevGoogleKey;
+    else delete process.env.GOOGLE_API_KEY;
   }
 });

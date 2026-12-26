@@ -32,6 +32,26 @@ test('phone wake and switch phrases select phone control and keep the rest of th
     remainder: 'open Settings',
   });
   assert.deepEqual(parsePhoneControlPhrase('switch to PC'), { switchTo: 'pc', remainder: '' });
+  assert.deepEqual(parsePhoneControlPhrase('switch to PC and open Chrome'), {
+    switchTo: 'pc',
+    remainder: 'open Chrome',
+  });
+  assert.deepEqual(parsePhoneControlPhrase('switch back to computer, open Notepad'), {
+    switchTo: 'pc',
+    remainder: 'open Notepad',
+  });
+  assert.deepEqual(parsePhoneControlPhrase('on my phone open YouTube'), {
+    switchTo: 'phone',
+    remainder: 'open YouTube',
+  });
+  assert.deepEqual(parsePhoneControlPhrase('open YouTube on my phone'), {
+    switchTo: 'phone',
+    remainder: 'open YouTube',
+  });
+  assert.deepEqual(parsePhoneControlPhrase('open Notepad on my PC'), {
+    switchTo: 'pc',
+    remainder: 'open Notepad',
+  });
   assert.deepEqual(parsePhoneControlPhrase('open YouTube'), { switchTo: null, remainder: 'open YouTube' });
   assert.equal(isPcControlTool('desktop_action'), true);
   assert.equal(isPcControlTool('inspect_element'), true);

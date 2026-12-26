@@ -450,7 +450,17 @@ export function createRemoteControlRouter(
     const phrase = parsePhoneControlPhrase(prompt);
     if (phrase.switchTo === 'pc') {
       const controlTarget = runtime.setControlTarget('pc', 'phone');
-      res.json({ ok: true, handledLocally: true, summary: 'Swapped control to PC.', controlTarget });
+      if (!phrase.remainder) {
+        res.json({ ok: true, handledLocally: true, summary: 'Swapped control to PC.', controlTarget });
+        return;
+      }
+      void runtime.handleConsoleChat(phrase.remainder, []).catch(() => {});
+      res.status(202).json({
+        ok: true,
+        accepted: true,
+        summary: 'Swapped control to PC.',
+        controlTarget,
+      });
       return;
     }
     if (phrase.switchTo === 'phone') {
@@ -630,6 +640,10 @@ export function createRemoteControlRouter(
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
         throw new Error('bridge URL must be http or https');
       }
+      const host = parsed.hostname.toLowerCase();
+      if (host === '169.254.169.254' || host === 'metadata.google.internal' || host === 'metadata') {
+        throw new Error('Disallowed bridge host.');
+      }
       setPhoneBridge({
         url: rawUrl,
         token: bridgeToken,
@@ -687,8 +701,10 @@ export function createRemoteControlRouter(
     const phrase = parsePhoneControlPhrase(transcript);
     if (phrase.switchTo === 'pc') {
       const updated = runtime.setControlTarget('pc', 'phone');
-      res.json({ ok: true, handledLocally: true, summary: 'Swapped control to PC.', controlTarget: updated });
-      return;
+      if (!phrase.remainder) {
+        res.json({ ok: true, handledLocally: true, summary: 'Swapped control to PC.', controlTarget: updated });
+        return;
+      }
     }
     if (phrase.switchTo === 'phone') {
       runtime.setControlTarget('phone', 'phone');
@@ -699,7 +715,7 @@ export function createRemoteControlRouter(
       }
     }
 
-    const spoken = phrase.switchTo === 'phone' ? phrase.remainder : transcript;
+    const spoken = phrase.switchTo ? phrase.remainder : transcript;
     const targetState = runtime.getControlTargetState();
     const lower = spoken.toLowerCase();
 

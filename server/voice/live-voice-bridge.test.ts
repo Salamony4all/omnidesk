@@ -134,6 +134,7 @@ test('Live function declarations expose full control surface with aligned schema
     'clipboard_control',
     'file_system',
     'pause_for_user',
+    'switch_control_target',
     'android_phone_screen',
     'android_phone_action',
   ]) {

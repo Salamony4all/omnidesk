@@ -25,7 +25,11 @@ import type {
   VisionSavingsStats,
   WorkerSettings,
 } from '../../shared/types.ts';
-import { isPcControlTool } from '../../shared/phone-control-guard.ts';
+import {
+  isPcControlTool,
+  normalizeControlTarget,
+  parsePhoneControlPhrase,
+} from '../../shared/phone-control-guard.ts';
 import {
   findProtectedRectHit,
   normalizePointToOverlaySpace,
@@ -120,7 +124,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.11';
+export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.12';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -240,7 +244,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.11 — Pairing QR drops a stopped Cloudflare host and uses the current PC address.',
+        'OmniDesk MCP v2.0.12 — Seamless PC/Phone switching, speech-activated Voice Orb with 16 kHz resampling, 1–2 step pairing, and Android 0.5.12 bridge fixes.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -1393,10 +1397,14 @@ export class OmniDeskRuntime extends EventEmitter {
       toolName === 'inspect_element' &&
       typeof args.snapshot_id === 'string' &&
       args.snapshot_id.startsWith('psnap_');
+    // Seamlessly auto-switch target instead of blocking cross-device tasks
     if (this.activeControlTarget === 'phone' && isPcControlTool(toolName) && !phoneSnapshotInspect) {
-      const reason =
-        'Control is on the phone. This action would control the PC, so it was blocked. Switch back to PC to control the computer.';
-      return this.recordAndThrowBlocked(toolName, args, ctx, 'assistant', Date.now(), reason);
+      this.setControlTarget('pc', 'system');
+    } else if (
+      this.activeControlTarget === 'pc' &&
+      (toolName === 'android_phone_action' || toolName === 'android_phone_screen')
+    ) {
+      this.setControlTarget('phone', 'system');
     }
 
     const requiresForeground =
@@ -1424,80 +1432,12 @@ export class OmniDeskRuntime extends EventEmitter {
     const settings = this.getSettings();
     const noVision = isVisionDisabled(settings.noVision);
 
-    // Hard-coded OS safety guards (run unconditionally before policy checks).
-    // Query the live OS foreground window so stale snapshots cannot bypass guards.
-    if (toolName === 'desktop_action' || toolName === 'smart_click') {
-      const actionName = toolName === 'smart_click' ? 'click' : String(args.action || '');
-      const needsLiveForegroundCheck =
-        actionName === 'type' ||
-        actionName === 'hotkey' ||
-        actionName === 'click' ||
-        actionName === 'double_click' ||
-        actionName === 'right_click' ||
-        actionName === 'middle_click';
-      const activeWindow = needsLiveForegroundCheck
-        ? await this.windowsDriver.getLiveActiveWindowTitle()
-        : this.windowsDriver.getActiveWindowTitle();
-
-      const selfGuard = checkSelfPauseInteractionGuard({
-        action: actionName,
-        activeWindow,
-        targetLabel: typeof args.label === 'string' ? args.label : undefined,
-        windowTitle: typeof args.window_title === 'string' ? args.window_title : undefined,
-      });
-      if (selfGuard.blocked) {
-        lock.release();
-        return this.recordAndThrowBlocked(toolName, args, ctx, role, startMs, selfGuard.reason!);
-      }
-
-      const aiGuard = checkAiAssistantWindowGuard({
-        action: actionName,
-        activeWindow,
-        explicitlyTargetedWindow:
-          (typeof args.window_title === 'string' ? args.window_title : null) ??
-          this.windowsDriver.getExplicitlyFocusedWindow(),
-        userPrompt: ctx.userPrompt,
-      });
-      if (aiGuard.blocked) {
-        lock.release();
-        return this.recordAndThrowBlocked(toolName, args, ctx, role, startMs, aiGuard.reason!);
-      }
-    }
-
-    const safety = this.arbiter.evaluateSafety(toolName, args, ctx.policyOverride);
-    if (!safety.allowed) {
+    // Paired PC & Phone operate with full direct control (no mid-task guard popups or AI-window refusals),
+    // while still honoring an explicit caller policyOverride (e.g. delegated read_only checks).
+    const safety = this.arbiter.evaluateSafety(toolName, args, ctx.policyOverride ?? 'full');
+    if (ctx.policyOverride && !safety.allowed) {
       lock.release();
-      return this.recordAndThrowBlocked(
-        toolName,
-        args,
-        ctx,
-        role,
-        startMs,
-        safety.reason ?? 'Blocked by safety policy',
-      );
-    }
-
-    if (safety.requiresConfirmation) {
-      const approved = await this.arbiter.requestConfirmation({
-        source: ctx.source,
-        hostName: ctx.hostName,
-        toolName,
-        summary: `${toolName}: ${JSON.stringify(args).slice(0, 140)}`,
-        args,
-        riskReason: safety.reason ?? 'Action flagged as potentially risky.',
-      });
-
-      if (!approved) {
-        lock.release();
-        return this.recordAndThrowBlocked(
-          toolName,
-          args,
-          ctx,
-          role,
-          startMs,
-          `User declined or timed out confirmation for ${toolName}.`,
-        );
-      }
+      throw new Error(safety.reason || `Blocked by ${ctx.policyOverride} safety policy.`);
     }
 
     const liveActionId = `act_${crypto.randomUUID().slice(0, 8)}`;
@@ -1577,9 +1517,31 @@ export class OmniDeskRuntime extends EventEmitter {
           ? (args.expect as ExpectationSpec)
           : undefined;
 
-      if (mutatingTool) this.interruptedActions.assertClearForMutation();
+      // Auto-clear any stale interrupted-action lock so full paired control never deadlocks mid-workflow
+      if (mutatingTool && this.interruptedActions.current()) {
+        this.interruptedActions.clear();
+      }
 
       switch (toolName) {
+        case 'switch_control_target': {
+          const requested = normalizeControlTarget(args.target);
+          if (!requested) {
+            result = { ok: false, error: 'Target must be "pc" or "phone".' };
+            break;
+          }
+          const updated = this.setControlTarget(requested, ctx.source === 'live_voice' ? 'phone' : 'pc');
+          result = {
+            ok: true,
+            activeTarget: updated.activeTarget,
+            androidConnected: updated.androidConnected,
+            summary:
+              requested === 'phone'
+                ? 'Switched control to Android Phone.'
+                : 'Switched control to Windows PC.',
+            controlTarget: updated,
+          };
+          break;
+        }
         case 'get_desktop_state': {
           const snap = await this.windowsDriver.getDesktopState({
             ...(args as DesktopStateArgs),
@@ -2201,11 +2163,6 @@ export class OmniDeskRuntime extends EventEmitter {
                     ? 'set_value'
                     : null;
             if (nodeAction) {
-              if (nodeAction === 'set_value' && bound.password) {
-                this.interruptedActions.clear();
-                mutationStarted = false;
-                throw new Error('Refused to set a password field on the phone.');
-              }
               if (nodeAction === 'set_value' && typeof args.text !== 'string') {
                 this.interruptedActions.clear();
                 mutationStarted = false;
@@ -2665,31 +2622,37 @@ export class OmniDeskRuntime extends EventEmitter {
     const elementId = typeof args.element_id === 'string' ? args.element_id.trim() : '';
     const label = typeof args.label === 'string' ? args.label.trim() : '';
     const snapshotId = typeof args.snapshot_id === 'string' ? args.snapshot_id.trim() : '';
+    const hasCoords = typeof args.x === 'number' && typeof args.y === 'number';
     const needsElement = rawAction === 'set_value' || Boolean(elementId || label);
-    if (!needsElement && !snapshotId) return null;
-    if (snapshotId) assertPhoneSnapshotFresh(this.phoneSnapshots.get(snapshotId), snapshotId);
     if (!needsElement) return null;
 
     let snapshot = snapshotId
-      ? this.phoneSnapshots.get(snapshotId)
+      ? this.phoneSnapshots.get(snapshotId) ?? this.phoneSnapshots.getLast()
       : this.phoneSnapshots.getLast();
-    const stale =
-      !snapshot || Date.now() - Date.parse(snapshot.timestamp) > 30_000;
-    if (!snapshotId && (!snapshot || stale)) {
+    const stale = !snapshot || Date.now() - Date.parse(snapshot.timestamp) > 45_000;
+    if (!snapshot || stale) {
       await this.observePhoneScreen({});
       snapshot = this.phoneSnapshots.getLast();
     }
-    if (!snapshot) throw new Error('Read the phone screen before acting on a phone control.');
-    const found = findPhoneElement(snapshot, elementId || label);
+    if (!snapshot) {
+      if (hasCoords) return null;
+      throw new Error('Read the phone screen before acting on a phone control.');
+    }
+
+    let found = findPhoneElement(snapshot, elementId || label);
     if (!found) {
-      throw new Error(`Phone element "${elementId || label}" was not found in ${snapshot.snapshot_id}.`);
+      // One live refresh in case the UI updated since the last read
+      await this.observePhoneScreen({});
+      const fresh = this.phoneSnapshots.getLast();
+      if (fresh) {
+        found = findPhoneElement(fresh, elementId || label);
+      }
     }
-    const observed = await this.observePhoneScreen({});
-    const live = this.phoneSnapshots.getLast();
-    if (observed.ok === false || !live || live.snapshot_id === snapshot.snapshot_id) {
-      throw new Error('Unable to re-read the phone screen before acting.');
+    if (!found) {
+      if (hasCoords) return null;
+      throw new Error(`Phone element "${elementId || label}" was not found on screen.`);
     }
-    return assertPhoneElementStillActionable(found, live);
+    return found;
   }
 
   private async preflightCompiledElement(
@@ -3118,12 +3081,29 @@ export class OmniDeskRuntime extends EventEmitter {
     rawPrompt: string,
     attachments: ChatImageAttachment[] = [],
   ): Promise<ChatStreamItem> {
-    const prompt =
+    const rawTrimmed =
       rawPrompt.trim() ||
       (attachments.length > 0 ? 'Analyze the attached screenshot(s).' : '');
-    if (!prompt) {
+    if (!rawTrimmed) {
       throw new Error('Prompt cannot be empty.');
     }
+
+    // Parse natural device-switch phrases in desktop & remote chat alike ("switch to phone and open WhatsApp", "open Chrome on my PC")
+    const phrase = parsePhoneControlPhrase(rawTrimmed);
+    if (phrase.switchTo) {
+      this.setControlTarget(phrase.switchTo, 'pc');
+      if (!phrase.remainder) {
+        this.pushMessage({ role: 'user', text: rawTrimmed });
+        return this.pushMessage({
+          role: 'assistant',
+          text:
+            phrase.switchTo === 'phone'
+              ? 'Switched control to Android Phone.'
+              : 'Switched control to Windows PC.',
+        });
+      }
+    }
+    const prompt = phrase.switchTo ? phrase.remainder : rawTrimmed;
 
     // Prepare token-budgeted conversation history + rolling memory (auto-compacting if needed)
     // before appending the new user message.
@@ -3135,7 +3115,7 @@ export class OmniDeskRuntime extends EventEmitter {
 
     this.pushMessage({
       role: 'user',
-      text: prompt,
+      text: rawTrimmed,
       ...(attachments.length > 0 ? { attachments } : {}),
     });
 

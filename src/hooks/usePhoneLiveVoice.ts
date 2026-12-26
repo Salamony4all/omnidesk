@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ControlTarget, ControlTargetState } from '../../shared/types.ts';
+import {
+  computeSpeechRms,
+  downsampleFloat32ToPcm16,
+  GEMINI_LIVE_INPUT_SAMPLE_RATE,
+  int16ToBase64,
+  VoiceActivityGate,
+} from '../../shared/voice-audio.ts';
 
 interface UsePhoneLiveVoiceOptions {
   remoteFetch: (url: string, init?: RequestInit) => Promise<Response>;
+  activeTarget: ControlTarget;
+  enabled: boolean;
   onStatus: (text: string | null) => void;
   onError: (text: string) => void;
-}
-
-function rmsLevel(samples: Float32Array): number {
-  let sum = 0;
-  for (let i = 0; i < samples.length; i += 1) {
-    sum += samples[i] * samples[i];
-  }
-  return Math.min(1, Math.sqrt(sum / Math.max(1, samples.length)) * 4);
+  onControlTarget?: (target: ControlTargetState) => void;
 }
 
 function pcm16Base64ToFloat32(base64Audio: string): Float32Array {
@@ -24,27 +27,48 @@ function pcm16Base64ToFloat32(base64Audio: string): Float32Array {
   return float32;
 }
 
-export function usePhoneLiveVoice({ remoteFetch, onStatus, onError }: UsePhoneLiveVoiceOptions) {
+const PRE_ROLL_MAX_CHUNKS = 8;
+
+export function usePhoneLiveVoice({
+  remoteFetch,
+  activeTarget,
+  enabled,
+  onStatus,
+  onError,
+  onControlTarget,
+}: UsePhoneLiveVoiceOptions) {
   const [active, setActive] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [aiMuted, setAiMuted] = useState(false);
   const [userLevel, setUserLevel] = useState(0);
   const [aiLevel, setAiLevel] = useState(0);
   const [transcript, setTranscript] = useState('');
+  const [toolHint, setToolHint] = useState<string | null>(null);
+  const [handsFree, setHandsFree] = useState(false);
+  const [speechDetected, setSpeechDetected] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const generationRef = useRef(0);
   const activeRef = useRef(false);
+  const connectingRef = useRef(false);
   const aiMutedRef = useRef(false);
+  const handsFreeRef = useRef(false);
+  const activeTargetRef = useRef<ControlTarget>(activeTarget);
+  activeTargetRef.current = activeTarget;
+
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const inputCtxRef = useRef<AudioContext | null>(null);
   const outputCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
+  const silentGainRef = useRef<GainNode | null>(null);
   const playingRef = useRef(new Set<AudioBufferSourceNode>());
   const nextStartRef = useRef(0);
   const userLevelRef = useRef(0);
   const aiLevelRef = useRef(0);
   const levelTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const vadGateRef = useRef(new VoiceActivityGate({ minThreshold: 0.09, onsetFrames: 2, hangoverMs: 1300 }));
+  const preRollRef = useRef<string[]>([]);
+  const startLiveRef = useRef<() => Promise<void>>(async () => {});
 
   const publishLevels = useCallback(() => {
     setUserLevel(userLevelRef.current);
@@ -81,6 +105,14 @@ export function usePhoneLiveVoice({ remoteFetch, onStatus, onError }: UsePhoneLi
       }
       processorRef.current = null;
     }
+    if (silentGainRef.current) {
+      try {
+        silentGainRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      silentGainRef.current = null;
+    }
     mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
     mediaStreamRef.current = null;
     void inputCtxRef.current?.close().catch(() => {});
@@ -88,118 +120,182 @@ export function usePhoneLiveVoice({ remoteFetch, onStatus, onError }: UsePhoneLi
     void outputCtxRef.current?.close().catch(() => {});
     outputCtxRef.current = null;
     userLevelRef.current = 0;
+    preRollRef.current = [];
+    vadGateRef.current.reset();
+    setSpeechDetected(false);
   }, []);
 
+  const ensureLevelTimer = useCallback(() => {
+    if (levelTimerRef.current) return;
+    levelTimerRef.current = setInterval(() => {
+      aiLevelRef.current *= 0.72;
+      userLevelRef.current *= 0.84;
+      publishLevels();
+    }, 75);
+  }, [publishLevels]);
+
+  const stopLevelTimerIfIdle = useCallback(() => {
+    if (!activeRef.current && !handsFreeRef.current && levelTimerRef.current) {
+      clearInterval(levelTimerRef.current);
+      levelTimerRef.current = null;
+    }
+  }, []);
+
+  const closeSocketOnly = useCallback(() => {
+    const socket = wsRef.current;
+    wsRef.current = null;
+    if (socket && socket.readyState <= WebSocket.OPEN) {
+      try {
+        socket.close(1000, 'Phone live voice stopped');
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const ensureMicPipeline = useCallback(async () => {
+    if (mediaStreamRef.current && inputCtxRef.current && processorRef.current) {
+      if (inputCtxRef.current.state === 'suspended') {
+        await inputCtxRef.current.resume().catch(() => {});
+      }
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Microphone unavailable. Open over HTTPS or localhost.');
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+    });
+    mediaStreamRef.current = stream;
+
+    const AudioCtxCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const inputCtx = new AudioCtxCtor();
+    if (inputCtx.state === 'suspended') {
+      await inputCtx.resume().catch(() => {});
+    }
+    inputCtxRef.current = inputCtx;
+
+    const source = inputCtx.createMediaStreamSource(stream);
+    const processor = inputCtx.createScriptProcessor(2048, 1, 1);
+    // Route through zero-gain node to prevent mic speaker echo while keeping onaudioprocess firing
+    const silentGain = inputCtx.createGain();
+    silentGain.gain.value = 0;
+
+    processorRef.current = processor;
+    silentGainRef.current = silentGain;
+
+    processor.onaudioprocess = (event) => {
+      const float32 = event.inputBuffer.getChannelData(0);
+      const level = computeSpeechRms(float32);
+      userLevelRef.current = Math.max(userLevelRef.current * 0.5, level);
+
+      // Proper hardware-rate -> 16kHz PCM16 resampling for Android & desktop browsers
+      const pcm16 = downsampleFloat32ToPcm16(float32, inputCtx.sampleRate, GEMINI_LIVE_INPUT_SAMPLE_RATE);
+      const encoded = int16ToBase64(pcm16);
+
+      const vad = vadGateRef.current.update(level, Date.now());
+      if (vad.justActivated) {
+        setSpeechDetected(true);
+        // Direct speech-to-orb activation when hands-free is armed and socket is idle
+        if (handsFreeRef.current && !activeRef.current && !connectingRef.current) {
+          void startLiveRef.current();
+        }
+      } else if (vad.justEnded) {
+        setSpeechDetected(false);
+      }
+
+      const socket = wsRef.current;
+      if (activeRef.current && socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ audio: encoded }));
+      } else if (handsFreeRef.current || connectingRef.current) {
+        // Keep short rolling pre-roll buffer so opening syllables aren't clipped while socket connects
+        preRollRef.current.push(encoded);
+        if (preRollRef.current.length > PRE_ROLL_MAX_CHUNKS) {
+          preRollRef.current.shift();
+        }
+      }
+    };
+
+    source.connect(processor);
+    processor.connect(silentGain);
+    silentGain.connect(inputCtx.destination);
+    ensureLevelTimer();
+  }, [ensureLevelTimer]);
+
   const stop = useCallback(
-    (quiet = false) => {
+    (quiet = false, keepHandsFree = false) => {
       generationRef.current += 1;
       activeRef.current = false;
+      connectingRef.current = false;
       setActive(false);
       setConnecting(false);
       setTranscript('');
+      setToolHint(null);
       stopPlayback();
-      stopCapture();
-      if (levelTimerRef.current) {
-        clearInterval(levelTimerRef.current);
-        levelTimerRef.current = null;
+      closeSocketOnly();
+      if (!keepHandsFree) {
+        handsFreeRef.current = false;
+        setHandsFree(false);
+        stopCapture();
       }
-      const socket = wsRef.current;
-      wsRef.current = null;
-      if (socket && socket.readyState <= WebSocket.OPEN) {
-        try {
-          socket.close(1000, 'Phone live voice stopped');
-        } catch {
-          // ignore
-        }
-      }
+      stopLevelTimerIfIdle();
       publishLevels();
       if (!quiet) onStatus(null);
     },
-    [onStatus, publishLevels, stopCapture, stopPlayback],
+    [closeSocketOnly, onStatus, publishLevels, stopCapture, stopLevelTimerIfIdle, stopPlayback],
   );
 
-  const playAiAudio = useCallback(
-    (base64Audio: string) => {
-      const samples = pcm16Base64ToFloat32(base64Audio);
-      aiLevelRef.current = Math.max(aiLevelRef.current, rmsLevel(samples));
-      if (aiMutedRef.current) return;
-      if (!outputCtxRef.current) {
-        outputCtxRef.current = new AudioContext({ sampleRate: 24000 });
-      }
-      const ctx = outputCtxRef.current;
-      if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
-      const buffer = ctx.createBuffer(1, samples.length, 24000);
-      buffer.getChannelData(0).set(samples);
-      const source = ctx.createBufferSource();
-      source.buffer = buffer;
-      source.connect(ctx.destination);
-      playingRef.current.add(source);
-      source.onended = () => playingRef.current.delete(source);
-      const startAt = Math.max(ctx.currentTime, nextStartRef.current);
-      source.start(startAt);
-      nextStartRef.current = startAt + buffer.duration;
-    },
-    [],
-  );
-
-  const startMic = useCallback(
-    async (generation: number) => {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error('This phone cannot open the microphone for Gemini Live.');
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-      if (generation !== generationRef.current) {
-        stream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      mediaStreamRef.current = stream;
-      const inputCtx = new AudioContext({ sampleRate: 16000 });
-      if (inputCtx.state === 'suspended') await inputCtx.resume().catch(() => {});
-      inputCtxRef.current = inputCtx;
-      const source = inputCtx.createMediaStreamSource(stream);
-      const processor = inputCtx.createScriptProcessor(4096, 1, 1);
-      processorRef.current = processor;
-      processor.onaudioprocess = (event) => {
-        if (generation !== generationRef.current || wsRef.current?.readyState !== WebSocket.OPEN) return;
-        const float32 = event.inputBuffer.getChannelData(0);
-        userLevelRef.current = rmsLevel(float32);
-        const pcm16 = new Int16Array(float32.length);
-        for (let i = 0; i < float32.length; i += 1) {
-          const sample = Math.max(-1, Math.min(1, float32[i]));
-          pcm16[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
-        }
-        const bytes = new Uint8Array(pcm16.buffer);
-        let binary = '';
-        for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
-        wsRef.current.send(JSON.stringify({ audio: btoa(binary) }));
-      };
-      source.connect(processor);
-      processor.connect(inputCtx.destination);
-    },
-    [],
-  );
+  const playAiAudio = useCallback((base64Audio: string) => {
+    const samples = pcm16Base64ToFloat32(base64Audio);
+    aiLevelRef.current = Math.max(aiLevelRef.current, computeSpeechRms(samples));
+    if (aiMutedRef.current) return;
+    if (!outputCtxRef.current) {
+      const AudioCtxCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      outputCtxRef.current = new AudioCtxCtor({ sampleRate: 24000 });
+    }
+    const ctx = outputCtxRef.current;
+    if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+    const buffer = ctx.createBuffer(1, samples.length, 24000);
+    buffer.getChannelData(0).set(samples);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    playingRef.current.add(source);
+    source.onended = () => playingRef.current.delete(source);
+    const startAt = Math.max(ctx.currentTime, nextStartRef.current);
+    source.start(startAt);
+    nextStartRef.current = startAt + buffer.duration;
+  }, []);
 
   const start = useCallback(async () => {
-    if (activeRef.current || connecting) return;
+    if (!enabled || activeRef.current || connectingRef.current) return;
     const generation = ++generationRef.current;
     activeRef.current = true;
+    connectingRef.current = true;
     setActive(true);
     setConnecting(true);
     setTranscript('');
-    aiMutedRef.current = false;
-    setAiMuted(false);
-    onStatus('Starting Gemini Live…');
+    setToolHint(null);
+    const targetLabel = activeTargetRef.current === 'phone' ? 'Phone' : 'PC';
+    onStatus(`Connecting voice (${targetLabel})…`);
 
     try {
-      await startMic(generation);
+      await ensureMicPipeline();
       if (generation !== generationRef.current) return;
 
       const ticketRes = await remoteFetch('/api/remote/sse-ticket', { method: 'POST' });
       const ticketData = (await ticketRes.json()) as { ok?: boolean; ticket?: string; error?: string };
       if (!ticketData.ok || !ticketData.ticket) {
-        throw new Error(ticketData.error || 'Unable to start Gemini Live.');
+        throw new Error(ticketData.error || 'Unable to start voice session.');
       }
       if (generation !== generationRef.current) return;
 
@@ -209,6 +305,17 @@ export function usePhoneLiveVoice({ remoteFetch, onStatus, onError }: UsePhoneLi
       );
       wsRef.current = socket;
 
+      socket.onopen = () => {
+        if (wsRef.current !== socket) return;
+        socket.send(JSON.stringify({ type: 'voice', enabled: true }));
+        socket.send(JSON.stringify({ type: 'output_mute', muted: aiMutedRef.current }));
+        // Flush captured pre-roll audio so speech-activated wake never loses the first word
+        const buffered = preRollRef.current.splice(0, preRollRef.current.length);
+        for (const chunk of buffered) {
+          socket.send(JSON.stringify({ audio: chunk }));
+        }
+      };
+
       socket.onmessage = (event) => {
         if (wsRef.current !== socket) return;
         try {
@@ -216,23 +323,24 @@ export function usePhoneLiveVoice({ remoteFetch, onStatus, onError }: UsePhoneLi
             type?: string;
             message?: string;
             text?: string;
-            data?: string;
+            data?: unknown;
             muted?: boolean;
-            active?: boolean;
             reason?: string;
             name?: string;
             status?: string;
           };
           if (msg.type === 'status') {
+            connectingRef.current = false;
             setConnecting(false);
-            onStatus('Gemini Live is listening. Speak to control this phone.');
-            socket.send(JSON.stringify({ type: 'voice', enabled: true }));
-            socket.send(JSON.stringify({ type: 'output_mute', muted: false }));
+            const label = activeTargetRef.current === 'phone' ? 'Phone' : 'PC';
+            onStatus(`Listening · ${label} & cross-device`);
+          } else if (msg.type === 'control_target' && msg.data && typeof msg.data === 'object') {
+            onControlTarget?.(msg.data as ControlTargetState);
           } else if (msg.type === 'input_transcript' && msg.text) {
             setTranscript(msg.text);
           } else if (msg.type === 'output_transcript' && msg.text) {
             setTranscript(msg.text);
-          } else if (msg.type === 'audio' && msg.data) {
+          } else if (msg.type === 'audio' && typeof msg.data === 'string') {
             playAiAudio(msg.data);
           } else if (msg.type === 'interrupted') {
             stopPlayback();
@@ -242,41 +350,81 @@ export function usePhoneLiveVoice({ remoteFetch, onStatus, onError }: UsePhoneLi
             setAiMuted(muted);
             if (muted) stopPlayback();
           } else if (msg.type === 'tool_status' && msg.status === 'running' && msg.name) {
-            onStatus(`Gemini Live is using ${msg.name}…`);
+            const friendly = msg.name.replace(/_/g, ' ');
+            setToolHint(friendly);
+            onStatus(`Running ${friendly}…`);
           } else if (msg.type === 'tool_status') {
-            onStatus('Gemini Live is listening. Speak to control this phone.');
+            setToolHint(null);
+            const label = activeTargetRef.current === 'phone' ? 'Phone' : 'PC';
+            onStatus(`Listening · ${label}`);
           } else if (msg.type === 'error') {
-            onError(msg.message || 'Gemini Live could not start.');
-            stop(true);
+            onError(msg.message || 'Voice session could not start.');
+            stop(true, false);
           } else if (msg.type === 'idle_timeout' || msg.type === 'aborted' || msg.type === 'yielded') {
-            onStatus(msg.reason || msg.message || 'Gemini Live paused.');
-            stop(true);
+            onStatus(msg.reason || msg.message || 'Voice paused.');
+            stop(true, handsFreeRef.current);
           }
         } catch {
           // Ignore malformed live packets
         }
       };
+
       socket.onerror = () => {
         if (wsRef.current !== socket) return;
-        onError('Gemini Live could not connect. Keep the phone paired and try again.');
-        stop(true);
-      };
-      socket.onclose = () => {
-        if (wsRef.current === socket) stop(true);
+        onError('Voice connection dropped. Tap the orb to reconnect.');
+        stop(true, handsFreeRef.current);
       };
 
-      if (levelTimerRef.current) clearInterval(levelTimerRef.current);
-      levelTimerRef.current = setInterval(() => {
-        aiLevelRef.current *= 0.72;
-        userLevelRef.current *= 0.86;
-        publishLevels();
-      }, 80);
+      socket.onclose = () => {
+        if (wsRef.current === socket) {
+          stop(true, handsFreeRef.current);
+        }
+      };
+
+      ensureLevelTimer();
     } catch (err) {
       if (generation !== generationRef.current) return;
-      onError(err instanceof Error ? err.message : 'Could not start Gemini Live.');
-      stop(true);
+      onError(err instanceof Error ? err.message : 'Could not start voice session.');
+      stop(true, false);
     }
-  }, [connecting, onError, onStatus, playAiAudio, publishLevels, remoteFetch, startMic, stop, stopPlayback]);
+  }, [
+    enabled,
+    ensureLevelTimer,
+    ensureMicPipeline,
+    onControlTarget,
+    onError,
+    onStatus,
+    playAiAudio,
+    remoteFetch,
+    stop,
+    stopPlayback,
+  ]);
+
+  startLiveRef.current = start;
+
+  const enableHandsFree = useCallback(async () => {
+    if (!enabled) return;
+    if (handsFreeRef.current) {
+      handsFreeRef.current = false;
+      setHandsFree(false);
+      if (!activeRef.current) {
+        stopCapture();
+        stopLevelTimerIfIdle();
+      }
+      onStatus(null);
+      return;
+    }
+    try {
+      handsFreeRef.current = true;
+      setHandsFree(true);
+      await ensureMicPipeline();
+      onStatus('Voice wake ready — just speak');
+    } catch (err) {
+      handsFreeRef.current = false;
+      setHandsFree(false);
+      onError(err instanceof Error ? err.message : 'Microphone access blocked.');
+    }
+  }, [enabled, ensureMicPipeline, onError, onStatus, stopCapture, stopLevelTimerIfIdle]);
 
   const toggleAiMute = useCallback(() => {
     const next = !aiMutedRef.current;
@@ -290,7 +438,11 @@ export function usePhoneLiveVoice({ remoteFetch, onStatus, onError }: UsePhoneLi
   }, [publishLevels, stopPlayback]);
 
   useEffect(() => {
-    return () => stop(true);
+    if (!enabled) stop(true, false);
+  }, [enabled, stop]);
+
+  useEffect(() => {
+    return () => stop(true, false);
   }, [stop]);
 
   return {
@@ -298,11 +450,15 @@ export function usePhoneLiveVoice({ remoteFetch, onStatus, onError }: UsePhoneLi
     activeRef,
     connecting,
     aiMuted,
+    handsFree,
+    speechDetected,
     userLevel,
     aiLevel,
     transcript,
+    toolHint,
     start,
     stop,
+    enableHandsFree,
     toggleAiMute,
   };
 }

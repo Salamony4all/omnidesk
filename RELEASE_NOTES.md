@@ -1,3 +1,14 @@
+## OmniDesk MCP v2.0.12
+
+### Seamless PC ⇄ Phone switching, speech-activated Voice Orb, 1–2 step pairing & Android 0.5.12
+
+- **Seamless PC ⇄ Phone switching & full paired control:** Say or type natural device switches in either direction (e.g., *"switch to PC and open Chrome"* or *"open YouTube on my phone"*) without dropping your task. Added a native `switch_control_target` tool for both chat and Gemini Live, and removed mid-task guard friction on paired devices.
+- **Speech-activated Voice Orb & 16 kHz mic resampling:** Resamples 48 kHz / 44.1 kHz Android WebView and desktop microphones to clean 16 kHz PCM without loopback echo, adds adaptive hands-free voice activity detection that wakes the persistent floating Voice Orb as soon as you speak, and syncs live PC/Phone target badges across screens.
+- **Minimal 1–2 step pairing & mobile UX:** Streamlined **Connect → Phone Remote** to a clean 2-step QR flow with collapsible network/tunnel settings and a compact APK card, and simplified the phone remote header to a single row with a direct `PC | Phone` switcher and Controls drawer.
+- **Android 0.5.12 bridge & security fixes:** Fixed UTF-8 byte body reading for Arabic/emoji/Unicode payloads, fixed Accessibility `SET_TEXT` input and node recycling, added `/health`, `/node_action`, and `/key` to the WebView bridge allowlist, tightened WebView origin checks and constant-time token comparison, and wired CI to automatically build and sign both Android APKs alongside Windows installers.
+- **Updater feed:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.12.exe`, and the release attaches `OmniDeskPhone-0.5.12-omni-release.apk` and `OmniDeskPhone-0.5.12-omni-debug.apk`.
+
+### Included from v2.0.11
 ## OmniDesk MCP v2.0.11
 
 ### Phone Home/Back control and safer failure handling (Android 0.5.11)
@@ -104,8 +115,6 @@
 
 ### Minimized window list, release APKs, and updater feed
 
-### Minimized window list, release APKs, and updater feed
-
 - **Minimized windows stay listed:** Desktop inspection that requests windows without the UI tree now uses the Win32 window list, so minimized taskbar apps remain visible.
 - **Android APKs attached by the release workflow:** The v2.0.2 release includes `OmniDeskPhone-0.5.1-omni-release.apk` and `OmniDeskPhone-0.5.1-omni-debug.apk`.
 - **Checksums cover the APKs:** `SHA256SUMS.txt` includes the Windows executables and both APKs.
@@ -154,11 +163,11 @@
 
 ### Update on Windows
 
-**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup. With **Download and Install Updates Automatically** on, the packaged Setup app downloads and installs the update without **Download** or **Restart & Install**. Turn that setting off to use the manual buttons. All settings, encrypted provider keys, pairing, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.9.exe`.
+**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup. With **Download and Install Updates Automatically** on, the packaged Setup app downloads and installs the update without **Download** or **Restart & Install**. Turn that setting off to use the manual buttons. All settings, encrypted provider keys, pairing, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.12.exe`.
 
-**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.9.exe`.
+**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.12.exe`.
 
-**Clean reinstall** — Uninstall OmniDesk MCP, optionally delete `%APPDATA%\OmniDesk MCP\`, then run `OmniDesk-MCP-Setup-2.0.9.exe`. On the phone, uninstall OmniDesk Phone and install `OmniDeskPhone-0.5.9-omni-release.apk`, then pair again.
+**Clean reinstall** — Uninstall OmniDesk MCP, optionally delete `%APPDATA%\OmniDesk MCP\`, then run `OmniDesk-MCP-Setup-2.0.12.exe`. On the phone, uninstall OmniDesk Phone and install `OmniDeskPhone-0.5.12-omni-release.apk`, then pair again.
 
 **Phone app** — OmniDesk Phone downloads a newer APK when one is published. Android still asks for one **UPDATE** tap. A silent phone install is not available.
 

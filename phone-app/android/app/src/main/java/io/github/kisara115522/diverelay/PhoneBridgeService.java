@@ -22,15 +22,16 @@ import okhttp3.Request;
 import okhttp3.RequestBody;
 import okhttp3.Response;
 
-import java.io.BufferedReader;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -171,13 +172,26 @@ public class PhoneBridgeService extends Service {
             this.socket = socket;
         }
 
+        private static final int MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+        private String readAsciiLine(InputStream in) throws IOException {
+            ByteArrayOutputStream line = new ByteArrayOutputStream(128);
+            int b;
+            while ((b = in.read()) != -1) {
+                if (b == '\n') break;
+                if (b != '\r') line.write(b);
+                if (line.size() > 8192) throw new IOException("header line too long");
+            }
+            if (b == -1 && line.size() == 0) return null;
+            return line.toString("ISO-8859-1");
+        }
+
         @Override
         public void run() {
             try (Socket s = socket) {
                 s.setSoTimeout(8000);
-                InputStream in = s.getInputStream();
-                BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-                String requestLine = reader.readLine();
+                BufferedInputStream in = new BufferedInputStream(s.getInputStream());
+                String requestLine = readAsciiLine(in);
                 if (requestLine == null) return;
                 String[] parts = requestLine.split(" ");
                 if (parts.length < 2) return;
@@ -187,35 +201,46 @@ public class PhoneBridgeService extends Service {
                 Map<String, String> headers = new LinkedHashMap<>();
                 int contentLength = 0;
                 String line;
-                while ((line = reader.readLine()) != null && !line.isEmpty()) {
+                while ((line = readAsciiLine(in)) != null && !line.isEmpty()) {
                     int colon = line.indexOf(':');
                     if (colon > 0) {
                         String name = line.substring(0, colon).trim().toLowerCase();
                         String value = line.substring(colon + 1).trim();
                         headers.put(name, value);
                         if (name.equals("content-length")) {
-                            contentLength = Integer.parseInt(value);
+                            try {
+                                contentLength = Integer.parseInt(value);
+                            } catch (NumberFormatException ignored) {
+                                contentLength = -1;
+                            }
                         }
                     }
                 }
 
-                StringBuilder body = new StringBuilder();
-                char[] buf = new char[1024];
-                int remaining = contentLength;
-                while (remaining > 0) {
-                    int read = reader.read(buf, 0, Math.min(buf.length, remaining));
-                    if (read < 0) break;
-                    body.append(buf, 0, read);
-                    remaining -= read;
+                JSONObject response;
+                if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
+                    response = new JSONObject();
+                    put(response, "ok", false);
+                    put(response, "status", 413);
+                    put(response, "error", "payload too large or invalid content-length");
+                } else {
+                    byte[] bodyBytes = new byte[contentLength];
+                    int offset = 0;
+                    while (offset < contentLength) {
+                        int read = in.read(bodyBytes, offset, contentLength - offset);
+                        if (read < 0) break;
+                        offset += read;
+                    }
+                    String bodyStr = new String(bodyBytes, 0, offset, StandardCharsets.UTF_8);
+                    String auth = headers.get("authorization");
+                    response = handle(method, path, bodyStr, auth);
                 }
 
-                String auth = headers.get("authorization");
-                JSONObject response = handle(method, path, body.toString(), auth);
                 byte[] bytes = response.toString().getBytes(StandardCharsets.UTF_8);
                 PrintStream ps = new PrintStream(s.getOutputStream(), false, StandardCharsets.UTF_8);
-                ps.print("HTTP/1.1 " + response.optInt("status", 200) + " OK\r\n");
+                int statusCode = response.optInt("status", 200);
+                ps.print("HTTP/1.1 " + statusCode + (statusCode == 200 ? " OK" : " Error") + "\r\n");
                 ps.print("Content-Type: application/json; charset=utf-8\r\n");
-                ps.print("Access-Control-Allow-Origin: *\r\n");
                 ps.print("Content-Length: " + bytes.length + "\r\n");
                 ps.print("Connection: close\r\n\r\n");
                 ps.write(bytes);
@@ -328,8 +353,11 @@ public class PhoneBridgeService extends Service {
                 if ("POST".equals(method) && path.equals("/launch")) {
                     if (!AutoControlService.isEnabled()) return unavailable(response);
                     String pkg = params.optString("package", "");
-                    put(response, "ok", true);
-                    put(response, "result", AutoControlService.get().launch(pkg));
+                    String result = AutoControlService.get().launch(pkg);
+                    boolean ok = result != null && !result.startsWith("launch_failed") && !"package_missing".equals(result);
+                    put(response, "ok", ok);
+                    put(response, "result", result);
+                    if (!ok) put(response, "error", result);
                     return response;
                 }
                 put(response, "ok", false);
@@ -363,8 +391,12 @@ public class PhoneBridgeService extends Service {
         private boolean authorized(String auth) {
             if (auth == null) return false;
             String token = BridgePrefs.token(PhoneBridgeService.this);
+            if (token == null || token.isEmpty()) return false;
             if (auth.startsWith("Bearer ")) auth = auth.substring(7);
-            return auth.equals(token);
+            return MessageDigest.isEqual(
+                    auth.getBytes(StandardCharsets.UTF_8),
+                    token.getBytes(StandardCharsets.UTF_8)
+            );
         }
     }
 

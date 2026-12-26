@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LiveScreenResolution, LiveScreenStats } from '../../shared/types.ts';
+import {
+  computeSpeechRms,
+  downsampleFloat32ToPcm16,
+  GEMINI_LIVE_INPUT_SAMPLE_RATE,
+  int16ToBase64,
+} from '../../shared/voice-audio.ts';
 
 interface SpeechRecognitionEventLike {
   results: ArrayLike<{
@@ -627,13 +633,15 @@ export function useVoice({
           onStatusMessage('Microphone disconnected. Live Voice stopped.');
         };
       }
-      const inputCtx = new AudioContext({ sampleRate: 16000 });
+      const inputCtx = new AudioContext();
       if (inputCtx.state === 'suspended') {
         await inputCtx.resume().catch(() => {});
       }
       inputAudioCtxRef.current = inputCtx;
       const source = inputCtx.createMediaStreamSource(stream);
-      const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+      const processor = inputCtx.createScriptProcessor(2048, 1, 1);
+      const silentGain = inputCtx.createGain();
+      silentGain.gain.value = 0;
       processorRef.current = processor;
 
       processor.onaudioprocess = (ev) => {
@@ -645,25 +653,21 @@ export function useVoice({
         )
           return;
         const float32 = ev.inputBuffer.getChannelData(0);
-        let energy = 0;
-        const pcm16 = new Int16Array(float32.length);
-        for (let i = 0; i < float32.length; i++) {
-          const s = Math.max(-1, Math.min(1, float32[i]));
-          energy += Math.abs(s);
-          pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-        }
-        if (energy / float32.length > 0.015) {
+        if (computeSpeechRms(float32) > 0.06) {
           remainingRef.current = idleTimeoutRef.current;
           setIdleRemainingSec(idleTimeoutRef.current);
         }
-        const bytes = new Uint8Array(pcm16.buffer);
-        let bin = '';
-        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-        wsRef.current.send(JSON.stringify({ audio: btoa(bin) }));
+        const pcm16 = downsampleFloat32ToPcm16(
+          float32,
+          inputCtx.sampleRate,
+          GEMINI_LIVE_INPUT_SAMPLE_RATE,
+        );
+        wsRef.current.send(JSON.stringify({ audio: int16ToBase64(pcm16) }));
       };
 
       source.connect(processor);
-      processor.connect(inputCtx.destination);
+      processor.connect(silentGain);
+      silentGain.connect(inputCtx.destination);
       if (connected.current && wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: 'voice', enabled: true }));
       }

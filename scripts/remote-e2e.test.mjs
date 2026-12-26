@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
+
+const EXPECTED_VERSION = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')).version;
 
 test(
   'built HTTP server: Phone Remote LAN bridge isolation, pairing, WebRTC signaling, annotations, hard stop & revoke',
@@ -29,11 +31,11 @@ test(
     const port = srv.httpServer.address().port;
     const base = `http://127.0.0.1:${port}`;
 
-    // 1. Bootstrap reports v2.0.5
+    // 1. Bootstrap reports current package version
     const bootRes = await fetch(`${base}/api/bootstrap`);
     const boot = await bootRes.json();
     assert.equal(bootRes.status, 200);
-    assert.equal(boot.version, '2.0.5');
+    assert.equal(boot.version, EXPECTED_VERSION);
     assert.equal(boot.controlTarget?.activeTarget, 'pc');
 
     // 2. Unauthenticated remote endpoints reject with 401
