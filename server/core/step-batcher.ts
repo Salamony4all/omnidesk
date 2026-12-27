@@ -11,6 +11,8 @@ export type BatchableToolName =
   | 'browser_cdp_control'
   | 'clipboard_control'
   | 'compile_ui'
+  | 'android_phone_action'
+  | 'android_phone_screen'
   | 'wait';
 
 export const ALLOWED_BATCH_TOOLS = new Set<string>([
@@ -19,8 +21,37 @@ export const ALLOWED_BATCH_TOOLS = new Set<string>([
   'browser_cdp_control',
   'clipboard_control',
   'compile_ui',
+  'android_phone_action',
+  'android_phone_screen',
   'wait',
 ]);
+
+/**
+ * Returns true when a batch targets only Android phone tools (plus optional waits).
+ */
+export function isPhoneOnlyBatchSteps(steps: ReadonlyArray<{ tool: string }>): boolean {
+  if (!Array.isArray(steps) || steps.length === 0) return false;
+  return (
+    steps.some((s) => s.tool === 'android_phone_action' || s.tool === 'android_phone_screen') &&
+    steps.every(
+      (s) =>
+        s.tool === 'android_phone_action' ||
+        s.tool === 'android_phone_screen' ||
+        s.tool === 'wait',
+    )
+  );
+}
+
+/**
+ * Returns true when raw `run_steps` args describe a phone-only batch.
+ */
+export function isPhoneOnlyRunStepsArgs(args: Record<string, unknown>): boolean {
+  if (!Array.isArray(args.steps) || args.steps.length === 0) return false;
+  const simplified = args.steps
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({ tool: String(item.tool || '').trim() }));
+  return simplified.length === args.steps.length && isPhoneOnlyBatchSteps(simplified);
+}
 
 export interface BatchStepItem {
   tool: BatchableToolName;

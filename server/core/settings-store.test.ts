@@ -17,3 +17,45 @@ test('SettingsStore defaults planToolEnabled to true and persists false', () => 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('SettingsStore persists liveAutoDelegate and sanitizes customAutomations', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnidesk-settings-'));
+  try {
+    const store = new SettingsStore(dir);
+    assert.equal(store.get().voice.liveAutoDelegate, true);
+    assert.deepEqual(store.get().customAutomations, []);
+
+    store.update({
+      voice: { ...store.get().voice, liveAutoDelegate: false },
+      customAutomations: [
+        {
+          id: 'play_yt',
+          name: 'Play YT Music',
+          enabled: true,
+          triggers: ['play music', 'Play Music'],
+          steps: [
+            {
+              id: 's1',
+              kind: 'phone_tap_shortcut',
+              value: 'YT Music',
+              browser: 'brave',
+              fallbackUrl: 'https://music.youtube.com',
+            },
+          ],
+        },
+      ],
+    });
+
+    const reloaded = new SettingsStore(dir).get();
+    assert.equal(reloaded.voice.liveAutoDelegate, false);
+    assert.equal(reloaded.customAutomations?.length, 1);
+    assert.deepEqual(reloaded.customAutomations?.[0].triggers, ['play music']);
+    assert.equal(reloaded.customAutomations?.[0].steps[0].browser, 'brave');
+
+    // Partial update without customAutomations preserves existing automations
+    store.update({ maxSteps: 25 });
+    assert.equal(new SettingsStore(dir).get().customAutomations?.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -198,11 +198,20 @@ export class AndroidBridgeDriver {
     }
   }
 
-  async openUrl(url: string, signal?: AbortSignal): Promise<{ ok: boolean; result?: string; error?: string }> {
+  async openUrl(
+    url: string,
+    browser?: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; result?: string; error?: string }> {
     try {
+      const payload: Record<string, string> = { url };
+      const cleanBrowser = browser?.trim();
+      if (cleanBrowser && cleanBrowser.toLowerCase() !== 'default') {
+        payload.browser = cleanBrowser;
+      }
       const res = await this.call<{ ok?: boolean; result?: string; error?: string }>('/open_url', {
         method: 'POST',
-        body: JSON.stringify({ url }),
+        body: JSON.stringify(payload),
         signal,
         timeoutMs: 5000,
       });
@@ -481,7 +490,8 @@ export class AndroidBridgeDriver {
           if (!url) {
             return { ok: false, action: 'open_url', summary: 'Missing URL', error: 'URL is required.' };
           }
-          const opened = await this.openUrl(url, signal);
+          const browser = input.browser?.trim() || undefined;
+          const opened = await this.openUrl(url, browser, signal);
           if (!opened.ok) {
             return {
               ok: false,
@@ -490,7 +500,8 @@ export class AndroidBridgeDriver {
               error: opened.error || opened.result,
             };
           }
-          return { ok: true, action: 'open_url', summary: `Opened ${url} on phone` };
+          const inBrowser = browser && browser.toLowerCase() !== 'default' ? ` in ${browser}` : '';
+          return { ok: true, action: 'open_url', summary: `Opened ${url}${inBrowser} on phone` };
         }
         case 'wake': {
           const woke = await this.wake(signal);

@@ -11,6 +11,7 @@ import type {
 import { partitionGoogleModels } from '../../shared/google-models.ts';
 import { useProviders } from '../context/ProviderContext.tsx';
 import { ProviderSettings } from './ProviderSettings.tsx';
+import { CustomAutomationsPanel } from './CustomAutomationsPanel.tsx';
 
 interface SettingsViewProps {
   settings: WorkerSettings;
@@ -29,11 +30,12 @@ interface SettingsViewProps {
   initialSection?: SettingsSection;
 }
 
-export type SettingsSection = 'providers' | 'automation' | 'voice' | 'updates';
+export type SettingsSection = 'providers' | 'automation' | 'routines' | 'voice' | 'updates';
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'providers', label: 'Providers & Models' },
   { id: 'automation', label: 'Automation & Safety' },
+  { id: 'routines', label: 'Custom Actions' },
   { id: 'voice', label: 'Voice' },
   { id: 'updates', label: 'Updates & Shell' },
 ];
@@ -80,6 +82,7 @@ export function SettingsView({
     Boolean(settings.voice.liveScreenEnabled),
   );
   const [liveToolControl, setLiveToolControl] = useState(settings.voice.liveToolControl !== false);
+  const [liveAutoDelegate, setLiveAutoDelegate] = useState(settings.voice.liveAutoDelegate !== false);
   const [liveOutputMuted, setLiveOutputMuted] = useState(Boolean(settings.voice.liveOutputMuted));
   const [localAsrEnabled, setLocalAsrEnabled] = useState(Boolean(settings.voice.localAsrEnabled));
   const [localAsrAutoExecute, setLocalAsrAutoExecute] = useState(
@@ -129,6 +132,7 @@ export function SettingsView({
     setLiveScreenDiffThreshold(String(settings.voice.liveScreenDiffThreshold ?? 0.025));
     setLiveScreenEnabled(Boolean(settings.voice.liveScreenEnabled));
     setLiveToolControl(settings.voice.liveToolControl !== false);
+    setLiveAutoDelegate(settings.voice.liveAutoDelegate !== false);
     setLiveOutputMuted(Boolean(settings.voice.liveOutputMuted));
     setLocalAsrEnabled(Boolean(settings.voice.localAsrEnabled));
     setLocalAsrAutoExecute(settings.voice.localAsrAutoExecute !== false);
@@ -204,6 +208,7 @@ export function SettingsView({
         liveScreenDiffThreshold: clampedDiffThreshold,
         liveScreenEnabled,
         liveToolControl,
+        liveAutoDelegate,
         liveOutputMuted,
         localAsrEnabled,
         localAsrAutoExecute,
@@ -256,7 +261,16 @@ export function SettingsView({
         <div className="flex-1 min-w-0 max-w-2xl">
           {section === 'providers' && <ProviderSettings />}
 
-          {section !== 'providers' && (
+          {section === 'routines' && (
+            <CustomAutomationsPanel
+              automations={settings.customAutomations ?? []}
+              onChange={async (next) => {
+                await onSaveSettings({ customAutomations: next });
+              }}
+            />
+          )}
+
+          {section !== 'providers' && section !== 'routines' && (
             <form onSubmit={handleSave} className="space-y-6">
               {section === 'automation' && (
                 <div className="space-y-6">
@@ -805,6 +819,27 @@ export function SettingsView({
                         type="checkbox"
                         checked={liveToolControl}
                         onChange={(e) => setLiveToolControl(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+
+                    <label
+                      htmlFor="voice-live-auto-delegate"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Auto-Delegate Complex or Failed Actions to Picked Model
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Turn off for Direct Live Only mode (lowest latency): Gemini Live executes PC, Phone, batched run_steps, and custom actions directly without auto-escalating failures to the background reasoning model.
+                        </p>
+                      </div>
+                      <input
+                        id="voice-live-auto-delegate"
+                        type="checkbox"
+                        checked={liveAutoDelegate}
+                        onChange={(e) => setLiveAutoDelegate(e.target.checked)}
                         className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
                       />
                     </label>

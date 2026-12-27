@@ -1,3 +1,14 @@
+## OmniDesk MCP v2.0.18
+
+### Custom Action Automations, Direct Live Only Mode, Phone `run_steps` Batching, Specific-Browser URL Opening & Android 0.5.18
+
+- **Custom Action Automations (`Settings → Custom Actions`):** Create instant, zero-delegation voice & chat routines across Phone and PC with 1-click presets (including **Play YT Music (Phone Brave Shortcut)** with automatic Brave URL fallback), an inline multi-step builder/reordering UI, trigger phrase matching across Gemini Live, Text Chat, and Phone Voice, and a 1-click **Run** test button (`POST /api/automations/:id/run`).
+- **Direct Live Only toggle (`Settings → Voice`):** Turn off **Auto-Delegate Complex or Failed Actions to Picked Model** to disable automatic `tryAutoEscalate` failure handoff and keep Gemini Live executing PC, Phone, batched `run_steps`, and custom actions directly with lowest latency.
+- **Phone actions in `run_steps` batching:** Supports `android_phone_action`, `android_phone_screen`, and abortable `wait` steps inside `run_steps` without switching off the phone control lane or triggering desktop screenshots.
+- **Specific-browser URL opening on Android & Windows (`OmniDesk Phone 0.5.18`):** `open_url` accepts an optional `browser` target (`brave`, `chrome`, `edge`, `firefox`, `samsung`, `opera`, or package ID) in `AutoControlService.openUrl` / `POST /open_url` and on Windows PC (`pc_open_url`), falling back safely to the default browser if unavailable.
+- **Updater feed & Android 0.5.18 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.18.exe`, and the release attaches `OmniDeskPhone-0.5.18-omni-release.apk` and `OmniDeskPhone-0.5.18-omni-debug.apk`.
+
+### Included from v2.0.17
 ## OmniDesk MCP v2.0.17
 
 ### Live Voice Auto-Escalation, Full-Screen Android Tap Accuracy, Shortcut Fallback & Android 0.5.17

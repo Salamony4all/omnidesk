@@ -4,6 +4,7 @@ import type { OmniDeskRuntime } from '../core/runtime.ts';
 import type { RemotePairingManager } from './remote-pairing.ts';
 import type { PairedRemoteDevice } from '../../shared/types.ts';
 import { normalizeControlTarget, parsePhoneControlPhrase, swapControlTarget } from '../../shared/phone-control-guard.ts';
+import { matchCustomAutomation } from '../../shared/custom-automations.ts';
 import { resolveAndroidAppPackage } from '../drivers/android-adb-driver.ts';
 import { clearPhoneBridge, setPhoneBridge } from './phone-bridge-registry.ts';
 import { listRemoteAgentModels, selectRemoteAgentModel, selectRemoteLiveModel } from './remote-models.ts';
@@ -787,6 +788,23 @@ export function createRemoteControlRouter(
     }
 
     const spoken = phrase.switchTo ? phrase.remainder : transcript;
+    const savedAutos = runtime.getSettings().customAutomations ?? [];
+    const matchedAuto =
+      matchCustomAutomation(spoken, savedAutos) ?? matchCustomAutomation(transcript, savedAutos);
+    if (matchedAuto) {
+      const autoRes = await runtime.runCustomAutomation(matchedAuto, {
+        source: 'text_chat',
+        actorLabel: `Phone Voice (${req.remoteDevice!.label})`,
+      });
+      res.json({
+        ok: autoRes.ok,
+        handledLocally: true,
+        summary: autoRes.summary,
+        error: autoRes.error,
+        controlTarget: runtime.getControlTargetState(),
+      });
+      return;
+    }
     const targetState = runtime.getControlTargetState();
     const lower = spoken.toLowerCase();
 

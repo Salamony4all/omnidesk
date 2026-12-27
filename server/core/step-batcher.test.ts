@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeStepBatch, MAX_BATCH_STEPS, normalizeRunStepsInput } from './step-batcher.ts';
+import {
+  executeStepBatch,
+  isPhoneOnlyBatchSteps,
+  isPhoneOnlyRunStepsArgs,
+  MAX_BATCH_STEPS,
+  normalizeRunStepsInput,
+} from './step-batcher.ts';
 
 test('normalizeRunStepsInput validates bounds, rejects nesting, and normalizes shorthand args', () => {
   assert.throws(() => normalizeRunStepsInput({ steps: [] }), /non-empty/i);
@@ -143,4 +149,28 @@ test('losing a tab at final verification still returns the completed step record
   assert.equal(result.results[0].status, 'completed');
   assert.equal(result.recovery?.firstUnattemptedStep, null);
   assert.match(result.finalVerification?.observed.summary ?? '', /Original tab closed/);
+});
+
+test('step-batcher allows android phone tools and detects phone-only batches', () => {
+  const rawArgs = {
+    steps: [
+      { tool: 'android_phone_action', args: { action: 'open_url', url: 'https://music.youtube.com', browser: 'brave' } },
+      { tool: 'wait', wait_ms: 400 },
+      { tool: 'android_phone_screen', args: { query: 'play' } },
+    ],
+  };
+  const normalized = normalizeRunStepsInput(rawArgs);
+  assert.equal(normalized.steps.length, 3);
+  assert.equal(normalized.steps[0].tool, 'android_phone_action');
+  assert.equal(normalized.steps[0].args.browser, 'brave');
+  assert.equal(isPhoneOnlyBatchSteps(normalized.steps), true);
+  assert.equal(isPhoneOnlyRunStepsArgs(rawArgs), true);
+
+  const mixed = {
+    steps: [
+      { tool: 'android_phone_action', args: { action: 'wake' } },
+      { tool: 'desktop_action', args: { action: 'launch_app', text: 'notepad' } },
+    ],
+  };
+  assert.equal(isPhoneOnlyRunStepsArgs(mixed), false);
 });

@@ -1073,13 +1073,69 @@ public class AutoControlService extends AccessibilityService {
         }
     }
 
+    private String resolveBrowserPackage(String hint) {
+        if (hint == null) return null;
+        String clean = hint.trim().toLowerCase(Locale.ROOT);
+        if (clean.isEmpty() || "default".equals(clean)) return null;
+        switch (clean) {
+            case "brave":
+                return "com.brave.browser";
+            case "chrome":
+            case "google chrome":
+                return "com.android.chrome";
+            case "firefox":
+            case "mozilla firefox":
+                return "org.mozilla.firefox";
+            case "edge":
+            case "microsoft edge":
+                return "com.microsoft.emmx";
+            case "opera":
+                return "com.opera.browser";
+            case "samsung":
+            case "samsung internet":
+                return "com.sec.android.app.sbrowser";
+            case "duckduckgo":
+                return "com.duckduckgo.mobile.android";
+            case "vivaldi":
+                return "com.vivaldi.browser";
+            default:
+                break;
+        }
+        if (clean.contains(".")) {
+            return hint.trim();
+        }
+        try {
+            PackageManager pm = getPackageManager();
+            Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> apps = pm.queryIntentActivities(q, 0);
+            String prefixPkg = null;
+            String containsPkg = null;
+            for (ResolveInfo info : apps) {
+                if (info == null || info.activityInfo == null) continue;
+                String pkg = info.activityInfo.packageName;
+                String label = String.valueOf(info.loadLabel(pm)).trim().toLowerCase(Locale.ROOT);
+                if (label.equals(clean)) return pkg;
+                if (prefixPkg == null && label.startsWith(clean)) prefixPkg = pkg;
+                if (containsPkg == null && label.contains(clean)) containsPkg = pkg;
+            }
+            return prefixPkg != null ? prefixPkg : containsPkg;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     public String openUrl(String rawUrl) {
+        return openUrl(rawUrl, null);
+    }
+
+    public String openUrl(String rawUrl, String browserHint) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) return "empty_url";
         ensureScreenAwake();
         String url = rawUrl.trim();
         String lower = url.toLowerCase(Locale.ROOT);
         try {
             Intent intent;
+            boolean isWebUrl = false;
             if (lower.startsWith("settings:")) {
                 String page = lower.substring("settings:".length()).trim();
                 switch (page) {
@@ -1105,16 +1161,32 @@ public class AutoControlService extends AccessibilityService {
                         intent = new Intent(Settings.ACTION_SETTINGS);
                         break;
                 }
-            } else if (lower.startsWith("http://") || lower.startsWith("https://")
-                    || lower.startsWith("tel:") || lower.startsWith("mailto:")
+            } else if (lower.startsWith("http://") || lower.startsWith("https://")) {
+                intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                isWebUrl = true;
+            } else if (lower.startsWith("tel:") || lower.startsWith("mailto:")
                     || lower.startsWith("geo:")) {
                 intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             } else {
                 return "unsupported_url_scheme";
             }
+
+            String usedBrowserPkg = null;
+            if (isWebUrl && browserHint != null && !browserHint.trim().isEmpty()) {
+                String resolvedPkg = resolveBrowserPackage(browserHint);
+                if (resolvedPkg != null && !resolvedPkg.isEmpty()) {
+                    intent.setPackage(resolvedPkg);
+                    if (getPackageManager().resolveActivity(intent, 0) != null) {
+                        usedBrowserPkg = resolvedPkg;
+                    } else {
+                        intent.setPackage(null);
+                    }
+                }
+            }
+
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
-            return "opened";
+            return usedBrowserPkg != null ? "opened_in:" + usedBrowserPkg : "opened";
         } catch (Exception e) {
             return "open_failed: " + e.getMessage();
         }

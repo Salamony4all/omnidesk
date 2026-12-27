@@ -499,6 +499,7 @@ export interface AndroidPhoneActionInput {
   durationMs?: number;
   text?: string;
   url?: string;
+  browser?: string;
   pressEnter?: boolean;
   append?: boolean;
   key?: AndroidPhoneKey;
@@ -578,10 +579,47 @@ export interface VoiceSettings {
   liveScreenResolution?: LiveScreenResolution;
   liveScreenDiffThreshold?: number;
   liveToolControl?: boolean;
+  liveAutoDelegate?: boolean;
   liveOutputMuted?: boolean;
   localAsrEnabled?: boolean;
   localAsrModelId?: LocalAsrModelId;
   localAsrAutoExecute?: boolean;
+}
+
+export type CustomAutomationStepKind =
+  | 'phone_tap_shortcut'
+  | 'phone_launch_app'
+  | 'phone_open_url'
+  | 'phone_tap'
+  | 'phone_type'
+  | 'phone_key'
+  | 'phone_scroll'
+  | 'pc_launch_app'
+  | 'pc_open_url'
+  | 'pc_hotkey'
+  | 'pc_command'
+  | 'wait';
+
+export interface CustomAutomationStep {
+  id: string;
+  kind: CustomAutomationStepKind;
+  value?: string;
+  url?: string;
+  browser?: string;
+  fallbackUrl?: string;
+  x?: number;
+  y?: number;
+  direction?: 'up' | 'down' | 'left' | 'right';
+  waitMs?: number;
+  pressEnter?: boolean;
+}
+
+export interface CustomAutomation {
+  id: string;
+  name: string;
+  enabled: boolean;
+  triggers: string[];
+  steps: CustomAutomationStep[];
 }
 
 export interface UpdatePreferences {
@@ -615,6 +653,7 @@ export interface WorkerSettings {
     /** When false, the run_plan tool is still advertised but returns a disabled result. */
     planToolEnabled?: boolean;
   allowedLocalhostPorts: number[];
+  customAutomations?: CustomAutomation[];
   voice: VoiceSettings;
   updates: UpdatePreferences;
   keyStatus: {

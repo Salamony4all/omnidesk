@@ -781,4 +781,119 @@ test('live voice auto-escalates package_missing and repeated blind taps to deleg
   assert.equal(toolPayloads[2].functionResponses[0].response.escalatedTo, 'delegate_phone_task');
 });
 
+test('Direct Live Only mode disables auto-escalation and custom automations trigger immediately', async (t) => {
+  const decls = buildLiveFunctionDeclarations();
+  const names = new Set(decls.map((d) => d.name));
+  assert.ok(names.has('run_custom_automation'));
+  const phoneDecl = decls.find((d) => d.name === 'android_phone_action');
+  assert.ok(phoneDecl?.parameters?.properties?.browser);
+
+  const instruction = buildLiveSystemInstruction('phone', 'gemini-4-helium', {
+    autoDelegate: false,
+    customAutomations: [
+      {
+        id: 'yt_music',
+        name: 'Play YT Music',
+        enabled: true,
+        triggers: ['play music'],
+        steps: [{ id: 's1', kind: 'phone_tap_shortcut', value: 'YT Music', browser: 'brave' }],
+      },
+    ],
+  });
+  assert.match(instruction, /DIRECT LIVE ONLY/i);
+  assert.match(instruction, /DO NOT call delegate_phone_task/i);
+  assert.match(instruction, /Play YT Music/);
+
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    send() {},
+    close() {
+      this.readyState = 3;
+      socket.emit('close');
+    },
+  });
+  t.after(() => socket.close());
+
+  const executedTools: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const toolPayloads: any[] = [];
+  const sentTexts: string[] = [];
+  let invoke!: (message: LiveServerMessage) => void;
+
+  const runtime = {
+    arbiter,
+    getSettings: () => ({
+      voice: {
+        liveModel: 'test',
+        idleTimeoutSec: 60,
+        liveToolControl: true,
+        liveAutoDelegate: false,
+        liveOutputMuted: true,
+      },
+      customAutomations: [
+        {
+          id: 'yt_music',
+          name: 'Play YT Music',
+          enabled: true,
+          triggers: ['play music'],
+          steps: [{ id: 's1', kind: 'phone_tap_shortcut', value: 'YT Music', browser: 'brave' }],
+        },
+      ],
+    }),
+    windowsDriver: { getRuntimeMode: () => 'windows-host', hasNativeCaptureProvider: () => false },
+    pushSystemMessage() {},
+    pushVoiceTranscript() {},
+    executeTool: async (name: string, args: Record<string, unknown>) => {
+      executedTools.push({ name, args });
+      if (name === 'android_phone_action') {
+        return { ok: false, error: 'package_missing' };
+      }
+      if (name === 'run_custom_automation') {
+        return { ok: true, summary: 'Opened home-screen shortcut "YT Music"' };
+      }
+      return { ok: true };
+    },
+  } as unknown as OmniDeskRuntime;
+
+  const ai = {
+    live: {
+      connect: async ({ callbacks }: any) => {
+        invoke = callbacks.onmessage;
+        return {
+          close() {},
+          sendToolResponse(payload: any) {
+            toolPayloads.push(payload);
+          },
+          sendRealtimeInput(input: any) {
+            if (typeof input?.text === 'string') sentTexts.push(input.text);
+          },
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai);
+  socket.emit('message', JSON.stringify({ type: 'voice', enabled: true }));
+
+  // Custom automation fires immediately when user text matches trigger phrase
+  socket.emit('message', JSON.stringify({ type: 'text', text: 'Hey Omni, play music' }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(executedTools.filter((e) => e.name === 'run_custom_automation').length, 1);
+  assert.ok(sentTexts.some((txt) => /already executed/i.test(txt)));
+
+  // With liveAutoDelegate=false, package_missing does NOT escalate to delegate_phone_task
+  executedTools.length = 0;
+  socket.emit('message', JSON.stringify({ type: 'text', text: 'Open Missing App' }));
+  invoke({
+    toolCall: {
+      functionCalls: [{ id: 'p_direct', name: 'android_phone_action', args: { action: 'launch_app', package_name: 'Missing App' } }],
+    },
+  } as unknown as LiveServerMessage);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(executedTools.filter((e) => e.name === 'delegate_phone_task').length, 0);
+  assert.equal(toolPayloads[0].functionResponses[0].response.ok, false);
+  assert.equal(toolPayloads[0].functionResponses[0].response.escalatedTo, undefined);
+});
+
 

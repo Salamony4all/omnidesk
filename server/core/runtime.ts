@@ -13,6 +13,7 @@ import type {
   ControllerSource,
   ControlTarget,
   ControlTargetState,
+  CustomAutomation,
   ExpectationSpec,
   HostOperatingMode,
   LiveActionStep,
@@ -30,6 +31,11 @@ import {
   normalizeControlTarget,
   parsePhoneControlPhrase,
 } from '../../shared/phone-control-guard.ts';
+import {
+  findCustomAutomationByNameOrId,
+  isPhoneOnlyAutomation,
+  matchCustomAutomation,
+} from '../../shared/custom-automations.ts';
 import {
   findProtectedRectHit,
   normalizePointToOverlaySpace,
@@ -87,7 +93,12 @@ import {
   shouldTriggerStartupUpdateCheck,
   type GitHubReleaseRecord,
 } from './updater-utils.ts';
-import { executeStepBatch, normalizeRunStepsInput } from './step-batcher.ts';
+import {
+  executeStepBatch,
+  isPhoneOnlyBatchSteps,
+  isPhoneOnlyRunStepsArgs,
+  normalizeRunStepsInput,
+} from './step-batcher.ts';
 import {
   executePlanWith,
   normalizePlanInput,
@@ -124,7 +135,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.17';
+export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.18';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -244,7 +255,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.17 — Live Voice tool-output preservation & auto-escalation to your picked model, Home-screen shortcut fallback, list_apps search filtering, full-screen Android display metrics for accurate taps, and Android 0.5.17.',
+        'OmniDesk MCP v2.0.18 — Custom Action Automations (Voice & Chat routines with presets), Direct Live Only mode toggle, Phone actions inside run_steps batching, specific-browser URL opening on Android & Windows PC, and Android 0.5.18.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -1429,14 +1440,29 @@ export class OmniDeskRuntime extends EventEmitter {
       toolName === 'inspect_element' &&
       typeof args.snapshot_id === 'string' &&
       args.snapshot_id.startsWith('psnap_');
+    const isPhoneOnlyBatch = toolName === 'run_steps' && isPhoneOnlyRunStepsArgs(args);
+    const customAutoTarget =
+      toolName === 'run_custom_automation'
+        ? findCustomAutomationByNameOrId(
+            String(args.id || args.name || ''),
+            this.getSettings().customAutomations ?? [],
+          )
+        : null;
+    const isPhoneOnlyCustomAuto = Boolean(
+      customAutoTarget && isPhoneOnlyAutomation(customAutoTarget),
+    );
+    const skipAutoSwitchToPc =
+      phoneSnapshotInspect || isPhoneOnlyBatch || isPhoneOnlyCustomAuto || toolName === 'run_custom_automation';
     // Seamlessly auto-switch target instead of blocking cross-device tasks
-    if (this.activeControlTarget === 'phone' && isPcControlTool(toolName) && !phoneSnapshotInspect) {
+    if (this.activeControlTarget === 'phone' && isPcControlTool(toolName) && !skipAutoSwitchToPc) {
       this.setControlTarget('pc', 'system');
     } else if (
       this.activeControlTarget === 'pc' &&
       (toolName === 'android_phone_action' ||
         toolName === 'android_phone_screen' ||
-        toolName === 'delegate_phone_task')
+        toolName === 'delegate_phone_task' ||
+        isPhoneOnlyBatch ||
+        isPhoneOnlyCustomAuto)
     ) {
       this.setControlTarget('phone', 'system');
     }
@@ -1447,7 +1473,8 @@ export class OmniDeskRuntime extends EventEmitter {
         typeof args.action === 'string' &&
         FOREGROUND_DESKTOP_ACTIONS.has(args.action));
 
-    const isPhoneTool = this.isPhoneControlTool(toolName);
+    const isPhoneTool =
+      this.isPhoneControlTool(toolName) || isPhoneOnlyBatch || isPhoneOnlyCustomAuto;
     const lock = this.arbiter.acquire({
       source: ctx.source,
       hostName: ctx.hostName,
@@ -1986,18 +2013,39 @@ export class OmniDeskRuntime extends EventEmitter {
         }
         case 'run_steps': {
           const normalizedBatch = normalizeRunStepsInput(args);
+          const phoneOnly = isPhoneOnlyBatchSteps(normalizedBatch.steps);
           const browserOnly =
+            !phoneOnly &&
             normalizedBatch.steps.some((s) => s.tool === 'browser_cdp_control') &&
             normalizedBatch.steps.every((s) => s.tool === 'browser_cdp_control' || s.tool === 'wait');
           const batchSummary = await executeStepBatch({
             input: normalizedBatch,
             signal: lock.signal,
             executeStep: async (step) => {
-              const targetTool = step.tool === 'wait' ? 'desktop_action' : step.tool;
-              const stepArgs: Record<string, unknown> =
-                step.tool === 'wait'
-                  ? { action: 'wait', wait_ms: Number(step.args.wait_ms) || 500 }
-                  : { ...step.args };
+              if (step.tool === 'wait') {
+                const waitMs = Math.min(Math.max(Math.round(Number(step.args.wait_ms) || 500), 10), 15_000);
+                await new Promise<void>((resolve, reject) => {
+                  if (lock.signal.aborted) {
+                    reject(lock.signal.reason || new Error('Aborted'));
+                    return;
+                  }
+                  const timer = setTimeout(() => {
+                    lock.signal.removeEventListener('abort', onAbort);
+                    resolve();
+                  }, waitMs);
+                  const onAbort = () => {
+                    clearTimeout(timer);
+                    reject(lock.signal.reason || new Error('Aborted'));
+                  };
+                  lock.signal.addEventListener('abort', onAbort, { once: true });
+                });
+                return {
+                  ok: true,
+                  summary: step.label || `Waited ${waitMs}ms`,
+                };
+              }
+              const targetTool = step.tool;
+              const stepArgs: Record<string, unknown> = { ...step.args };
               if (targetTool === 'desktop_action') {
                 stepArgs._skipPostSnapshot = true;
               }
@@ -2046,8 +2094,13 @@ export class OmniDeskRuntime extends EventEmitter {
             verification = batchSummary.finalVerification;
           }
 
-          // Browser-only batches need no unrelated desktop capture.
-          if (!browserOnly && this.windowsDriver.getRuntimeMode() !== 'unix-host' && !lock.signal.aborted) {
+          // Browser-only and phone-only batches need no unrelated desktop capture.
+          if (
+            !browserOnly &&
+            !phoneOnly &&
+            this.windowsDriver.getRuntimeMode() !== 'unix-host' &&
+            !lock.signal.aborted
+          ) {
             try {
               const finalSnap = await this.windowsDriver.getDesktopState({
                 include_ui_tree: true,
@@ -2061,8 +2114,8 @@ export class OmniDeskRuntime extends EventEmitter {
           }
 
           result = batchSummary;
-                    break;
-                  }
+          break;
+        }
                   case 'run_plan': {
                             result = await this.executePlanTool(
                               args as Record<string, unknown>,
@@ -2281,6 +2334,10 @@ export class OmniDeskRuntime extends EventEmitter {
                   ? args.direction
                   : undefined,
               url: typeof args.url === 'string' ? args.url : undefined,
+              browser:
+                typeof args.browser === 'string' && args.browser.trim()
+                  ? args.browser.trim()
+                  : undefined,
               pressEnter: args.press_enter === true || args.pressEnter === true,
               append: args.append === true,
               durationMs:
@@ -2317,80 +2374,24 @@ export class OmniDeskRuntime extends EventEmitter {
               /package_missing/i.test(actionResult.error || actionResult.summary || '') &&
               (getPhoneBridge() || getPhoneBridgeRelay())
             ) {
-              const findShortcut = (snap: PhoneCompiledSnapshot | null | undefined) => {
-                if (!snap) return null;
-                const direct = findPhoneElement(snap, rawLaunchTarget);
-                if (direct) return direct;
-                const tokens = rawLaunchTarget
-                  .toLowerCase()
-                  .split(/\s+/)
-                  .filter((t) => t.length >= 2);
-                if (tokens.length === 0) return null;
-                return (
-                  snap.elements.find((el) => {
-                    const hay = `${el.name} ${el.rawName}`.toLowerCase();
-                    return tokens.every((tok) => hay.includes(tok));
-                  }) ?? null
-                );
-              };
-
-              await this.observePhoneScreen({});
-              let shortcut = findShortcut(this.phoneSnapshots.getLast());
-              if (!shortcut) {
-                await this.executeAndroidPhoneAction(
-                  { action: 'key', key: 'HOME' },
-                  ctx.hostName || ctx.source,
-                  lock.signal,
-                  ctx.policyOverride,
-                );
-                await new Promise((r) => setTimeout(r, 400));
-                await this.observePhoneScreen({});
-                shortcut = findShortcut(this.phoneSnapshots.getLast());
-              }
-              if (shortcut) {
-                const bridgeDriver = new AndroidBridgeDriver();
-                const nodeClick = await bridgeDriver.performNodeAction(
-                  {
-                    action: 'click',
-                    name: shortcut.rawName,
-                    className: shortcut.className,
-                    x: shortcut.bounds.x,
-                    y: shortcut.bounds.y,
-                  },
-                  lock.signal,
-                );
-                if (nodeClick.ok) {
-                  this.interruptedActions.clear();
-                  result = {
-                    ok: true,
-                    action: 'launch_app',
-                    summary: `Opened home-screen shortcut "${shortcut.rawName || rawLaunchTarget}"`,
-                    element_id: shortcut.element_id,
-                    snapshot_id: shortcut.snapshot_id,
-                    fallback: 'home_shortcut_tap',
-                    execution_status: 'dispatched',
-                  };
-                  break;
-                }
-                const tapRes = await this.executeAndroidPhoneAction(
-                  { action: 'tap', x: shortcut.x, y: shortcut.y },
-                  ctx.hostName || ctx.source,
-                  lock.signal,
-                  ctx.policyOverride,
-                );
-                if (tapRes.ok) {
-                  this.interruptedActions.clear();
-                  result = {
-                    ok: true,
-                    action: 'launch_app',
-                    summary: `Opened home-screen shortcut "${shortcut.rawName || rawLaunchTarget}"`,
-                    element_id: shortcut.element_id,
-                    snapshot_id: shortcut.snapshot_id,
-                    fallback: 'home_shortcut_tap',
-                    execution_status: 'dispatched',
-                  };
-                  break;
-                }
+              const shortcutHit = await this.tapPhoneHomeShortcut(
+                rawLaunchTarget,
+                ctx.hostName || ctx.source,
+                lock.signal,
+                ctx.policyOverride,
+              );
+              if (shortcutHit.ok) {
+                this.interruptedActions.clear();
+                result = {
+                  ok: true,
+                  action: 'launch_app',
+                  summary: shortcutHit.summary,
+                  element_id: shortcutHit.element_id,
+                  snapshot_id: shortcutHit.snapshot_id,
+                  fallback: 'home_shortcut_tap',
+                  execution_status: 'dispatched',
+                };
+                break;
               }
             }
             // The bridge explicitly reported failure, so nothing was applied: do not block later actions.
@@ -2513,6 +2514,30 @@ export class OmniDeskRuntime extends EventEmitter {
           result = this.sessionStore.recallCompactedContext(undefined, {
             offset: typeof args.offset === 'number' ? args.offset : 0,
             limit: typeof args.limit === 'number' ? args.limit : 6,
+          });
+          break;
+        }
+        case 'run_custom_automation': {
+          const allAutos = this.getSettings().customAutomations ?? [];
+          const query = String(args.id || args.name || '').trim();
+          const matched = findCustomAutomationByNameOrId(query, allAutos);
+          if (!matched) {
+            result = {
+              ok: false,
+              error: `No enabled custom automation matching "${query}".`,
+              available: allAutos.filter((a) => a.enabled).map((a) => ({
+                id: a.id,
+                name: a.name,
+                triggers: a.triggers,
+              })),
+            };
+            break;
+          }
+          result = await this.runCustomAutomation(matched, {
+            source: ctx.source,
+            actorLabel: ctx.hostName || ctx.source,
+            parentTaskId: lock.taskId,
+            policyOverride: ctx.policyOverride,
           });
           break;
         }
@@ -2666,6 +2691,413 @@ export class OmniDeskRuntime extends EventEmitter {
       },
     });
     throw new Error(reason);
+  }
+
+  private async tapPhoneHomeShortcut(
+    labelQuery: string,
+    actorLabel: string,
+    signal?: AbortSignal,
+    policyOverride?: SafetyPolicy,
+  ): Promise<{
+    ok: boolean;
+    summary: string;
+    element_id?: string;
+    snapshot_id?: string;
+    error?: string;
+  }> {
+    const clean = labelQuery.trim();
+    if (!clean) {
+      return { ok: false, summary: 'Missing shortcut label', error: 'Shortcut label is required.' };
+    }
+    const findShortcut = (snap: PhoneCompiledSnapshot | null | undefined) => {
+      if (!snap) return null;
+      const direct = findPhoneElement(snap, clean);
+      if (direct) return direct;
+      const tokens = clean
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((t) => t.length >= 2);
+      if (tokens.length === 0) return null;
+      return (
+        snap.elements.find((el) => {
+          const hay = `${el.name} ${el.rawName}`.toLowerCase();
+          return tokens.every((tok) => hay.includes(tok));
+        }) ?? null
+      );
+    };
+
+    try {
+      await this.observePhoneScreen({});
+      let shortcut = findShortcut(this.phoneSnapshots.getLast());
+      if (!shortcut) {
+        await this.executeAndroidPhoneAction(
+          { action: 'key', key: 'HOME' },
+          actorLabel,
+          signal,
+          policyOverride,
+        );
+        await new Promise((r) => setTimeout(r, 400));
+        await this.observePhoneScreen({});
+        shortcut = findShortcut(this.phoneSnapshots.getLast());
+      }
+      if (!shortcut) {
+        return {
+          ok: false,
+          summary: `Home-screen shortcut "${clean}" not found`,
+          error: `Could not find a shortcut labeled "${clean}" on the phone screen or Home screen.`,
+        };
+      }
+      if (getPhoneBridge() || getPhoneBridgeRelay()) {
+        const bridgeDriver = new AndroidBridgeDriver();
+        const nodeClick = await bridgeDriver.performNodeAction(
+          {
+            action: 'click',
+            name: shortcut.rawName,
+            className: shortcut.className,
+            x: shortcut.bounds.x,
+            y: shortcut.bounds.y,
+          },
+          signal,
+        );
+        if (nodeClick.ok) {
+          return {
+            ok: true,
+            summary: `Opened home-screen shortcut "${shortcut.rawName || clean}"`,
+            element_id: shortcut.element_id,
+            snapshot_id: shortcut.snapshot_id,
+          };
+        }
+      }
+      const tapRes = await this.executeAndroidPhoneAction(
+        { action: 'tap', x: shortcut.x, y: shortcut.y },
+        actorLabel,
+        signal,
+        policyOverride,
+      );
+      if (tapRes.ok) {
+        return {
+          ok: true,
+          summary: `Opened home-screen shortcut "${shortcut.rawName || clean}"`,
+          element_id: shortcut.element_id,
+          snapshot_id: shortcut.snapshot_id,
+        };
+      }
+      return {
+        ok: false,
+        summary: `Failed to tap shortcut "${clean}"`,
+        error: tapRes.error || tapRes.summary,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        summary: `Failed to open shortcut "${clean}"`,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /**
+   * Executes a user-defined custom automation directly across Phone and/or PC
+   * without calling an LLM planning loop.
+   */
+  async runCustomAutomation(
+    automation: CustomAutomation,
+    options: {
+      source: 'live_voice' | 'text_chat' | 'mcp_host';
+      actorLabel?: string;
+      parentTaskId?: string;
+      policyOverride?: SafetyPolicy;
+    },
+  ): Promise<{
+    ok: boolean;
+    automationId: string;
+    name: string;
+    summary: string;
+    error?: string;
+    stepResults: Array<{ stepId: string; kind: string; ok: boolean; summary: string; error?: string }>;
+  }> {
+    const phoneOnly = isPhoneOnlyAutomation(automation);
+    const actorLabel = options.actorLabel || 'Custom Action';
+    const ownLock = options.parentTaskId
+      ? null
+      : this.arbiter.acquire({
+          source: options.source,
+          hostName: actorLabel,
+          taskGoal: `Custom action: ${automation.name}`,
+          requiresForeground: false,
+          device: phoneOnly ? 'phone' : 'pc',
+        });
+    const taskId = options.parentTaskId ?? ownLock!.taskId;
+    const signal = ownLock?.signal;
+
+    const liveActionId = `auto_${crypto.randomUUID().slice(0, 8)}`;
+    const startedAt = new Date().toISOString();
+    const startMs = Date.now();
+    this.recordLiveAction({
+      id: liveActionId,
+      toolName: 'run_custom_automation',
+      label: `Running "${automation.name}"`,
+      status: 'running',
+      device: phoneOnly ? 'phone' : 'pc',
+      startedAt,
+    });
+
+    const stepResults: Array<{ stepId: string; kind: string; ok: boolean; summary: string; error?: string }> = [];
+    let failedError: string | undefined;
+
+    const sleepAbortable = async (ms: number) => {
+      const clamped = Math.min(Math.max(Math.round(ms) || 500, 50), 30_000);
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason || new Error('Aborted'));
+          return;
+        }
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, clamped);
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(signal?.reason || new Error('Aborted'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+    };
+
+    try {
+      for (const step of automation.steps) {
+        signal?.throwIfAborted();
+        if (step.kind === 'wait') {
+          const waitMs = Math.min(Math.max(Math.round(step.waitMs ?? 500), 50), 30_000);
+          await sleepAbortable(waitMs);
+          stepResults.push({ stepId: step.id, kind: step.kind, ok: true, summary: `Waited ${waitMs}ms` });
+          continue;
+        }
+
+        if (step.kind === 'phone_tap_shortcut') {
+          this.setControlTarget('phone', 'system');
+          const label = step.value?.trim() || '';
+          const hit = await this.tapPhoneHomeShortcut(label, actorLabel, signal, options.policyOverride);
+          if (hit.ok) {
+            stepResults.push({ stepId: step.id, kind: step.kind, ok: true, summary: hit.summary });
+            continue;
+          }
+          if (step.fallbackUrl?.trim()) {
+            const fbRes = await this.executeAndroidPhoneAction(
+              { action: 'open_url', url: step.fallbackUrl.trim(), browser: step.browser?.trim() || undefined },
+              actorLabel,
+              signal,
+              options.policyOverride,
+            );
+            stepResults.push({
+              stepId: step.id,
+              kind: step.kind,
+              ok: fbRes.ok,
+              summary: fbRes.ok
+                ? `Shortcut "${label}" not visible; ${fbRes.summary}`
+                : fbRes.summary,
+              ...(fbRes.error ? { error: fbRes.error } : {}),
+            });
+            if (!fbRes.ok) {
+              failedError = fbRes.error || fbRes.summary;
+              break;
+            }
+            continue;
+          }
+          stepResults.push({
+            stepId: step.id,
+            kind: step.kind,
+            ok: false,
+            summary: hit.summary,
+            error: hit.error,
+          });
+          failedError = hit.error || hit.summary;
+          break;
+        }
+
+        if (step.kind === 'pc_open_url') {
+          this.setControlTarget('pc', 'system');
+          const url = (step.url || step.value || '').trim();
+          const opened = await this.windowsDriver.openUrlInBrowser(url, step.browser);
+          stepResults.push({
+            stepId: step.id,
+            kind: step.kind,
+            ok: opened.ok,
+            summary: opened.summary,
+            ...(opened.error ? { error: opened.error } : {}),
+          });
+          if (!opened.ok) {
+            failedError = opened.error || opened.summary;
+            break;
+          }
+          continue;
+        }
+
+        const childCtx: ToolExecutionContext = {
+          source: options.source,
+          hostName: actorLabel,
+          parentTaskId: taskId,
+          policyOverride: options.policyOverride,
+        };
+
+        let toolRes: Record<string, unknown> | undefined;
+        switch (step.kind) {
+          case 'phone_launch_app':
+            toolRes = (await this.executeTool(
+              'android_phone_action',
+              { action: 'launch_app', package_name: step.value || '', text: step.value || '' },
+              childCtx,
+            )) as Record<string, unknown>;
+            break;
+          case 'phone_open_url':
+            toolRes = (await this.executeTool(
+              'android_phone_action',
+              {
+                action: 'open_url',
+                url: (step.url || step.value || '').trim(),
+                ...(step.browser ? { browser: step.browser } : {}),
+              },
+              childCtx,
+            )) as Record<string, unknown>;
+            break;
+          case 'phone_tap':
+            toolRes = (await this.executeTool(
+              'android_phone_action',
+              {
+                action: 'tap',
+                ...(step.value ? { label: step.value } : {}),
+                ...(typeof step.x === 'number' ? { x: step.x } : {}),
+                ...(typeof step.y === 'number' ? { y: step.y } : {}),
+              },
+              childCtx,
+            )) as Record<string, unknown>;
+            break;
+          case 'phone_type':
+            toolRes = (await this.executeTool(
+              'android_phone_action',
+              {
+                action: 'type',
+                text: step.value || '',
+                press_enter: step.pressEnter === true,
+              },
+              childCtx,
+            )) as Record<string, unknown>;
+            break;
+          case 'phone_key':
+            toolRes = (await this.executeTool(
+              'android_phone_action',
+              { action: 'key', key: step.value || 'HOME' },
+              childCtx,
+            )) as Record<string, unknown>;
+            break;
+          case 'phone_scroll':
+            toolRes = (await this.executeTool(
+              'android_phone_action',
+              { action: 'scroll', direction: step.direction || 'down' },
+              childCtx,
+            )) as Record<string, unknown>;
+            break;
+          case 'pc_launch_app':
+            toolRes = (await this.executeTool(
+              'desktop_action',
+              { action: 'launch_app', text: step.value || '' },
+              childCtx,
+            )) as Record<string, unknown>;
+            break;
+          case 'pc_hotkey':
+            toolRes = (await this.executeTool(
+              'desktop_action',
+              { action: 'hotkey', keys: step.value || '' },
+              childCtx,
+            )) as Record<string, unknown>;
+            break;
+          case 'pc_command':
+            toolRes = (await this.executeTool(
+              'run_command',
+              { command: step.value || '' },
+              childCtx,
+            )) as Record<string, unknown>;
+            break;
+          default:
+            toolRes = { ok: false, error: `Unsupported automation step kind: ${String(step.kind)}` };
+        }
+
+        const stepOk = toolRes?.ok !== false;
+        const stepSummary =
+          typeof toolRes?.summary === 'string' && toolRes.summary.trim()
+            ? toolRes.summary.trim()
+            : stepOk
+              ? `Completed ${step.kind}`
+              : `Failed ${step.kind}`;
+        const stepError = typeof toolRes?.error === 'string' ? toolRes.error : undefined;
+        stepResults.push({
+          stepId: step.id,
+          kind: step.kind,
+          ok: stepOk,
+          summary: stepSummary,
+          ...(stepError ? { error: stepError } : {}),
+        });
+        if (!stepOk) {
+          failedError = stepError || stepSummary;
+          break;
+        }
+      }
+
+      const ok = !failedError;
+      const summary = ok
+        ? stepResults.length === 1
+          ? `${automation.name}: ${stepResults[0].summary}`
+          : `${automation.name}: completed ${stepResults.length} step(s).`
+        : `${automation.name} failed: ${failedError}`;
+      this.recordLiveAction({
+        id: liveActionId,
+        toolName: 'run_custom_automation',
+        label: summary.slice(0, 72),
+        status: ok ? 'completed' : 'error',
+        device: phoneOnly ? 'phone' : 'pc',
+        startedAt,
+        durationMs: Date.now() - startMs,
+      });
+      this.auditLogger.record({
+        source: options.source,
+        hostName: actorLabel,
+        toolName: 'run_custom_automation',
+        status: ok ? 'completed' : 'error',
+        durationMs: Date.now() - startMs,
+        argsSummary: automation.name,
+        resultSummary: summary,
+      });
+      this.broadcast('audit', this.auditLogger.list(80));
+      return {
+        ok,
+        automationId: automation.id,
+        name: automation.name,
+        summary,
+        ...(failedError ? { error: failedError } : {}),
+        stepResults,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.recordLiveAction({
+        id: liveActionId,
+        toolName: 'run_custom_automation',
+        label: `${automation.name} failed`.slice(0, 72),
+        status: 'error',
+        device: phoneOnly ? 'phone' : 'pc',
+        startedAt,
+        durationMs: Date.now() - startMs,
+      });
+      return {
+        ok: false,
+        automationId: automation.id,
+        name: automation.name,
+        summary: `${automation.name} failed: ${msg}`,
+        error: msg,
+        stepResults,
+      };
+    } finally {
+      ownLock?.release();
+    }
   }
 
   private isMutatingTool(toolName: string, args: Record<string, unknown>): boolean {
@@ -3497,6 +3929,23 @@ export class OmniDeskRuntime extends EventEmitter {
         role: 'system',
         text: 'Waiting for your response on the active prompt card before starting a new task.',
       });
+    }
+
+    if (attachments.length === 0) {
+      const savedAutos = this.getSettings().customAutomations ?? [];
+      const matchedAuto =
+        matchCustomAutomation(prompt, savedAutos) ??
+        matchCustomAutomation(rawTrimmed, savedAutos);
+      if (matchedAuto) {
+        const autoRes = await this.runCustomAutomation(matchedAuto, {
+          source: 'text_chat',
+          actorLabel: 'Custom Action',
+        });
+        return this.pushMessage({
+          role: 'assistant',
+          text: autoRes.summary,
+        });
+      }
     }
     const chatLane: 'pc' | 'phone' = this.activeControlTarget === 'phone' ? 'phone' : 'pc';
     if (chatLane === 'pc' && arbiterState.activeController === 'mcp_host') {

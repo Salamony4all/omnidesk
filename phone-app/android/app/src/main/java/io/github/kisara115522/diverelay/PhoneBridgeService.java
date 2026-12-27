@@ -850,10 +850,11 @@ public class PhoneBridgeService extends Service {
             if ("POST".equals(method) && path.equals("/open_url")) {
                 if (!AutoControlService.isEnabled()) return unavailable(response);
                 String url = params.optString("url", "");
-                notifyExecOverlay("Opening link…", true);
-                String result = AutoControlService.get().openUrl(url);
-                boolean ok = "opened".equals(result);
-                notifyExecOverlay(ok ? "Opened link" : result, false);
+                String browser = params.optString("browser", params.optString("browser_package", "")).trim();
+                notifyExecOverlay(browser.isEmpty() ? "Opening link…" : "Opening link in " + browser + "…", true);
+                String result = AutoControlService.get().openUrl(url, browser);
+                boolean ok = result != null && result.startsWith("opened");
+                notifyExecOverlay(ok ? (browser.isEmpty() ? "Opened link" : "Opened in " + browser) : result, false);
                 response.put("ok", ok);
                 response.put("result", result);
                 if (!ok) response.put("error", result);

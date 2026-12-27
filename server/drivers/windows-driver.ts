@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type {
@@ -24,6 +25,58 @@ import { PersistentWindowsWorker } from './windows-worker.ts';
 import { computeFrameHash } from './vision-optimizer.ts';
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Resolves a desktop browser executable path on Windows for safe direct launching.
+ */
+export function resolveDesktopBrowserBinary(browser: string): string | null {
+  const clean = browser.trim().toLowerCase();
+  if (!clean || clean === 'default') return null;
+  if (process.platform !== 'win32') return null;
+
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const localApp = process.env.LOCALAPPDATA || '';
+
+  const candidatesByBrowser: Record<string, string[]> = {
+    brave: [
+      path.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      path.join(pf86, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      localApp ? path.join(localApp, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe') : '',
+    ],
+    chrome: [
+      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      localApp ? path.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+    ],
+    edge: [
+      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    ],
+    firefox: [
+      path.join(pf, 'Mozilla Firefox', 'firefox.exe'),
+      path.join(pf86, 'Mozilla Firefox', 'firefox.exe'),
+      localApp ? path.join(localApp, 'Mozilla Firefox', 'firefox.exe') : '',
+    ],
+  };
+
+  const key = clean.includes('brave')
+    ? 'brave'
+    : clean.includes('chrome')
+      ? 'chrome'
+      : clean.includes('edge')
+        ? 'edge'
+        : clean.includes('firefox')
+          ? 'firefox'
+          : '';
+  if (!key) return null;
+  for (const candidate of candidatesByBrowser[key] ?? []) {
+    if (candidate && fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
 
 export interface NativeDesktopCaptureResult {
   activeWindow: string;
@@ -1102,5 +1155,81 @@ export class WindowsDesktopDriver {
         : {}),
       resolvedCoordinates: typeof x === 'number' && typeof y === 'number' ? { x, y } : undefined,
     };
+  }
+
+  /**
+   * Opens an http/https URL on the desktop using a specific browser binary when available,
+   * falling back safely to the OS default browser handler.
+   */
+  async openUrlInBrowser(
+    rawUrl: string,
+    browser?: string,
+  ): Promise<{ ok: boolean; summary: string; browserUsed: string; error?: string }> {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      return {
+        ok: false,
+        summary: 'Invalid URL',
+        browserUsed: 'none',
+        error: `Invalid URL "${rawUrl}".`,
+      };
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return {
+        ok: false,
+        summary: 'Unsupported URL scheme',
+        browserUsed: 'none',
+        error: `Only http:// and https:// URLs are allowed (got "${parsed.protocol}").`,
+      };
+    }
+
+    const safeUrl = parsed.toString();
+    const browserHint = browser?.trim() || 'default';
+
+    if (this.runtimeMode === 'unix-host') {
+      return {
+        ok: false,
+        summary: 'Desktop URL launch requires Windows host',
+        browserUsed: 'none',
+        error: 'pc_open_url requires a Windows desktop host.',
+      };
+    }
+
+    try {
+      const exePath = browserHint !== 'default' ? resolveDesktopBrowserBinary(browserHint) : null;
+      if (exePath) {
+        const child = spawn(exePath, [safeUrl], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: false,
+        });
+        child.unref();
+        return {
+          ok: true,
+          summary: `Opened ${safeUrl} in ${browserHint} on PC`,
+          browserUsed: browserHint,
+        };
+      }
+
+      await execFileAsync('rundll32.exe', ['url.dll,FileProtocolHandler', safeUrl], {
+        timeout: 6_000,
+        windowsHide: true,
+      });
+      return {
+        ok: true,
+        summary: `Opened ${safeUrl} in default browser on PC`,
+        browserUsed: 'default',
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        summary: `Could not open ${safeUrl}`,
+        browserUsed: browserHint,
+        error: msg,
+      };
+    }
   }
 }

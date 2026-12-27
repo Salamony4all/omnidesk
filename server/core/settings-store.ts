@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { sanitizeCustomAutomations } from '../../shared/custom-automations.ts';
 import type { WorkerSettings } from '../../shared/types.ts';
 import { ensureDataDir, safeResolveInside } from './env-sanitizer.ts';
 
@@ -27,6 +28,7 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
     maxSteps: 50,
     planToolEnabled: true,
   allowedLocalhostPorts: [3000, 3840, 4173, 5173, 8000, 8080, 9222],
+  customAutomations: [],
   voice: {
     defaultMode: 'live',
     liveModel: 'gemini-4-live',
@@ -36,6 +38,7 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
     liveScreenResolution: 'low',
     liveScreenDiffThreshold: 0.025,
     liveToolControl: true,
+    liveAutoDelegate: true,
     liveOutputMuted: true,
     localAsrEnabled: false,
     localAsrModelId: 'whisper-tiny-en',
@@ -83,9 +86,13 @@ export class SettingsStore {
       coSupportCursor: this.persisted.coSupportCursor !== false,
       autoCompactSessions: this.persisted.autoCompactSessions !== false,
       hardStopped: Boolean(this.persisted.hardStopped),
-            planToolEnabled: this.persisted.planToolEnabled !== false,
-            allowedLocalhostPorts: [...this.persisted.allowedLocalhostPorts],
-      voice: { ...this.persisted.voice },
+      planToolEnabled: this.persisted.planToolEnabled !== false,
+      allowedLocalhostPorts: [...this.persisted.allowedLocalhostPorts],
+      customAutomations: sanitizeCustomAutomations(this.persisted.customAutomations ?? []),
+      voice: {
+        ...this.persisted.voice,
+        liveAutoDelegate: this.persisted.voice.liveAutoDelegate !== false,
+      },
       updates: {
         ...this.persisted.updates,
         autoCheckOnStartup: this.persisted.updates.autoCheckOnStartup !== false,
@@ -168,6 +175,7 @@ export class SettingsStore {
       ? Math.min(Math.max(Number(rawDiff.toFixed(3)), 0.005), 0.25)
       : 0.025;
     next.voice.liveToolControl = next.voice.liveToolControl !== false;
+    next.voice.liveAutoDelegate = next.voice.liveAutoDelegate !== false;
     next.voice.liveOutputMuted = Boolean(next.voice.liveOutputMuted);
     next.voice.localAsrEnabled = Boolean(next.voice.localAsrEnabled);
     next.voice.localAsrAutoExecute = next.voice.localAsrAutoExecute !== false;
@@ -182,6 +190,11 @@ export class SettingsStore {
       next.allowedLocalhostPorts = next.allowedLocalhostPorts
         .map((p) => Number(p))
         .filter((p) => Number.isInteger(p) && p >= 1 && p <= 65535);
+    }
+    if (patch.customAutomations !== undefined) {
+      next.customAutomations = sanitizeCustomAutomations(patch.customAutomations);
+    } else {
+      next.customAutomations = sanitizeCustomAutomations(this.persisted.customAutomations ?? []);
     }
 
     next.updates.autoCheckOnStartup = next.updates.autoCheckOnStartup !== false;

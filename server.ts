@@ -414,6 +414,32 @@ export async function startOmniDeskServer(options?: {
     }
   });
 
+  app.post('/api/automations/:id/run', async (req: Request, res: Response) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      const allAutos = runtime.getSettings().customAutomations ?? [];
+      const found = allAutos.find((a) => a.id === targetId);
+      if (!found) {
+        res.status(404).json({ ok: false, error: `Custom automation "${targetId}" not found.` });
+        return;
+      }
+      if (runtime.arbiter.getState().hardStopped) {
+        res.status(409).json({
+          ok: false,
+          error: 'Automation is hard-stopped. Click Resume to re-enable.',
+        });
+        return;
+      }
+      const result = await runtime.runCustomAutomation(found, {
+        source: 'text_chat',
+        actorLabel: 'Settings Test',
+      });
+      res.json({ ok: result.ok, result });
+    } catch (err) {
+      res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   // Local RAM-only rolling screen buffer permission verification & manual wipe
   app.post('/api/screen-buffer/verify', async (_req: Request, res: Response) => {
     const result = await runtime.verifyScreenCapturePermission();

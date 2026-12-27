@@ -72,6 +72,11 @@ export function validateAdbPairCode(raw: string): { ok: true; value: string } | 
 export const KNOWN_ANDROID_APPS: Readonly<Record<string, string>> = {
   chrome: 'com.android.chrome',
   browser: 'com.android.chrome',
+  brave: 'com.brave.browser',
+  firefox: 'org.mozilla.firefox',
+  edge: 'com.microsoft.emmx',
+  opera: 'com.opera.browser',
+  'samsung internet': 'com.sec.android.app.sbrowser',
   whatsapp: 'com.whatsapp',
   messages: 'com.google.android.apps.messaging',
   sms: 'com.google.android.apps.messaging',
@@ -650,12 +655,23 @@ export class AndroidAdbDriver {
               error: 'URL must start with http://, https://, tel:, mailto:, or geo:.',
             };
           }
-          await this.execFn(
-            status.adbPath,
-            ['-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', rawUrl],
-            6000,
-          );
-          return { ok: true, action: 'open_url', serial, summary: `Opened ${rawUrl} on Android` };
+          const amArgs = ['-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', rawUrl];
+          const browserHint = input.browser?.trim();
+          let usedBrowser = '';
+          if (browserHint && browserHint.toLowerCase() !== 'default' && /^https?:/i.test(rawUrl)) {
+            const resolved = resolveAndroidAppPackage(browserHint);
+            if (resolved.ok) {
+              amArgs.push('-p', resolved.value);
+              usedBrowser = browserHint;
+            }
+          }
+          await this.execFn(status.adbPath, amArgs, 6000);
+          return {
+            ok: true,
+            action: 'open_url',
+            serial,
+            summary: `Opened ${rawUrl}${usedBrowser ? ` in ${usedBrowser}` : ''} on Android`,
+          };
         }
         case 'clipboard_read':
         case 'clipboard_write':

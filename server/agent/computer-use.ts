@@ -449,7 +449,7 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
   {
     name: 'run_steps',
     description:
-      'Executes a deterministic batch of 2 to 64 sequential local steps (desktop_action, smart_click, browser_cdp_control, clipboard_control, compile_ui, wait) in ONE round-trip at native speed without intermediate screenshots, halting immediately on the first error or DEVIATION. Use this whenever you know multiple consecutive actions (e.g. focus_window -> click -> type -> hotkey Enter) to dramatically cut latency and token usage.',
+      'Executes a deterministic batch of 1 to 64 sequential local steps (desktop_action, smart_click, browser_cdp_control, clipboard_control, compile_ui, android_phone_action, android_phone_screen, wait) in ONE round-trip at native speed without intermediate screenshots, halting immediately on the first error or DEVIATION. Use this whenever you know multiple consecutive actions (e.g. focus_window -> click -> type -> hotkey Enter, or launch_app -> wait -> tap -> type on Phone) to dramatically cut latency and token usage.',
     parameters: {
       type: 'object',
       properties: {
@@ -467,6 +467,8 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
                   'browser_cdp_control',
                   'clipboard_control',
                   'compile_ui',
+                  'android_phone_action',
+                  'android_phone_screen',
                   'wait',
                 ],
               },
@@ -714,6 +716,7 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
         to_y: { type: 'number', description: 'Normalized 0..1000 swipe destination Y.' },
         direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: 'Scroll direction for action="scroll".' },
         url: { type: 'string', description: 'URL (https://, tel:, mailto:, geo:, or settings:wifi/bluetooth/accessibility/display/sound/apps) for action="open_url".' },
+        browser: { type: 'string', description: 'Optional browser to open the URL with for action="open_url" (e.g. "brave", "chrome", "firefox", "edge", "samsung", "opera").' },
         press_enter: { type: 'boolean', description: 'Submit/search after typing when action="type".' },
         append: { type: 'boolean', description: 'Append to existing text instead of replacing when action="type".' },
         duration_ms: { type: 'number', description: 'Swipe or long-press duration in ms.' },
@@ -764,6 +767,25 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
         },
       },
       required: ['target'],
+    },
+  },
+  {
+    name: 'run_custom_automation',
+    description:
+      'Runs a user-defined custom action automation by name or trigger phrase across Phone and/or PC (for example, opening a Brave shortcut like "YT Music" or opening a specific URL in a chosen browser).',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          description: 'Name or trigger phrase of the saved custom automation to execute.',
+        },
+        id: {
+          type: 'string',
+          description: 'Optional exact automation ID.',
+        },
+      },
+      required: ['name'],
     },
   },
 ];

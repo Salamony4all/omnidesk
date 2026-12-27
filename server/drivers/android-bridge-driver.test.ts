@@ -49,6 +49,18 @@ test('AndroidBridgeDriver uses relay seamlessly when no direct LAN bridge is reg
     const urlRes = await driver.executeAction({ action: 'open_url', url: 'settings:wifi' });
     assert.equal(urlRes.ok, true);
 
+    const braveUrlRes = await driver.executeAction({
+      action: 'open_url',
+      url: 'https://music.youtube.com',
+      browser: 'brave',
+    });
+    assert.equal(braveUrlRes.ok, true);
+    const openUrlCall = calls.filter((c) => c.path === '/open_url').at(-1);
+    assert.deepEqual(JSON.parse(openUrlCall?.body ?? '{}'), {
+      url: 'https://music.youtube.com',
+      browser: 'brave',
+    });
+
     const shot = await driver.captureScreenshot();
     assert.equal(shot.ok, true);
     if (shot.ok) {
