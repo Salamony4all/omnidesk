@@ -243,4 +243,56 @@ export function isRemoteSocketStale(input: {
   return input.nowMs - input.lastPingSentAtMs >= threshold;
 }
 
+/**
+ * Determines whether a phone voice session should stay alive when the page or
+ * Android companion app is minimized (`document.hidden === true`).
+ *
+ * - An active finger-press Hold-to-Talk (`pttHolding`) releases on hide so the
+ *   mic is never stuck if the user's finger lifts off-screen.
+ * - A Live Voice conversation (`liveActive` or `liveConnecting`) MUST stay
+ *   connected so phone-wide actions (Home screen, launching YouTube Music,
+ *   switching apps) continue seamlessly while the Floating Voice Orb takes over.
+ */
+export function shouldKeepPhoneLiveVoiceOnHide(input: {
+  liveActive: boolean;
+  liveConnecting: boolean;
+  pttHolding: boolean;
+  hasNativeHost: boolean;
+}): boolean {
+  if (input.pttHolding) return false;
+  if (input.liveActive || input.liveConnecting) return true;
+  return false;
+}
 
+/**
+ * Formats a concise single-line status caption shared by the in-app
+ * PhoneVoiceOrb and the system-wide Android Floating Voice Orb capsule.
+ */
+export function formatPhoneVoiceOrbCaption(input: {
+  active: boolean;
+  connecting: boolean;
+  target: 'pc' | 'phone';
+  toolHint?: string | null;
+  transcript?: string | null;
+  aiMuted?: boolean;
+  aiLevel?: number;
+}): string {
+  const hint = typeof input.toolHint === 'string' ? input.toolHint.trim() : '';
+  if (hint) {
+    return hint.length > 52 ? `${hint.slice(0, 51)}…` : hint;
+  }
+  if (input.connecting && !input.active) {
+    return 'Connecting voice…';
+  }
+  const spoken = typeof input.transcript === 'string' ? input.transcript.replace(/\s+/g, ' ').trim() : '';
+  if (spoken) {
+    return spoken.length > 52 ? `${spoken.slice(0, 51)}…` : spoken;
+  }
+  if (input.active) {
+    if (!input.aiMuted && (input.aiLevel ?? 0) > 0.12) {
+      return 'Speaking…';
+    }
+    return `Listening · ${input.target === 'phone' ? 'Phone' : 'PC'}`;
+  }
+  return '';
+}

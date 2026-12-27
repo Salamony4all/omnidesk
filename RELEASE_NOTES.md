@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.15
+
+### Background Phone Live Voice, System-Wide Android Floating Voice Orb Capsule, GeForce Overlay Suppression & Android 0.5.15
+
+- **Background Phone Live Voice survival (`OmniDesk Phone 0.5.15`):** Minimizing OmniDesk Phone or switching to Home, YouTube Music, Chrome, or Settings during phone-wide control no longer closes the active Gemini Live voice session. Promotes `PhoneBridgeService` to an Android 14+ `dataSync|microphone` foreground service with **Open** / **Stop** notification controls and keeps `AudioRecord` + WebView timers alive while a live voice conversation is active or connecting.
+- **System-wide Android Floating Voice Orb capsule:** When minimized during an active live conversation, OmniDesk Phone displays a draggable PC-capsule-style Voice Orb (`TYPE_ACCESSIBILITY_OVERLAY` — zero extra permissions, excluded from Accessibility UI scans) over other apps with reactive dual-bar User/AI voice levels, `LIVE · PHONE` / `LIVE · PC` badge, live action status captions, AI mute/unmute toggle, tap-to-return, and Stop.
+- **Suppress NVIDIA GeForce Overlay & transient GPU/OS HUDs:** Filters `NVIDIA GeForce Overlay`, `NVIDIA Overlay`, `NVIDIA Share`, `CEF-OSC-WIDGET`, `Xbox Game Bar`, `RTSS`, and `Windows Input Experience` from Windows desktop window/UIA inspection, trims `OmniDesk Edge Glow` height by 1px so NVIDIA ShadowPlay stops treating it as a fullscreen 3D game, and instructs Gemini Live to ignore transient GPU/recording HUDs unless explicitly asked.
+- **Updater feed & Android 0.5.15 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.15.exe`, and the release attaches `OmniDeskPhone-0.5.15-omni-release.apk` and `OmniDeskPhone-0.5.15-omni-debug.apk`.
+
+### Included from v2.0.14
 ## OmniDesk MCP v2.0.14
 
 ### One-scan Wi-Fi, Phone Hotspot & 4G/5G pairing, network-aware Android failover & Android 0.5.14
@@ -183,11 +193,11 @@
 
 ### Update on Windows
 
-**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup. With **Download and Install Updates Automatically** on, the packaged Setup app downloads and installs the update without **Download** or **Restart & Install**. Turn that setting off to use the manual buttons. All settings, encrypted provider keys, pairing, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.14.exe`.
+**Installed edition (Auto-Update)** — OmniDesk automatically detects new releases on startup. With **Download and Install Updates Automatically** on, the packaged Setup app downloads and installs the update without **Download** or **Restart & Install**. Turn that setting off to use the manual buttons. All settings, encrypted provider keys, pairing, and sessions in `%APPDATA%\OmniDesk MCP\` are preserved across updates. For a manual installation, download `OmniDesk-MCP-Setup-2.0.15.exe`.
 
-**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.14.exe`.
+**Portable edition** — Startup update detection notifies you when a new release is available. Close the running copy and replace it with `OmniDesk-MCP-Portable-2.0.15.exe`.
 
-**Clean reinstall** — Uninstall OmniDesk MCP, optionally delete `%APPDATA%\OmniDesk MCP\`, then run `OmniDesk-MCP-Setup-2.0.14.exe`. On the phone, uninstall OmniDesk Phone and install `OmniDeskPhone-0.5.14-omni-release.apk`, then pair again.
+**Clean reinstall** — Uninstall OmniDesk MCP, optionally delete `%APPDATA%\OmniDesk MCP\`, then run `OmniDesk-MCP-Setup-2.0.15.exe`. On the phone, uninstall OmniDesk Phone and install `OmniDeskPhone-0.5.15-omni-release.apk`, then pair again.
 
 **Phone app** — OmniDesk Phone downloads a newer APK when one is published. Android still asks for one **UPDATE** tap. A silent phone install is not available.
 

@@ -462,11 +462,16 @@ export function createDesktopOverlayController(
         maxX = Math.max(maxX, d.bounds.x + d.bounds.width);
         maxY = Math.max(maxY, d.bounds.y + d.bounds.height);
       }
-      win.setBounds({ x: minX, y: minY, width: maxX - minX, height: maxY - minY }, false);
+      // Keep height 1px shy of exact full-monitor bounds so NVIDIA GeForce Overlay /
+      // ShadowPlay does not misclassify the transparent GPU overlay as a fullscreen 3D app.
+      win.setBounds(
+        { x: minX, y: minY, width: maxX - minX, height: Math.max(1, maxY - minY - 1) },
+        false,
+      );
       return;
     }
     const b = screen.getPrimaryDisplay().bounds;
-    win.setBounds({ x: b.x, y: b.y, width: b.width, height: b.height }, false);
+    win.setBounds({ x: b.x, y: b.y, width: b.width, height: Math.max(1, b.height - 1) }, false);
   };
 
   let contentProtectionEnabled = true;
@@ -485,7 +490,7 @@ export function createDesktopOverlayController(
       x: b.x,
       y: b.y,
       width: b.width,
-      height: b.height,
+      height: Math.max(1, b.height - 1),
       transparent: true,
       backgroundColor: '#00000000',
       frame: false,

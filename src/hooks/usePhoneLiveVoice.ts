@@ -7,6 +7,7 @@ import {
   int16ToBase64,
   VoiceActivityGate,
 } from '../../shared/voice-audio.ts';
+import { formatPhoneVoiceOrbCaption } from '../../shared/remote-ui-utils.ts';
 
 interface UsePhoneLiveVoiceOptions {
   remoteFetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -38,6 +39,13 @@ export interface NativePhoneHost {
   openNativeScreen?: () => void;
   openPairing?: () => void;
   onLevels?: (user: number, ai: number, active: boolean, muted: boolean) => void;
+  onVoiceState?: (
+    active: boolean,
+    connecting: boolean,
+    aiMuted: boolean,
+    target: string,
+    caption: string,
+  ) => void;
 }
 
 interface NativePhoneWindow extends Window {
@@ -106,6 +114,32 @@ export function usePhoneLiveVoice({
       aiMutedRef.current,
     );
   }, []);
+
+  const pushNativeVoiceState = useCallback(
+    (nextActive: boolean, nextConnecting: boolean, nextMuted: boolean, nextTarget: ControlTarget, nextToolHint: string | null, nextTranscript: string) => {
+      try {
+        const caption = formatPhoneVoiceOrbCaption({
+          active: nextActive,
+          connecting: nextConnecting,
+          target: nextTarget,
+          toolHint: nextToolHint,
+          transcript: nextTranscript,
+          aiMuted: nextMuted,
+          aiLevel: aiLevelRef.current,
+        });
+        getNativePhoneHost()?.onVoiceState?.(
+          nextActive,
+          nextConnecting,
+          nextMuted,
+          nextTarget,
+          caption,
+        );
+      } catch {
+        // Ignore bridge serialization failures on older APK builds
+      }
+    },
+    [],
+  );
 
   const stopPlayback = useCallback(() => {
     for (const source of playingRef.current) {
@@ -565,6 +599,10 @@ export function usePhoneLiveVoice({
   }, [enabled, enableHandsFree, stop]);
 
   useEffect(() => {
+    pushNativeVoiceState(active, connecting, aiMuted, activeTarget, toolHint, transcript);
+  }, [active, connecting, aiMuted, activeTarget, toolHint, transcript, pushNativeVoiceState]);
+
+  useEffect(() => {
     return () => stop(true, false);
   }, [stop]);
 
@@ -572,6 +610,7 @@ export function usePhoneLiveVoice({
     active,
     activeRef,
     connecting,
+    connectingRef,
     aiMuted,
     handsFree,
     speechDetected,

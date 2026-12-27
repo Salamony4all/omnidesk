@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Mic, Volume2, VolumeX, X } from 'lucide-react';
 import type { ControlTarget } from '../../shared/types.ts';
+import { formatPhoneVoiceOrbCaption } from '../../shared/remote-ui-utils.ts';
 
 interface PhoneVoiceOrbProps {
   visible: boolean;
@@ -79,15 +80,16 @@ export function PhoneVoiceOrb({
   const ringScale = 1 + Math.min(0.45, energy * 0.55);
   const userBarScale = 0.55 + userLevel * 0.95;
   const aiBarScale = 0.55 + (aiMuted ? 0 : aiLevel) * 0.95;
-  const caption = toolHint
-    ? toolHint
-    : transcript
-      ? transcript
-      : connecting
-        ? 'Connecting voice…'
-        : active
-          ? `Listening · ${activeTarget === 'phone' ? 'Phone' : 'PC'}`
-          : null;
+  const caption =
+    formatPhoneVoiceOrbCaption({
+      active,
+      connecting,
+      target: activeTarget,
+      toolHint,
+      transcript,
+      aiMuted,
+      aiLevel,
+    }) || null;
 
   const placeCaptionLeft = typeof window !== 'undefined' && pos.x > window.innerWidth * 0.5;
 

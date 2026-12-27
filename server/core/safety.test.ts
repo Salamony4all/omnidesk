@@ -5,9 +5,11 @@ import {
   checkAiAssistantWindowGuard,
   checkSelfPauseInteractionGuard,
   checkTitlebarCloseGuard,
+  filterIgnoredOverlayWindows,
   isAllowedExternalNavigationUrl,
   isAllowedMcpRequest,
   isBlockedSystemHotkey,
+  isIgnoredSystemOverlayWindow,
   isSameOriginRequest,
   isVisionDisabled,
   redactPasswordValue,
@@ -282,4 +284,23 @@ test('isAllowedMcpRequest permits native MCP hosts while blocking cross-origin b
   );
 });
 
+test('isIgnoredSystemOverlayWindow filters NVIDIA GeForce Overlay and transient OS/GPU HUDs', () => {
+  assert.equal(isIgnoredSystemOverlayWindow({ title: 'NVIDIA GeForce Overlay' }), true);
+  assert.equal(isIgnoredSystemOverlayWindow({ title: 'NVIDIA Overlay', className: 'CEF-OSC-WIDGET' }), true);
+  assert.equal(isIgnoredSystemOverlayWindow({ title: 'Overlay', processName: 'NVIDIA Share' }), true);
+  assert.equal(isIgnoredSystemOverlayWindow({ title: 'Xbox Game Bar', processName: 'GameBar' }), true);
+  assert.equal(isIgnoredSystemOverlayWindow({ title: 'Windows Input Experience', processName: 'TextInputHost' }), true);
+  assert.equal(isIgnoredSystemOverlayWindow({ title: 'OmniDesk Edge Glow' }), true);
+  assert.equal(isIgnoredSystemOverlayWindow({ title: 'Visual Studio Code', processName: 'Code' }), false);
+  assert.equal(isIgnoredSystemOverlayWindow({ title: 'NVIDIA Control Panel', processName: 'nvcplui' }), false);
 
+  const kept = filterIgnoredOverlayWindows([
+    { title: 'NVIDIA GeForce Overlay', processName: 'NVIDIA Share', className: 'CEF-OSC-WIDGET' },
+    { title: 'Google Chrome', processName: 'chrome', className: 'Chrome_WidgetWin_1' },
+    { title: 'Xbox Game Bar', processName: 'GameBar', className: 'ApplicationFrameWindow' },
+  ]);
+  assert.deepEqual(
+    kept.map((w) => w.title),
+    ['Google Chrome'],
+  );
+});

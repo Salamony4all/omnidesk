@@ -124,7 +124,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.14';
+export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.15';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -244,7 +244,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.14 — One-scan Wi-Fi, Phone Hotspot & 4G/5G pairing with background HTTPS tunnel auto-start, fast LAN failover, hotspot bridge IP ranking, streamlined Android 1-tap QR UI, and Android 0.5.14.',
+        'OmniDesk MCP v2.0.15 — Background Phone Live Voice survival when minimized, system-wide Android Floating Voice Orb capsule over other apps, NVIDIA GeForce Overlay & GPU HUD filtering, and Android 0.5.15.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

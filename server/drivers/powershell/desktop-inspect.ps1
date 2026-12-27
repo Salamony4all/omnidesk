@@ -92,10 +92,17 @@ public static class OmniDeskWin32Inspect {
             GetWindowText(hWnd, sb, sb.Capacity);
             string title = sb.ToString();
             if (string.IsNullOrWhiteSpace(title)) return true;
-            if (title == "OmniDesk Capsule" || title == "OmniDesk Edge Glow" || title == "Program Manager") return true;
+            if (title == "OmniDesk Capsule" || title == "OmniDesk Edge Glow" || title == "Program Manager" || title == "Windows Input Experience") return true;
+            if (title.IndexOf("GeForce Overlay", StringComparison.OrdinalIgnoreCase) >= 0
+                || title.IndexOf("NVIDIA Overlay", StringComparison.OrdinalIgnoreCase) >= 0
+                || title.IndexOf("NVIDIA Share", StringComparison.OrdinalIgnoreCase) >= 0
+                || title.IndexOf("Xbox Game Bar", StringComparison.OrdinalIgnoreCase) >= 0) return true;
 
             var clsBuf = new StringBuilder(256);
             GetClassName(hWnd, clsBuf, clsBuf.Capacity);
+            string clsName = clsBuf.ToString();
+            if (string.Equals(clsName, "CEF-OSC-WIDGET", StringComparison.OrdinalIgnoreCase)) return true;
+
             uint pidUint = 0;
             GetWindowThreadProcessId(hWnd, out pidUint);
             int pid = (int)pidUint;
@@ -108,10 +115,15 @@ public static class OmniDeskWin32Inspect {
                 }
                 procCache[pid] = procName;
             }
+            if (string.Equals(procName, "NVIDIA Share", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(procName, "NVIDIA Overlay", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(procName, "GameBar", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(procName, "TextInputHost", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(procName, "RTSS", StringComparison.OrdinalIgnoreCase)) return true;
             list.Add(new TopWindowEntry {
                 Handle = hWnd,
                 Title = title,
-                ClassName = clsBuf.ToString(),
+                ClassName = clsName,
                 ProcessName = procName,
                 Pid = pid,
                 Minimized = IsIconic(hWnd)

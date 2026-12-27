@@ -59,6 +59,7 @@ import {
   isRemoteBearerToken,
   isRemoteSocketStale,
   resolveRemoteTransportBadge,
+  shouldKeepPhoneLiveVoiceOnHide,
   type RemotePortraitPane,
 } from '../../shared/remote-ui-utils.ts';
 import {
@@ -1911,11 +1912,28 @@ export function PhoneRemoteView() {
     };
   }, [phoneLive.activeRef, phoneLive.aiMuted, phoneLive.start, phoneLive.toggleAiMute, stopLiveMic]);
 
-  // Auto-mute Live Mic when tab hides or session is hard-stopped/disconnected
+  // Keep Live Voice conversations running when OmniDesk Phone is minimized
+  // (e.g., during phone-wide actions like Home / opening YouTube Music) so the
+  // floating Voice Orb capsule stays live; only release finger-press Hold-to-Talk.
   useEffect(() => {
     const onVis = () => {
-      if (document.hidden && (liveMicActiveRef.current || phoneLive.activeRef.current)) {
-        stopLiveMic();
+      if (!document.hidden) return;
+      const hasNativeHost = Boolean(
+        (window as unknown as { OmniPhoneLiveNative?: NativePhoneHost }).OmniPhoneLiveNative,
+      );
+      const pttHolding = pttGuardRef.current.isActive();
+      const keepAlive = shouldKeepPhoneLiveVoiceOnHide({
+        liveActive: phoneLive.activeRef.current,
+        liveConnecting: phoneLive.connectingRef.current,
+        pttHolding,
+        hasNativeHost,
+      });
+      if (!keepAlive && (liveMicActiveRef.current || phoneLive.activeRef.current || pttHolding)) {
+        if (pttHolding) {
+          void stopPttAndDispatch(true);
+        } else {
+          stopLiveMic();
+        }
       }
     };
     document.addEventListener('visibilitychange', onVis);
@@ -1924,7 +1942,7 @@ export function PhoneRemoteView() {
       micTestCleanupRef.current?.();
       if (pttHeartbeatTimerRef.current) clearInterval(pttHeartbeatTimerRef.current);
     };
-  }, [phoneLive.activeRef, stopLiveMic]);
+  }, [phoneLive.activeRef, phoneLive.connectingRef, stopLiveMic, stopPttAndDispatch]);
 
   useEffect(() => {
     if (boot?.arbiter?.hardStopped && (liveMicActiveRef.current || phoneLive.activeRef.current)) {

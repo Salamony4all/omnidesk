@@ -1,11 +1,13 @@
 package io.github.kisara115522.diverelay;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
 import android.os.Build;
@@ -48,10 +50,15 @@ public class PhoneBridgeService extends Service {
     private static final String CHANNEL = "phone_bridge";
     private static final int NOTICE_ID = 4101;
     private static final int MAX_BODY_BYTES = 2 * 1024 * 1024;
+    public static final String EXTRA_LIVE_VOICE_ACTIVE = "io.github.kisara115522.diverelay.LIVE_VOICE_ACTIVE";
+    public static final String EXTRA_VOICE_CAPTION = "io.github.kisara115522.diverelay.VOICE_CAPTION";
+    public static final String ACTION_STOP_LIVE_VOICE = "io.github.kisara115522.diverelay.STOP_LIVE_VOICE";
 
     private ServerSocket server;
     private ExecutorService clients;
     private volatile boolean running;
+    private volatile boolean liveVoiceActive;
+    private volatile String liveVoiceCaption = "";
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -60,6 +67,22 @@ public class PhoneBridgeService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        boolean isVoiceStateUpdateOnly = false;
+        if (intent != null) {
+            if (ACTION_STOP_LIVE_VOICE.equals(intent.getAction())) {
+                liveVoiceActive = false;
+                liveVoiceCaption = "";
+                OmniActivity.requestStopLiveVoiceFromSystem();
+                startForegroundSafe();
+                return START_STICKY;
+            }
+            if (intent.hasExtra(EXTRA_LIVE_VOICE_ACTIVE)) {
+                liveVoiceActive = intent.getBooleanExtra(EXTRA_LIVE_VOICE_ACTIVE, false);
+                String cap = intent.getStringExtra(EXTRA_VOICE_CAPTION);
+                liveVoiceCaption = cap == null ? "" : cap;
+                isVoiceStateUpdateOnly = running;
+            }
+        }
         startForegroundSafe();
         if (!running) {
             running = true;
@@ -81,7 +104,7 @@ public class PhoneBridgeService extends Service {
                 stopForeground(true);
                 stopSelf();
             }
-        } else {
+        } else if (!isVoiceStateUpdateOnly) {
             Thread registrar = new Thread(this::registerWithDesktop, "phone-bridge-reregister");
             registrar.setDaemon(true);
             registrar.start();
@@ -95,25 +118,78 @@ public class PhoneBridgeService extends Service {
             NotificationChannel channel = new NotificationChannel(CHANNEL, "Phone bridge", NotificationManager.IMPORTANCE_LOW);
             nm.createNotificationChannel(channel);
         }
-        Intent speak = new Intent(this, OmniActivity.class);
-        speak.setAction(Intent.ACTION_VIEW);
-        speak.putExtra(OmniActivity.EXTRA_LISTEN_ONCE, true);
-        speak.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent speakIntent = PendingIntent.getActivity(
-                this,
-                4102,
-                speak,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = new Notification.Builder(this, CHANNEL)
-                .setContentTitle("OmniDesk phone bridge")
-                .setContentText("Tap Speak to listen once")
-                .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-                .setContentIntent(speakIntent)
-                .addAction(new Notification.Action.Builder(
-                        Icon.createWithResource(this, android.R.drawable.ic_btn_speak_now),
-                        "Speak",
-                        speakIntent).build())
-                .build();
+
+        Notification notification;
+        if (liveVoiceActive) {
+            Intent openApp = new Intent(this, OmniActivity.class);
+            openApp.setAction(Intent.ACTION_MAIN);
+            openApp.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            PendingIntent openIntent = PendingIntent.getActivity(
+                    this,
+                    4103,
+                    openApp,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+            Intent stopVoice = new Intent(this, PhoneBridgeService.class);
+            stopVoice.setAction(ACTION_STOP_LIVE_VOICE);
+            PendingIntent stopIntent = PendingIntent.getService(
+                    this,
+                    4104,
+                    stopVoice,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+            String text = (liveVoiceCaption != null && !liveVoiceCaption.isEmpty())
+                    ? liveVoiceCaption
+                    : "Listening in background · Tap to open OmniDesk";
+            notification = new Notification.Builder(this, CHANNEL)
+                    .setContentTitle("OmniDesk live voice active")
+                    .setContentText(text)
+                    .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                    .setOngoing(true)
+                    .setContentIntent(openIntent)
+                    .addAction(new Notification.Action.Builder(
+                            Icon.createWithResource(this, android.R.drawable.ic_menu_view),
+                            "Open",
+                            openIntent).build())
+                    .addAction(new Notification.Action.Builder(
+                            Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+                            "Stop",
+                            stopIntent).build())
+                    .build();
+        } else {
+            Intent speak = new Intent(this, OmniActivity.class);
+            speak.setAction(Intent.ACTION_VIEW);
+            speak.putExtra(OmniActivity.EXTRA_LISTEN_ONCE, true);
+            speak.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent speakIntent = PendingIntent.getActivity(
+                    this,
+                    4102,
+                    speak,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+            notification = new Notification.Builder(this, CHANNEL)
+                    .setContentTitle("OmniDesk phone bridge")
+                    .setContentText("Tap Speak to listen once")
+                    .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                    .setContentIntent(speakIntent)
+                    .addAction(new Notification.Action.Builder(
+                            Icon.createWithResource(this, android.R.drawable.ic_btn_speak_now),
+                            "Speak",
+                            speakIntent).build())
+                    .build();
+        }
+
+        if (Build.VERSION.SDK_INT >= 30 && liveVoiceActive
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            try {
+                startForeground(
+                        NOTICE_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                return;
+            } catch (SecurityException e) {
+                Log.w(TAG, "microphone foreground service unavailable; falling back to dataSync", e);
+            }
+        }
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTICE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         } else {

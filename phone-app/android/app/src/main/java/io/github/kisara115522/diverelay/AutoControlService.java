@@ -31,6 +31,7 @@ import java.util.concurrent.TimeUnit;
  */
 public class AutoControlService extends AccessibilityService {
     private static AutoControlService instance;
+    private FloatingVoiceOrbOverlay voiceOverlay;
 
     public static AutoControlService get() {
         return instance;
@@ -38,6 +39,56 @@ public class AutoControlService extends AccessibilityService {
 
     public static boolean isEnabled() {
         return instance != null;
+    }
+
+    public static boolean showVoiceOverlay(
+            FloatingVoiceOrbOverlay.Callbacks callbacks,
+            String target,
+            String caption,
+            boolean connecting,
+            boolean aiMuted) {
+        AutoControlService service = instance;
+        if (service == null) return false;
+        service.ensureVoiceOverlay().show(callbacks, target, caption, connecting, aiMuted);
+        return true;
+    }
+
+    public static void updateVoiceOverlayState(
+            String target,
+            String caption,
+            boolean connecting,
+            boolean aiMuted) {
+        AutoControlService service = instance;
+        if (service == null) return;
+        FloatingVoiceOrbOverlay overlay = service.voiceOverlay;
+        if (overlay != null) {
+            overlay.updateState(target, caption, connecting, aiMuted);
+        }
+    }
+
+    public static void updateVoiceOverlayLevels(float userLevel, float aiLevel, boolean aiMuted) {
+        AutoControlService service = instance;
+        if (service == null) return;
+        FloatingVoiceOrbOverlay overlay = service.voiceOverlay;
+        if (overlay != null) {
+            overlay.updateLevels(userLevel, aiLevel, aiMuted);
+        }
+    }
+
+    public static void hideVoiceOverlay() {
+        AutoControlService service = instance;
+        if (service == null) return;
+        FloatingVoiceOrbOverlay overlay = service.voiceOverlay;
+        if (overlay != null) {
+            overlay.hide();
+        }
+    }
+
+    private synchronized FloatingVoiceOrbOverlay ensureVoiceOverlay() {
+        if (voiceOverlay == null) {
+            voiceOverlay = new FloatingVoiceOrbOverlay(this);
+        }
+        return voiceOverlay;
     }
 
     public static String activePackage() {
@@ -58,6 +109,10 @@ public class AutoControlService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        if (voiceOverlay != null) {
+            voiceOverlay.hide();
+            voiceOverlay = null;
+        }
         instance = null;
         super.onDestroy();
     }
@@ -126,8 +181,14 @@ public class AutoControlService extends AccessibilityService {
         return new Rect();
     }
 
+    private static boolean isVoiceOverlayNode(AccessibilityNodeInfo node) {
+        if (node == null) return false;
+        CharSequence desc = node.getContentDescription();
+        return desc != null && FloatingVoiceOrbOverlay.OVERLAY_TAG.equals(desc.toString());
+    }
+
     private void append(AccessibilityNodeInfo node, StringBuilder sb, int depth) {
-        if (node == null || depth > 24) return;
+        if (node == null || depth > 24 || isVoiceOverlayNode(node)) return;
         Rect bounds = boundsOf(node);
         sb.append("node").append(depth)
                 .append(" pkg=").append(node.getPackageName())
@@ -153,7 +214,7 @@ public class AutoControlService extends AccessibilityService {
     }
 
     private void collect(AccessibilityNodeInfo node, JSONArray nodes, int depth) {
-        if (node == null || depth > 24 || nodes.length() >= 200) return;
+        if (node == null || depth > 24 || nodes.length() >= 200 || isVoiceOverlayNode(node)) return;
         Rect bounds = boundsOf(node);
         boolean password = node.isPassword();
         String text = password ? "" : String.valueOf(node.getText() == null ? "" : node.getText());

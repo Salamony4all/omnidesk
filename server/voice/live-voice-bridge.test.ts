@@ -116,6 +116,7 @@ test('Live system instruction switches to phone self-control when the phone is t
   const pc = buildLiveSystemInstruction('pc');
   assert.match(pc, /android_phone_screen/);
   assert.match(pc, /desktop_action/);
+  assert.match(pc, /NVIDIA GeForce Overlay/i);
   assert.doesNotMatch(pc, /ACTIVE TARGET IS PHONE/);
 });
 

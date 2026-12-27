@@ -6,12 +6,14 @@ import {
   computeNextScreenToggleState,
   computeRemoteScreenPollMs,
   computeZoomedTapNormCoords,
+  formatPhoneVoiceOrbCaption,
   formatRemoteSessionCode,
   isRemoteBearerToken,
   isRemoteSocketStale,
   normalizeRemoteCodeInput,
   QUICK_REMOTE_HOTKEYS,
   resolveRemoteTransportBadge,
+  shouldKeepPhoneLiveVoiceOnHide,
   shouldProactivelyMinimizeForPrompt,
 } from './remote-ui-utils.ts';
 
@@ -230,6 +232,93 @@ describe('remote-ui-utils', () => {
     assert.equal(
       isRemoteSocketStale({ lastPingSentAtMs: 10_000, lastPongReceivedAtMs: 9_000, nowMs: 19_000 }),
       true,
+    );
+  });
+
+  it('keeps live voice conversations alive when minimized for phone-wide execution, while releasing hold-to-talk', () => {
+    assert.equal(
+      shouldKeepPhoneLiveVoiceOnHide({
+        liveActive: true,
+        liveConnecting: false,
+        pttHolding: false,
+        hasNativeHost: true,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldKeepPhoneLiveVoiceOnHide({
+        liveActive: false,
+        liveConnecting: true,
+        pttHolding: false,
+        hasNativeHost: true,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldKeepPhoneLiveVoiceOnHide({
+        liveActive: true,
+        liveConnecting: false,
+        pttHolding: true,
+        hasNativeHost: true,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldKeepPhoneLiveVoiceOnHide({
+        liveActive: false,
+        liveConnecting: false,
+        pttHolding: false,
+        hasNativeHost: false,
+      }),
+      false,
+    );
+  });
+
+  it('formats concise floating voice orb captions across tool execution, speech, and target states', () => {
+    assert.equal(
+      formatPhoneVoiceOrbCaption({
+        active: true,
+        connecting: false,
+        target: 'phone',
+        toolHint: 'Opening YouTube Music…',
+      }),
+      'Opening YouTube Music…',
+    );
+    assert.equal(
+      formatPhoneVoiceOrbCaption({
+        active: false,
+        connecting: true,
+        target: 'phone',
+      }),
+      'Connecting voice…',
+    );
+    assert.equal(
+      formatPhoneVoiceOrbCaption({
+        active: true,
+        connecting: false,
+        target: 'phone',
+        aiMuted: false,
+        aiLevel: 0.4,
+      }),
+      'Speaking…',
+    );
+    assert.equal(
+      formatPhoneVoiceOrbCaption({
+        active: true,
+        connecting: false,
+        target: 'phone',
+        aiMuted: true,
+        aiLevel: 0.4,
+      }),
+      'Listening · Phone',
+    );
+    assert.equal(
+      formatPhoneVoiceOrbCaption({
+        active: true,
+        connecting: false,
+        target: 'pc',
+      }),
+      'Listening · PC',
     );
   });
 });

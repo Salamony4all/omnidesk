@@ -66,10 +66,20 @@ import java.util.concurrent.atomic.AtomicReference;
 public class OmniActivity extends AppCompatActivity implements OmniLink.Listener, SurfaceHolder.Callback, RecognitionListener {
     private static final String TAG = "OmniActivity";
     static final String EXTRA_LISTEN_ONCE = "io.github.kisara115522.diverelay.LISTEN_ONCE";
+    private static java.lang.ref.WeakReference<OmniActivity> activeInstance = new java.lang.ref.WeakReference<>(null);
     private static final int REQ_MIC = 100;
     private static final int REQ_CAMERA = 101;
     private static final int REQ_NOTIFY = 102;
     private static final long ONCE_LISTEN_TIMEOUT_MS = 12000L;
+
+    static void requestStopLiveVoiceFromSystem() {
+        OmniActivity act = activeInstance.get();
+        if (act != null) {
+            act.runOnUiThread(act::stopLiveVoiceFromOverlay);
+        } else {
+            AutoControlService.hideVoiceOverlay();
+        }
+    }
 
     private SurfaceView surfaceView;
     private TextView statusText;
@@ -195,6 +205,33 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private volatile AudioRecord nativeMicRecord = null;
     private Thread nativeMicThread = null;
     private boolean pendingNativeMicStart = false;
+    private volatile boolean webLiveSessionActive = false;
+    private volatile boolean webLiveConnecting = false;
+    private volatile boolean webLiveAiMuted = false;
+    private volatile String webLiveTarget = "phone";
+    private volatile String webLiveCaption = "";
+    private boolean resumeHandsFreeMic = false;
+    private boolean bridgeLiveVoiceActive = false;
+
+    private final FloatingVoiceOrbOverlay.Callbacks voiceOverlayCallbacks = new FloatingVoiceOrbOverlay.Callbacks() {
+        @Override
+        public void onOpenApp() {
+            bringOmniToFront();
+        }
+
+        @Override
+        public void onToggleAiMute() {
+            handler.post(() -> {
+                webLiveAiMuted = !webLiveAiMuted;
+                evalWebLive("window.OmniPhoneLive && window.OmniPhoneLive.toggleAiMute()");
+            });
+        }
+
+        @Override
+        public void onStopSession() {
+            handler.post(OmniActivity.this::stopLiveVoiceFromOverlay);
+        }
+    };
 
     private final ActivityResultLauncher<ScanOptions> scanLauncher =
             registerForActivityResult(new ScanContract(), result -> {
@@ -207,6 +244,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activeInstance = new java.lang.ref.WeakReference<>(this);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_omni);
         bindViews();
@@ -923,9 +961,57 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         @android.webkit.JavascriptInterface
         public void onLevels(final double userLevel, final double aiLevel, final boolean active, final boolean muted) {
             runOnUiThread(() -> {
+                boolean wasLive = webLiveSessionActive || webLiveConnecting;
+                webLiveSessionActive = active;
+                webLiveAiMuted = muted;
                 liveMic = active && !pttActive;
                 if (!active) setLiveMicLabel("Live mic: off");
+                if (active && !wasLive && activityResumed) {
+                    updatePhoneBridgeLiveVoice(true, webLiveCaption);
+                } else if (!active && !webLiveConnecting && bridgeLiveVoiceActive) {
+                    updatePhoneBridgeLiveVoice(false, "");
+                }
+                if (!activityResumed && (active || webLiveConnecting)) {
+                    AutoControlService.updateVoiceOverlayLevels((float) userLevel, (float) aiLevel, muted);
+                } else if (!active && !webLiveConnecting) {
+                    AutoControlService.hideVoiceOverlay();
+                }
                 updateVoiceOrb((float) userLevel, (float) aiLevel, active, muted);
+            });
+        }
+
+        @android.webkit.JavascriptInterface
+        public void onVoiceState(
+                final boolean active,
+                final boolean connecting,
+                final boolean aiMuted,
+                final String targetName,
+                final String caption) {
+            runOnUiThread(() -> {
+                webLiveSessionActive = active;
+                webLiveConnecting = connecting;
+                webLiveAiMuted = aiMuted;
+                webLiveTarget = "pc".equalsIgnoreCase(targetName) ? "pc" : "phone";
+                webLiveCaption = caption == null ? "" : caption.trim();
+                boolean isLive = active || connecting;
+                if (isLive) {
+                    if (activityResumed || bridgeLiveVoiceActive) {
+                        updatePhoneBridgeLiveVoice(true, webLiveCaption);
+                    }
+                    if (!activityResumed) {
+                        AutoControlService.showVoiceOverlay(
+                                voiceOverlayCallbacks,
+                                webLiveTarget,
+                                webLiveCaption,
+                                connecting && !active,
+                                aiMuted);
+                    }
+                } else {
+                    AutoControlService.hideVoiceOverlay();
+                    if (bridgeLiveVoiceActive) {
+                        updatePhoneBridgeLiveVoice(false, "");
+                    }
+                }
             });
         }
     }
@@ -1628,12 +1714,48 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         liveMic = false;
         onceListen = false;
         pendingNativeMicStart = false;
+        webLiveSessionActive = false;
+        webLiveConnecting = false;
+        resumeHandsFreeMic = false;
         handler.removeCallbacks(onceListenTimeout);
         stopListening();
         stopNativeMicCapture();
         evalWebLive("window.OmniPhoneLive && window.OmniPhoneLive.stop()");
+        AutoControlService.hideVoiceOverlay();
+        if (bridgeLiveVoiceActive) {
+            updatePhoneBridgeLiveVoice(false, "");
+        }
         if (voiceOrb != null) voiceOrb.setVisibility(View.GONE);
         setLiveMicLabel("Live mic: off");
+    }
+
+    private void stopLiveVoiceFromOverlay() {
+        pttActive = false;
+        liveMic = false;
+        webLiveSessionActive = false;
+        webLiveConnecting = false;
+        resumeHandsFreeMic = false;
+        AutoControlService.hideVoiceOverlay();
+        stopNativeMicCapture();
+        evalWebLive("window.OmniPhoneLive && window.OmniPhoneLive.stop()");
+        if (bridgeLiveVoiceActive) {
+            updatePhoneBridgeLiveVoice(false, "");
+        }
+        if (voiceOrb != null) voiceOrb.setVisibility(View.GONE);
+        setLiveMicLabel("Live mic: off");
+    }
+
+    private void bringOmniToFront() {
+        try {
+            Intent intent = new Intent(getApplicationContext(), OmniActivity.class);
+            intent.setAction(Intent.ACTION_MAIN);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            startActivity(intent);
+        } catch (Exception e) {
+            Log.w(TAG, "Failed to bring OmniDesk to front", e);
+        }
     }
 
     private void noteListenLaunch(Intent intent) {
@@ -2031,7 +2153,14 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     protected void onResume() {
         super.onResume();
         activityResumed = true;
+        AutoControlService.hideVoiceOverlay();
         ensurePhoneControl();
+        if (webLiveSessionActive || webLiveConnecting) {
+            updatePhoneBridgeLiveVoice(true, webLiveCaption);
+        } else if (resumeHandsFreeMic && chatMode && hasMicPermission() && !nativeMicRunning) {
+            resumeHandsFreeMic = false;
+            startNativeMicCapture();
+        }
         updateLocalVoiceBar();
         updatePairingNetworkBanner();
         refreshClipboardPairButton();
@@ -2048,7 +2177,37 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         onceListenStartedForSession = false;
         skipOnceListen = false;
         explicitListenLaunch = false;
-        stopVoice();
+        handler.removeCallbacks(onceListenTimeout);
+        onceListen = false;
+        stopListening();
+
+        boolean keepLiveInBackground = webLiveSessionActive || webLiveConnecting;
+        if (keepLiveInBackground && chatWebLoaded) {
+            // Keep the Gemini Live conversation & AudioRecord alive while other apps
+            // (Home, YouTube Music, Chrome, etc.) are open, and show the floating Voice Orb capsule!
+            if (chatWebView != null) {
+                chatWebView.resumeTimers();
+            }
+            if (voiceOrb != null) {
+                voiceOrb.setVisibility(View.GONE);
+            }
+            AutoControlService.showVoiceOverlay(
+                    voiceOverlayCallbacks,
+                    webLiveTarget,
+                    webLiveCaption,
+                    webLiveConnecting && !webLiveSessionActive,
+                    webLiveAiMuted);
+        } else if (chatMode) {
+            // Idle standby: pause hands-free mic while backgrounded so no mic stays hot when unused
+            resumeHandsFreeMic = nativeMicRunning;
+            stopNativeMicCapture();
+            AutoControlService.hideVoiceOverlay();
+            if (voiceOrb != null) {
+                voiceOrb.setVisibility(View.GONE);
+            }
+        } else {
+            stopVoice();
+        }
         super.onPause();
     }
 
@@ -2082,6 +2241,11 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                     this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIFY);
         }
         Intent intent = new Intent(this, PhoneBridgeService.class);
+        if (webLiveSessionActive || webLiveConnecting) {
+            intent.putExtra(PhoneBridgeService.EXTRA_LIVE_VOICE_ACTIVE, true);
+            intent.putExtra(PhoneBridgeService.EXTRA_VOICE_CAPTION, webLiveCaption);
+            bridgeLiveVoiceActive = true;
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(intent);
@@ -2090,6 +2254,30 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             }
         } catch (Exception e) {
             Log.w(TAG, "phone bridge start failed", e);
+        }
+    }
+
+    private void updatePhoneBridgeLiveVoice(boolean active, String caption) {
+        if (token == null || token.isEmpty()) {
+            bridgeLiveVoiceActive = false;
+            return;
+        }
+        bridgeLiveVoiceActive = active;
+        Intent intent = new Intent(this, PhoneBridgeService.class);
+        intent.putExtra(PhoneBridgeService.EXTRA_LIVE_VOICE_ACTIVE, active);
+        intent.putExtra(PhoneBridgeService.EXTRA_VOICE_CAPTION, caption == null ? "" : caption);
+        try {
+            if (BridgePrefs.running(this)) {
+                startService(intent);
+            } else if (activityResumed) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(intent);
+                } else {
+                    startService(intent);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "phone bridge live voice sync failed", e);
         }
     }
 
@@ -2133,6 +2321,13 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     @Override
     protected void onDestroy() {
+        if (activeInstance.get() == this) {
+            activeInstance = new java.lang.ref.WeakReference<>(null);
+        }
+        AutoControlService.hideVoiceOverlay();
+        if (bridgeLiveVoiceActive) {
+            updatePhoneBridgeLiveVoice(false, "");
+        }
         stopNativeMicCapture();
         rendererRunning = false;
         if (rendererThread != null) rendererThread.interrupt();

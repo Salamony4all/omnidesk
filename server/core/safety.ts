@@ -15,6 +15,60 @@ const SELF_OVERLAY_PATTERNS = [
   /\b(pause_for_user|resume automation|stop \/ release lock)\b/i,
 ];
 
+const IGNORED_SYSTEM_OVERLAY_TITLE_PATTERNS = [
+  /^OmniDesk (?:Capsule|Edge Glow)$/i,
+  /^Program Manager$/i,
+  /\b(?:nvidia\s+(?:geforce\s+)?overlay|geforce\s+overlay|nvidia\s+share|nvidia\s+app\s+overlay)\b/i,
+  /\b(?:xbox\s+game\s+bar|game\s+bar)\b/i,
+  /\b(?:amd\s+software.*overlay|radeon\s+software.*overlay)\b/i,
+  /\b(?:rivatuner|rtss)\b/i,
+  /^Windows Input Experience$/i,
+];
+
+const IGNORED_SYSTEM_OVERLAY_PROCESS_PATTERNS = [
+  /^nvidia\s*(?:share|overlay)$/i,
+  /^nv(?:display\.container|container|sphelper64|shadowplay)$/i,
+  /^gamebar$/i,
+  /^rtss(?:hooks)?$/i,
+  /^textinputhost$/i,
+];
+
+const IGNORED_SYSTEM_OVERLAY_CLASS_PATTERNS = [
+  /^CEF-OSC-WIDGET$/i,
+];
+
+/**
+ * Identifies phantom/always-on-top GPU and OS HUD overlay windows (NVIDIA GeForce
+ * Overlay, Xbox Game Bar, RTSS, Windows Input Experience, OmniDesk HUDs) that
+ * report IsWindowVisible=true even when hidden or transient and should never be
+ * exposed as active/open desktop windows or inspected by UI Automation.
+ */
+export function isIgnoredSystemOverlayWindow(win: {
+  title?: string | null;
+  processName?: string | null;
+  className?: string | null;
+}): boolean {
+  const title = String(win.title ?? '').trim();
+  const proc = String(win.processName ?? '').trim();
+  const cls = String(win.className ?? '').trim();
+  if (title && IGNORED_SYSTEM_OVERLAY_TITLE_PATTERNS.some((p) => p.test(title))) {
+    return true;
+  }
+  if (proc && IGNORED_SYSTEM_OVERLAY_PROCESS_PATTERNS.some((p) => p.test(proc))) {
+    return true;
+  }
+  if (cls && IGNORED_SYSTEM_OVERLAY_CLASS_PATTERNS.some((p) => p.test(cls))) {
+    return true;
+  }
+  return false;
+}
+
+export function filterIgnoredOverlayWindows<
+  T extends { title?: string | null; processName?: string | null; className?: string | null },
+>(windows: T[]): T[] {
+  return windows.filter((w) => !isIgnoredSystemOverlayWindow(w));
+}
+
 /**
  * Unconditionally wraps untrusted screen text, OCR output, window titles,
  * element names, and clipboard contents to defend against prompt injection.

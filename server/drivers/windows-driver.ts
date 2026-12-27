@@ -10,6 +10,8 @@ import type {
 } from '../../shared/types.ts';
 import { detectRuntimeMode, sanitizeChildEnv } from '../core/env-sanitizer.ts';
 import {
+  filterIgnoredOverlayWindows,
+  isIgnoredSystemOverlayWindow,
   isVisionDisabled,
   sanitizeUiNodesForPasswords,
   wrapUntrustedScreenData,
@@ -854,6 +856,14 @@ export class WindowsDesktopDriver {
         }
       }
 
+      windows = filterIgnoredOverlayWindows(windows);
+      if (isIgnoredSystemOverlayWindow({ title: activeWindow })) {
+        activeWindow =
+          windows.find((w) => !/OmniDesk/i.test(w.title))?.title ||
+          windows[0]?.title ||
+          'Desktop';
+      }
+
       const snapshot: DesktopSnapshot = {
         timestamp: new Date().toISOString(),
         environment: this.runtimeMode,
@@ -912,13 +922,22 @@ export class WindowsDesktopDriver {
     const sanitizedTree = sanitizeUiNodesForPasswords(
       Array.isArray(parsed.uiTree) ? (parsed.uiTree as DesktopSnapshot['uiTree']) : [],
     );
-    const activeWindow = typeof parsed.activeWindow === 'string' ? parsed.activeWindow : 'Unknown';
+    const filteredWindows = filterIgnoredOverlayWindows(
+      Array.isArray(parsed.windows) ? (parsed.windows as WindowInfo[]) : [],
+    );
+    let activeWindow = typeof parsed.activeWindow === 'string' ? parsed.activeWindow : 'Unknown';
+    if (isIgnoredSystemOverlayWindow({ title: activeWindow })) {
+      activeWindow =
+        filteredWindows.find((w) => !/OmniDesk/i.test(w.title))?.title ||
+        filteredWindows[0]?.title ||
+        'Desktop';
+    }
     const snapshot: DesktopSnapshot = {
       timestamp: typeof parsed.timestamp === 'string' ? parsed.timestamp : new Date().toISOString(),
       environment: this.runtimeMode,
       activeWindow,
       activeWindowWrapped: wrapUntrustedScreenData(activeWindow),
-      windows: Array.isArray(parsed.windows) ? (parsed.windows as WindowInfo[]) : [],
+      windows: filteredWindows,
       uiTree: sanitizedTree,
       screenshotDataUrl: typeof parsed.screenshotDataUrl === 'string' ? parsed.screenshotDataUrl : undefined,
       screenshotSize: (parsed.screenshotSize as DesktopSnapshot['screenshotSize']) ?? undefined,
