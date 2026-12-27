@@ -36,7 +36,7 @@ function getLiveAiClient(runtime: OmniDeskRuntime): GoogleGenAI | null {
       apiVersion: 'v1beta',
       httpOptions: {
         headers: {
-          'User-Agent': 'OmniDesk-MCP/2.0.16',
+          'User-Agent': 'OmniDesk-MCP/2.0.17',
         },
       },
     });
@@ -453,7 +453,7 @@ export function buildLiveSystemInstruction(
     'When Live Screen video frames are active, observe them naturally without narrating unchanged frames. ' +
     'Ignore transient GPU, recording, or OS HUD overlays (such as NVIDIA GeForce Overlay, AMD Adrenalin, Xbox Game Bar, FPS/performance monitors, volume/brightness OSDs, or OmniDesk\'s own HUD) — never mention, narrate, or interact with them unless the user explicitly asks about them. ' +
     'Execute tasks immediately without asking unnecessary confirmation prompts. ' +
-    'Be concise, fluid, and technical. Speak your replies out loud unless spoken audio output is muted by the user. If muted, continue executing actions and answering normally via text transcript. Yield silently to MCP hosts.'
+    'Be concise, fluid, and technical. For Home-screen app icons or browser shortcuts (e.g. Brave/Chrome PWA links like "YT Music"), tap using android_phone_action(action="tap", label=..., element_id=..., snapshot_id=...) from android_phone_screen, or use open_url("https://...") for known web links. Never guess raw coordinates twice — if a direct action fails or repeats, hand off immediately to delegate_phone_task or delegate_desktop_task. Speak your replies out loud unless spoken audio output is muted by the user. If muted, continue executing actions and answering normally via text transcript. Yield silently to MCP hosts.'
   );
 }
 
@@ -479,7 +479,7 @@ function extractImageFromToolResult(
   return null;
 }
 
-function summarizeLiveToolOutput(result: unknown): Record<string, unknown> {
+export function summarizeLiveToolOutput(result: unknown): Record<string, unknown> {
   if (!result || typeof result !== 'object') {
     return { ok: true, result: result ?? null };
   }
@@ -488,14 +488,62 @@ function summarizeLiveToolOutput(result: unknown): Record<string, unknown> {
     if (key === 'screenshotDataUrl' || key === 'base64Jpeg') continue;
     clone[key] = val;
   }
+
+  let compactElements: Array<Record<string, unknown>> | null = null;
+  if (Array.isArray(clone.elements)) {
+    // Drop redundant raw uiTree so elements + snapshot_id never get wiped by the size cap
+    delete clone.uiTree;
+    compactElements = (clone.elements as Array<Record<string, unknown>>)
+      .slice(0, 45)
+      .map((el) => {
+        if (!el || typeof el !== 'object') return {};
+        const item: Record<string, unknown> = {};
+        if (typeof el.element_id === 'string') item.id = el.element_id;
+        else if (typeof el.id === 'string') item.id = el.id;
+        if (typeof el.name === 'string') item.name = el.name;
+        else if (typeof el.rawName === 'string') item.name = el.rawName;
+        if (typeof el.x === 'number') item.x = el.x;
+        if (typeof el.y === 'number') item.y = el.y;
+        if (Array.isArray(el.actions)) item.actions = el.actions;
+        return item;
+      });
+    clone.elements = compactElements;
+  }
+
+  if (
+    clone.data &&
+    typeof clone.data === 'object' &&
+    Array.isArray((clone.data as Record<string, unknown>).apps)
+  ) {
+    const dataObj = { ...(clone.data as Record<string, unknown>) };
+    const rawApps = dataObj.apps as Array<{ label?: unknown; packageName?: unknown } | string>;
+    const compactApps = rawApps.slice(0, 80).map((a) => {
+      if (typeof a === 'string') return a;
+      const label = typeof a?.label === 'string' ? a.label : '';
+      const pkg = typeof a?.packageName === 'string' ? a.packageName : '';
+      return label && pkg ? `${label} (${pkg})` : label || pkg;
+    });
+    dataObj.apps = compactApps;
+    dataObj.totalApps = rawApps.length;
+    if (rawApps.length > compactApps.length) {
+      dataObj.filterHint =
+        'Showing first 80 apps. Pass action="list_apps" with text="<query>" to search all installed apps.';
+    }
+    clone.data = dataObj;
+  }
+
   const serialized = JSON.stringify(clone);
-  if (serialized.length > 4000) {
-    return {
+  if (serialized.length > 7500) {
+    const fallback: Record<string, unknown> = {
       ok: Boolean((result as { ok?: boolean }).ok ?? true),
       summary: (result as { summary?: string }).summary ?? serialized.slice(0, 3600) + '...',
+      ...(typeof clone.snapshot_id === 'string' ? { snapshot_id: clone.snapshot_id } : {}),
+      ...(typeof clone.activeApp === 'string' ? { activeApp: clone.activeApp } : {}),
+      ...(compactElements ? { elements: compactElements.slice(0, 25) } : {}),
       ...(clone.recovery ? { recovery: clone.recovery } : {}),
       truncated: true,
     };
+    return fallback;
   }
   return clone;
 }
@@ -702,6 +750,23 @@ export async function attachLiveVoiceSession(
   let speaker: 'user' | 'assistant' | null = null;
   let transcript = '';
   let lastUserTranscript = '';
+  let consecutivePhoneFailures = 0;
+  let consecutivePcFailures = 0;
+  let lastPhoneTapKey: string | null = null;
+  let repeatedPhoneTapCount = 0;
+  let lastPcClickKey: string | null = null;
+  let repeatedPcClickCount = 0;
+  let escalatedForCurrentTurn = false;
+
+  const resetEscalationState = () => {
+    consecutivePhoneFailures = 0;
+    consecutivePcFailures = 0;
+    lastPhoneTapKey = null;
+    repeatedPhoneTapCount = 0;
+    lastPcClickKey = null;
+    repeatedPcClickCount = 0;
+    escalatedForCurrentTurn = false;
+  };
   let currentControlTarget: 'pc' | 'phone' =
     typeof runtime.getControlTargetState === 'function'
       ? runtime.getControlTargetState().activeTarget
@@ -801,7 +866,10 @@ export async function attachLiveVoiceSession(
   function flushTranscript() {
     const trimmed = transcript.trim();
     if (speaker && trimmed) {
-      if (speaker === 'user') lastUserTranscript = trimmed;
+      if (speaker === 'user' && trimmed !== lastUserTranscript) {
+        lastUserTranscript = trimmed;
+        resetEscalationState();
+      }
       runtime.pushVoiceTranscript(speaker, trimmed);
     }
     speaker = null;
@@ -812,8 +880,9 @@ export async function attachLiveVoiceSession(
     if (speaker !== from) flushTranscript();
     speaker = from;
     transcript += text;
-    if (from === 'user' && transcript.trim()) {
+    if (from === 'user' && transcript.trim() && transcript.trim() !== lastUserTranscript) {
       lastUserTranscript = transcript.trim();
+      resetEscalationState();
     }
   }
 
@@ -974,8 +1043,10 @@ export async function attachLiveVoiceSession(
           }
 
           resetIdleTimer();
+          const callArgs = (call.args ?? {}) as Record<string, unknown>;
           if (isDelegatedTool(toolName)) {
             activeDelegation = { id: callId, name: toolName };
+            resetEscalationState();
           }
           safeSendClient({
             type: 'tool_status',
@@ -985,10 +1056,86 @@ export async function attachLiveVoiceSession(
             label: formatToolRunningLabel(toolName),
           });
 
+          const tryAutoEscalate = async (
+            delegateTool: 'delegate_phone_task' | 'delegate_desktop_task',
+            failureDetail: string,
+          ): Promise<Record<string, unknown> | null> => {
+            if (escalatedForCurrentTurn || activeDelegation || !lastUserTranscript) {
+              return null;
+            }
+            escalatedForCurrentTurn = true;
+            activeDelegation = { id: callId, name: delegateTool };
+            resetEscalationState();
+            escalatedForCurrentTurn = true;
+            safeSendClient({
+              type: 'tool_status',
+              id: callId,
+              name: delegateTool,
+              status: 'running',
+              label: formatToolRunningLabel(delegateTool),
+            });
+            const goal =
+              delegateTool === 'delegate_phone_task'
+                ? `${lastUserTranscript}\n(Previous direct phone attempt "${toolName}" needed help: ${failureDetail}. Inspect the phone screen, tap any matching Home-screen shortcut label if it is a browser link, or use open_url for web links.)`
+                : `${lastUserTranscript}\n(Previous direct PC attempt "${toolName}" needed help: ${failureDetail}. Inspect the current desktop state and complete the task accurately.)`;
+            try {
+              const delResult = await runtime.executeTool(
+                delegateTool,
+                { goal },
+                {
+                  source: 'live_voice',
+                  hostName: 'Gemini Live',
+                  userPrompt: lastUserTranscript,
+                },
+              );
+              if (closed || !geminiSession) return null;
+              const delObj =
+                delResult && typeof delResult === 'object'
+                  ? (delResult as Record<string, unknown>)
+                  : null;
+              const delOk = delObj && typeof delObj.ok === 'boolean' ? delObj.ok : true;
+              const delErr =
+                delObj && typeof delObj.error === 'string' ? delObj.error : undefined;
+              safeSendClient({
+                type: 'tool_status',
+                id: callId,
+                name: delegateTool,
+                status: delOk ? 'completed' : 'error',
+                ...(delErr ? { error: delErr } : {}),
+              });
+              return {
+                ok: delOk,
+                escalatedTo: delegateTool,
+                ...(typeof delObj?.model === 'string' ? { model: delObj.model } : {}),
+                ...(typeof delObj?.report === 'string' ? { report: delObj.report } : {}),
+                ...(delErr ? { error: delErr } : {}),
+                output: summarizeLiveToolOutput(delResult),
+              };
+            } catch (escErr) {
+              const escMsg = escErr instanceof Error ? escErr.message : String(escErr);
+              safeSendClient({
+                type: 'tool_status',
+                id: callId,
+                name: delegateTool,
+                status: 'error',
+                error: escMsg,
+              });
+              return {
+                ok: false,
+                escalatedTo: delegateTool,
+                error: escMsg,
+              };
+            } finally {
+              if (activeDelegation?.id === callId) {
+                activeDelegation = null;
+              }
+            }
+          };
+
           try {
             const toolResult = await runtime.executeTool(
               toolName,
-              (call.args ?? {}) as Record<string, unknown>,
+              callArgs,
               {
                 source: 'live_voice',
                 hostName: 'Gemini Live',
@@ -1037,11 +1184,89 @@ export async function attachLiveVoiceSession(
               }
             }
 
+            // Track consecutive failures / repeated identical blind taps for auto-escalation
+            let escalatedResponse: Record<string, unknown> | null = null;
+            if (toolName === 'android_phone_action') {
+              if (!isOk) {
+                consecutivePhoneFailures += 1;
+                repeatedPhoneTapCount = 0;
+                const immediatePackageMiss = Boolean(errorText && /package_missing/i.test(errorText));
+                if (immediatePackageMiss || consecutivePhoneFailures >= 2) {
+                  escalatedResponse = await tryAutoEscalate(
+                    'delegate_phone_task',
+                    errorText || 'Phone action failed',
+                  );
+                }
+              } else {
+                const isBlindTap =
+                  callArgs.action === 'tap' &&
+                  typeof callArgs.x === 'number' &&
+                  typeof callArgs.y === 'number' &&
+                  !callArgs.element_id &&
+                  !callArgs.label;
+                if (isBlindTap) {
+                  const tapKey = `${Math.round(Number(callArgs.x) / 15)},${Math.round(Number(callArgs.y) / 15)}`;
+                  if (tapKey === lastPhoneTapKey) {
+                    repeatedPhoneTapCount += 1;
+                  } else {
+                    lastPhoneTapKey = tapKey;
+                    repeatedPhoneTapCount = 1;
+                  }
+                  if (repeatedPhoneTapCount >= 2) {
+                    escalatedResponse = await tryAutoEscalate(
+                      'delegate_phone_task',
+                      `Repeated blind tap at (${callArgs.x}, ${callArgs.y}) without completing the goal`,
+                    );
+                  }
+                } else {
+                  consecutivePhoneFailures = 0;
+                  repeatedPhoneTapCount = 0;
+                  lastPhoneTapKey = null;
+                }
+              }
+            } else if (toolName === 'desktop_action' || toolName === 'smart_click') {
+              if (!isOk) {
+                consecutivePcFailures += 1;
+                repeatedPcClickCount = 0;
+                if (consecutivePcFailures >= 2) {
+                  escalatedResponse = await tryAutoEscalate(
+                    'delegate_desktop_task',
+                    errorText || 'PC action failed',
+                  );
+                }
+              } else {
+                const isBlindClick =
+                  toolName === 'desktop_action' &&
+                  callArgs.action === 'click' &&
+                  typeof callArgs.x === 'number' &&
+                  typeof callArgs.y === 'number';
+                if (isBlindClick) {
+                  const clickKey = `${Math.round(Number(callArgs.x) / 15)},${Math.round(Number(callArgs.y) / 15)}`;
+                  if (clickKey === lastPcClickKey) {
+                    repeatedPcClickCount += 1;
+                  } else {
+                    lastPcClickKey = clickKey;
+                    repeatedPcClickCount = 1;
+                  }
+                  if (repeatedPcClickCount >= 2) {
+                    escalatedResponse = await tryAutoEscalate(
+                      'delegate_desktop_task',
+                      `Repeated blind click at (${callArgs.x}, ${callArgs.y}) without completing the goal`,
+                    );
+                  }
+                } else {
+                  consecutivePcFailures = 0;
+                  repeatedPcClickCount = 0;
+                  lastPcClickKey = null;
+                }
+              }
+            }
+
             functionResponses.push({
               id: callId,
               name: toolName,
               scheduling: FunctionResponseScheduling.INTERRUPT,
-              response: {
+              response: escalatedResponse ?? {
                 ok: isOk,
                 ...(errorText ? { error: errorText } : {}),
                 output: summarizeLiveToolOutput(toolResult),
@@ -1057,11 +1282,23 @@ export async function attachLiveVoiceSession(
               status: 'error',
               error: message,
             });
+            let escalatedResponse: Record<string, unknown> | null = null;
+            if (toolName === 'android_phone_action') {
+              consecutivePhoneFailures += 1;
+              if (/package_missing/i.test(message) || consecutivePhoneFailures >= 2) {
+                escalatedResponse = await tryAutoEscalate('delegate_phone_task', message);
+              }
+            } else if (toolName === 'desktop_action' || toolName === 'smart_click') {
+              consecutivePcFailures += 1;
+              if (consecutivePcFailures >= 2) {
+                escalatedResponse = await tryAutoEscalate('delegate_desktop_task', message);
+              }
+            }
             functionResponses.push({
               id: callId,
               name: toolName,
               scheduling: FunctionResponseScheduling.INTERRUPT,
-              response: { ok: false, error: message },
+              response: escalatedResponse ?? { ok: false, error: message },
             });
           } finally {
             if (activeDelegation?.id === callId) {
@@ -1309,7 +1546,11 @@ export async function attachLiveVoiceSession(
       } else if (msg.text && voiceEnabled && geminiSession) {
         resetIdleTimer();
         flushTranscript();
-        lastUserTranscript = msg.text.trim() || lastUserTranscript;
+        const nextText = msg.text.trim();
+        if (nextText && nextText !== lastUserTranscript) {
+          lastUserTranscript = nextText;
+          resetEscalationState();
+        }
         runtime.pushVoiceTranscript('user', msg.text);
         geminiSession.sendRealtimeInput({ text: msg.text });
       }

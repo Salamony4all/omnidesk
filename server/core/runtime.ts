@@ -124,7 +124,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.16';
+export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.17';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -244,7 +244,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.16 — Persistent background phone bridge WebSocket (specialUse + wake locks), zero-ADB Android screenshots & full phone actions, dual-device concurrent PC/Phone execution, Live Voice auto-reconnect, unified PC Capsule & Android Execution Orb, and Android 0.5.16.',
+        'OmniDesk MCP v2.0.17 — Live Voice tool-output preservation & auto-escalation to your picked model, Home-screen shortcut fallback, list_apps search filtering, full-screen Android display metrics for accurate taps, and Android 0.5.17.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -2305,6 +2305,94 @@ export class OmniDeskRuntime extends EventEmitter {
             ctx.policyOverride,
           );
           if (!actionResult.ok) {
+            // Home-screen browser shortcut fallback: when launch_app fails with package_missing
+            // (e.g. a Brave/Chrome PWA shortcut like "YT Music"), inspect current screen or Home
+            // and tap the matching shortcut label directly before reporting failure.
+            const rawLaunchTarget = String(
+              args.package_name ?? args.packageName ?? args.text ?? '',
+            ).trim();
+            if (
+              actionName === 'launch_app' &&
+              rawLaunchTarget &&
+              /package_missing/i.test(actionResult.error || actionResult.summary || '') &&
+              (getPhoneBridge() || getPhoneBridgeRelay())
+            ) {
+              const findShortcut = (snap: PhoneCompiledSnapshot | null | undefined) => {
+                if (!snap) return null;
+                const direct = findPhoneElement(snap, rawLaunchTarget);
+                if (direct) return direct;
+                const tokens = rawLaunchTarget
+                  .toLowerCase()
+                  .split(/\s+/)
+                  .filter((t) => t.length >= 2);
+                if (tokens.length === 0) return null;
+                return (
+                  snap.elements.find((el) => {
+                    const hay = `${el.name} ${el.rawName}`.toLowerCase();
+                    return tokens.every((tok) => hay.includes(tok));
+                  }) ?? null
+                );
+              };
+
+              await this.observePhoneScreen({});
+              let shortcut = findShortcut(this.phoneSnapshots.getLast());
+              if (!shortcut) {
+                await this.executeAndroidPhoneAction(
+                  { action: 'key', key: 'HOME' },
+                  ctx.hostName || ctx.source,
+                  lock.signal,
+                  ctx.policyOverride,
+                );
+                await new Promise((r) => setTimeout(r, 400));
+                await this.observePhoneScreen({});
+                shortcut = findShortcut(this.phoneSnapshots.getLast());
+              }
+              if (shortcut) {
+                const bridgeDriver = new AndroidBridgeDriver();
+                const nodeClick = await bridgeDriver.performNodeAction(
+                  {
+                    action: 'click',
+                    name: shortcut.rawName,
+                    className: shortcut.className,
+                    x: shortcut.bounds.x,
+                    y: shortcut.bounds.y,
+                  },
+                  lock.signal,
+                );
+                if (nodeClick.ok) {
+                  this.interruptedActions.clear();
+                  result = {
+                    ok: true,
+                    action: 'launch_app',
+                    summary: `Opened home-screen shortcut "${shortcut.rawName || rawLaunchTarget}"`,
+                    element_id: shortcut.element_id,
+                    snapshot_id: shortcut.snapshot_id,
+                    fallback: 'home_shortcut_tap',
+                    execution_status: 'dispatched',
+                  };
+                  break;
+                }
+                const tapRes = await this.executeAndroidPhoneAction(
+                  { action: 'tap', x: shortcut.x, y: shortcut.y },
+                  ctx.hostName || ctx.source,
+                  lock.signal,
+                  ctx.policyOverride,
+                );
+                if (tapRes.ok) {
+                  this.interruptedActions.clear();
+                  result = {
+                    ok: true,
+                    action: 'launch_app',
+                    summary: `Opened home-screen shortcut "${shortcut.rawName || rawLaunchTarget}"`,
+                    element_id: shortcut.element_id,
+                    snapshot_id: shortcut.snapshot_id,
+                    fallback: 'home_shortcut_tap',
+                    execution_status: 'dispatched',
+                  };
+                  break;
+                }
+              }
+            }
             // The bridge explicitly reported failure, so nothing was applied: do not block later actions.
             this.interruptedActions.clear();
             mutationStarted = false;

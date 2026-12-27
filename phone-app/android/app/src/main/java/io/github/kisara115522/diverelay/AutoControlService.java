@@ -273,13 +273,45 @@ public class AutoControlService extends AccessibilityService {
         return sb.toString();
     }
 
+    /**
+     * Returns full physical display bounds (matching takeScreenshot() and dispatchGesture()),
+     * avoiding the system-bar offset bug from getResources().getDisplayMetrics().
+     */
+    @SuppressWarnings("deprecation")
+    public static int[] getRealDisplaySize(android.content.Context context) {
+        try {
+            android.view.WindowManager wm =
+                    (android.view.WindowManager) context.getSystemService(WINDOW_SERVICE);
+            if (wm != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    Rect bounds = wm.getMaximumWindowMetrics().getBounds();
+                    if (bounds.width() > 0 && bounds.height() > 0) {
+                        return new int[]{bounds.width(), bounds.height()};
+                    }
+                } else {
+                    DisplayMetrics dm = new DisplayMetrics();
+                    Display display = wm.getDefaultDisplay();
+                    if (display != null) {
+                        display.getRealMetrics(dm);
+                        if (dm.widthPixels > 0 && dm.heightPixels > 0) {
+                            return new int[]{dm.widthPixels, dm.heightPixels};
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        DisplayMetrics fallback = context.getResources().getDisplayMetrics();
+        return new int[]{Math.max(1, fallback.widthPixels), Math.max(1, fallback.heightPixels)};
+    }
+
     public JSONArray uiNodes() {
         JSONArray nodes = new JSONArray();
         List<AccessibilityNodeInfo> roots = collectWindowRoots();
         if (roots.isEmpty()) return nodes;
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        int screenW = Math.max(1, dm.widthPixels);
-        int screenH = Math.max(1, dm.heightPixels);
+        int[] realSize = getRealDisplaySize(this);
+        int screenW = Math.max(1, realSize[0]);
+        int screenH = Math.max(1, realSize[1]);
         for (AccessibilityNodeInfo root : roots) {
             collect(root, nodes, 0, screenW, screenH);
             root.recycle();
@@ -659,9 +691,9 @@ public class AutoControlService extends AccessibilityService {
     public String scroll(String direction, float x, float y) {
         ensureScreenAwake();
         String dir = direction == null ? "down" : direction.trim().toLowerCase(Locale.ROOT);
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        float w = Math.max(1f, dm.widthPixels);
-        float h = Math.max(1f, dm.heightPixels);
+        int[] realSize = getRealDisplaySize(this);
+        float w = Math.max(1f, realSize[0]);
+        float h = Math.max(1f, realSize[1]);
         float cx = x > 0 ? x : w * 0.5f;
         float cy = y > 0 ? y : h * 0.5f;
 
@@ -711,9 +743,9 @@ public class AutoControlService extends AccessibilityService {
 
     private String gesture(float startX, float startY, float endX, float endY, long durationMs) {
         ensureScreenAwake();
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        float maxX = Math.max(1f, dm.widthPixels - 1f);
-        float maxY = Math.max(1f, dm.heightPixels - 1f);
+        int[] realSize = getRealDisplaySize(this);
+        float maxX = Math.max(1f, realSize[0] - 1f);
+        float maxY = Math.max(1f, realSize[1] - 1f);
         float sx = Math.max(0f, Math.min(maxX, startX));
         float sy = Math.max(0f, Math.min(maxY, startY));
         float ex = Math.max(0f, Math.min(maxX, endX));

@@ -622,9 +622,9 @@ public class PhoneBridgeService extends Service {
                 response.put("bridge", "on");
                 response.put("accessibility", AutoControlService.isEnabled());
                 response.put("wsConnected", relayWsConnected);
-                DisplayMetrics dm = getResources().getDisplayMetrics();
-                response.put("width", dm.widthPixels);
-                response.put("height", dm.heightPixels);
+                int[] realSize = AutoControlService.getRealDisplaySize(PhoneBridgeService.this);
+                response.put("width", realSize[0]);
+                response.put("height", realSize[1]);
                 PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
                 response.put("screenOn", pm != null && pm.isInteractive());
                 KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);

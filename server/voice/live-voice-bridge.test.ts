@@ -10,6 +10,7 @@ import {
   buildLiveFunctionDeclarations,
   buildLiveSystemInstruction,
   resolveLiveSessionModel,
+  summarizeLiveToolOutput,
   supportsLiveThinkingConfig,
 } from './live-voice-bridge.ts';
 
@@ -626,6 +627,158 @@ test('live voice exposes non-blocking hybrid delegation tools and streams sub-st
   assert.ok(toolEvents.some((e) => e.status === 'completed' && e.name === 'delegate_phone_task'));
   assert.equal(toolPayloads.length, 1);
   assert.equal(toolPayloads[0].functionResponses[0].response.output.report, 'Opened WhatsApp and sent the message.');
+});
+
+test('summarizeLiveToolOutput preserves snapshot_id, compact elements, and compact apps list under large payloads', () => {
+  const screenResult = {
+    ok: true,
+    snapshot_id: 'psnap_1234',
+    activeApp: 'com.google.android.apps.nexuslauncher',
+    summary: 'Read 50 phone controls (psnap_1234).',
+    uiTree: 'node '.repeat(2000),
+    elements: Array.from({ length: 50 }, (_, i) => ({
+      element_id: `ph_${String(i + 1).padStart(2, '0')}`,
+      name: i === 4 ? 'YT Music' : `Item ${i + 1}`,
+      rawName: i === 4 ? 'YT Music' : `Item ${i + 1}`,
+      x: 100 + i,
+      y: 200 + i,
+      actions: ['click'],
+      className: 'android.widget.TextView',
+      bounds: { x: 10, y: 20, width: 100, height: 100 },
+    })),
+    screenshotDataUrl: 'data:image/jpeg;base64,AAAA',
+  };
+  const screenOut = summarizeLiveToolOutput(screenResult);
+  assert.equal(screenOut.snapshot_id, 'psnap_1234');
+  assert.equal(screenOut.uiTree, undefined);
+  assert.equal(screenOut.screenshotDataUrl, undefined);
+  assert.ok(Array.isArray(screenOut.elements));
+  assert.equal((screenOut.elements as Array<{ name?: string }>)[4].name, 'YT Music');
+  assert.equal((screenOut.elements as Array<unknown>).length, 45);
+
+  const appsResult = {
+    ok: true,
+    action: 'list_apps',
+    summary: 'Found 317 launchable apps on phone',
+    data: {
+      apps: Array.from({ length: 317 }, (_, i) => ({
+        label: i === 12 ? 'YT Music' : `App ${i}`,
+        packageName: i === 12 ? 'com.brave.webapp.ytmusic' : `com.example.app${i}`,
+      })),
+    },
+  };
+  const appsOut = summarizeLiveToolOutput(appsResult);
+  const data = appsOut.data as { apps: string[]; totalApps: number; filterHint?: string };
+  assert.equal(data.totalApps, 317);
+  assert.equal(data.apps.length, 80);
+  assert.equal(data.apps[12], 'YT Music (com.brave.webapp.ytmusic)');
+  assert.ok(data.filterHint);
+});
+
+test('live voice auto-escalates package_missing and repeated blind taps to delegate_phone_task', async () => {
+  const arbiter = new PriorityArbiter('full', 'direct');
+  const sent: Array<Record<string, unknown>> = [];
+  const toolPayloads: any[] = [];
+  const executedTools: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: 1,
+    OPEN: 1,
+    send(data: string) {
+      sent.push(JSON.parse(data));
+    },
+    close() {},
+  });
+  let invoke: (msg: LiveServerMessage) => void = () => {};
+
+  const runtime = Object.assign(new EventEmitter(), {
+    arbiter,
+    windowsDriver: { getRuntimeMode: () => 'windows-host' },
+    getSettings: () => ({
+      noVision: false,
+      voice: {
+        liveModel: 'gemini-4-live',
+        liveToolControl: true,
+        idleTimeoutSec: 60,
+        voiceName: 'Zephyr',
+      },
+    }),
+    providerStore: {
+      getPublicState: () => ({ activeProvider: 'google', activeModel: 'gemini-4-helium' }),
+    },
+    getControlTargetState: () => ({ activeTarget: 'phone', androidConnected: true }),
+    pushSystemMessage() {},
+    pushVoiceTranscript() {},
+    async executeTool(name: string, args: Record<string, unknown>) {
+      executedTools.push({ name, args });
+      if (name === 'android_phone_action' && args.action === 'launch_app') {
+        return { ok: false, error: 'package_missing' };
+      }
+      if (name === 'android_phone_action' && args.action === 'tap') {
+        return { ok: true, summary: 'Tapped phone' };
+      }
+      if (name === 'delegate_phone_task') {
+        return {
+          ok: true,
+          mode: 'delegate',
+          target: 'phone',
+          model: 'gemini-4-helium',
+          report: 'Tapped the YT Music shortcut on the home screen.',
+        };
+      }
+      return { ok: true };
+    },
+  }) as unknown as OmniDeskRuntime;
+
+  const ai = {
+    live: {
+      connect: async ({ callbacks }: any) => {
+        invoke = callbacks.onmessage;
+        return {
+          close() {},
+          sendToolResponse(payload: any) {
+            toolPayloads.push(payload);
+          },
+          sendRealtimeInput() {},
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai);
+  socket.emit('message', JSON.stringify({ type: 'voice', enabled: true }));
+
+  // Turn 1: package_missing auto-escalates immediately to delegate_phone_task
+  socket.emit('message', JSON.stringify({ type: 'text', text: 'Open YT Music' }));
+  invoke({
+    toolCall: {
+      functionCalls: [{ id: 'p1', name: 'android_phone_action', args: { action: 'launch_app', package_name: 'YT Music' } }],
+    },
+  } as unknown as LiveServerMessage);
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.ok(executedTools.some((t) => t.name === 'delegate_phone_task'));
+  assert.equal(toolPayloads[0].functionResponses[0].response.escalatedTo, 'delegate_phone_task');
+  assert.equal(toolPayloads[0].functionResponses[0].response.report, 'Tapped the YT Music shortcut on the home screen.');
+
+  // Turn 2: two identical blind taps auto-escalate to delegate_phone_task
+  executedTools.length = 0;
+  socket.emit('message', JSON.stringify({ type: 'text', text: 'Tap YT Music icon' }));
+  invoke({
+    toolCall: {
+      functionCalls: [{ id: 't1', name: 'android_phone_action', args: { action: 'tap', x: 258, y: 529 } }],
+    },
+  } as unknown as LiveServerMessage);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(executedTools.filter((t) => t.name === 'delegate_phone_task').length, 0);
+
+  invoke({
+    toolCall: {
+      functionCalls: [{ id: 't2', name: 'android_phone_action', args: { action: 'tap', x: 260, y: 530 } }],
+    },
+  } as unknown as LiveServerMessage);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(executedTools.filter((t) => t.name === 'delegate_phone_task').length, 1);
+  assert.equal(toolPayloads[2].functionResponses[0].response.escalatedTo, 'delegate_phone_task');
 });
 
 

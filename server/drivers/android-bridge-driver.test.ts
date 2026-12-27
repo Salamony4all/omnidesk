@@ -76,3 +76,40 @@ test('phone-bridge-registry tracks direct LAN backoff and clears on re-registrat
   assert.equal(isPhoneBridgeDirectBackedOff(), false);
   clearPhoneBridge();
 });
+
+test('AndroidBridgeDriver list_apps supports case-insensitive text query filtering', async () => {
+  clearPhoneBridge();
+  setPhoneBridgeRelay(async (path) => {
+    if (path === '/status') {
+      return {
+        status: 200,
+        body: JSON.stringify({ ok: true, accessibility: true, width: 1080, height: 2400 }),
+      };
+    }
+    if (path === '/apps') {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          ok: true,
+          apps: [
+            { label: 'YouTube', packageName: 'com.google.android.youtube' },
+            { label: 'YT Music', packageName: 'com.brave.webapp.ytmusic' },
+            { label: 'Chrome', packageName: 'com.android.chrome' },
+          ],
+        }),
+      };
+    }
+    return { status: 404, body: JSON.stringify({ ok: false }) };
+  });
+  try {
+    const driver = new AndroidBridgeDriver();
+    const res = await driver.executeAction({ action: 'list_apps', text: 'yt' });
+    assert.equal(res.ok, true);
+    assert.equal(res.data?.totalApps, 3);
+    assert.equal(res.data?.query, 'yt');
+    assert.deepEqual(res.data?.apps, [{ label: 'YT Music', packageName: 'com.brave.webapp.ytmusic' }]);
+  } finally {
+    setPhoneBridgeRelay(null);
+    clearPhoneBridge();
+  }
+});

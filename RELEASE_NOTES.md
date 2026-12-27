@@ -1,3 +1,14 @@
+## OmniDesk MCP v2.0.17
+
+### Live Voice Auto-Escalation, Full-Screen Android Tap Accuracy, Shortcut Fallback & Android 0.5.17
+
+- **Live Voice tool output no longer drops phone controls or app lists:** `summarizeLiveToolOutput` drops redundant raw `uiTree` when compiled `elements` exist, keeps `snapshot_id` + compact `elements` (`id`, `name`, `x`, `y`, `actions`), compacts `list_apps` into searchable `"Label (packageName)"` entries with `totalApps` and `filterHint`, and raises the Live response cap to 7,500 chars.
+- **Automatic Live Voice → Execution Model escalation:** Automatically invokes `delegate_phone_task` (or `delegate_desktop_task`) using your picked reasoning model on `package_missing`, after 2 consecutive failures, or after 2 repeated identical blind taps/clicks—streaming progress labels and speaking the delegated report.
+- **Home-screen shortcut fallback & `list_apps` search:** When `launch_app` returns `package_missing` (e.g., Brave/Chrome PWA shortcuts like `"YT Music"`), OmniDesk checks the current screen (then presses `HOME` once if needed) and taps the matching shortcut label directly. `list_apps` now accepts `text="<query>"` for case-insensitive filtering.
+- **Full physical display metrics on Android (`OmniDesk Phone 0.5.17`):** Uses `WindowManager.getMaximumWindowMetrics()` (API 30+) / `Display.getRealMetrics()` (API 29) across `/status`, UI bounds, `scroll`, and `dispatchGesture` so taps match `takeScreenshot()` coordinates accurately without system-bar offset.
+- **Updater feed & Android 0.5.17 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.17.exe`, and the release attaches `OmniDeskPhone-0.5.17-omni-release.apk` and `OmniDeskPhone-0.5.17-omni-debug.apk`.
+
+### Included from v2.0.16
 ## OmniDesk MCP v2.0.16
 
 ### Seamless Cross-Device Control, Background Phone Relay, Zero-ADB Screenshots & Android 0.5.16

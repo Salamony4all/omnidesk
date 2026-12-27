@@ -504,11 +504,25 @@ export class AndroidBridgeDriver {
           if (!listed.ok) {
             return { ok: false, action: 'list_apps', summary: 'Could not list apps', error: listed.error };
           }
+          const query = (input.text ?? input.packageName ?? '').trim().toLowerCase();
+          const filtered = query
+            ? listed.apps.filter(
+                (a) =>
+                  a.label.toLowerCase().includes(query) ||
+                  a.packageName.toLowerCase().includes(query),
+              )
+            : listed.apps;
           return {
             ok: true,
             action: 'list_apps',
-            summary: `Found ${listed.apps.length} launchable apps on phone`,
-            data: { apps: listed.apps },
+            summary: query
+              ? `Found ${filtered.length} of ${listed.apps.length} apps matching "${query}"`
+              : `Found ${listed.apps.length} launchable apps on phone`,
+            data: {
+              apps: filtered,
+              totalApps: listed.apps.length,
+              ...(query ? { query } : {}),
+            },
           };
         }
         case 'clipboard_read': {
