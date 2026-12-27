@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.21
+
+### Zero-Re-Pair Phone Session Recovery, Refresh/Revoke Throbber & Android 0.5.21
+
+- **Transparent auto-revive on rotated `401` tokens:** `remoteFetch()` now coalesces concurrent `401` responses onto a single silent `/api/remote/revive` call using the saved `sessionCode`, retries the request seamlessly with the fresh Bearer token, and preserves `lastSessionCode` on network errors, `5xx` tunnel glitches, `403` (paused on PC), and token-only `401`—clearing it only on a confirmed host revoke.
+- **Connection-failure Refresh throbber & Revoke controls:** Adds a spinning **Refresh** button and recovery card (**Reconnect Session (`XXXX-XXXX`)** / **Refresh Connection**, **Revoke Saved Session**, and **Scan QR / Switch PC**) on the disconnected screen, a slim in-chat **`Reconnecting to PC…` + Refresh** strip when WS/SSE drops, and hides the redundant **Install on Phone** PWA button inside the native Android app.
+- **Android Keystore token sync & multi-base failover (`OmniDesk Phone 0.5.21`):** Adds `OmniPairing.revive()`, `onSessionUpdated`, `reconnectSession`, and `clearSavedSession` JS bridge handlers so rotated tokens stay synced with `PhoneBridgeService`, trusts all saved Wi-Fi LAN / HTTPS Tunnel bases during failover, and replaces raw WebView main-frame load errors with a dark native retry/throbber screen.
+- **Updater feed & Android 0.5.21 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.21.exe`, and the release attaches `OmniDeskPhone-0.5.21-omni-release.apk` and `OmniDeskPhone-0.5.21-omni-debug.apk`.
+
+### Included from v2.0.20
 ## OmniDesk MCP v2.0.20
 
 ### Multi-Page Home Shortcut Tapping, Dynamic Browser Detection (`Brave - Beta`), Minimalist Phone Chat & AI Settings, and Android 0.5.20

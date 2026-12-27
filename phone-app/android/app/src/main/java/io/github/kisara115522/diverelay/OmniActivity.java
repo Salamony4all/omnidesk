@@ -185,6 +185,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private boolean chatMode = true;
     private boolean nativeMode = false;
     private boolean chatWebLoaded = false;
+    private volatile boolean nativeReconnecting = false;
 
     private final AtomicReference<Bitmap> latestBitmap = new AtomicReference<>();
     private final AtomicReference<FrameMeta> latestMeta = new AtomicReference<>();
@@ -896,8 +897,12 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         chatWebView.addJavascriptInterface(new PhoneLiveNativeJs(), "OmniPhoneLiveNative");
         chatWebView.setWebViewClient(new WebViewClient() {
             private boolean isTrustedHost(String url) {
-                if (url == null || baseUrl == null) return false;
-                return url.startsWith(baseUrl);
+                if (url == null) return false;
+                if (baseUrl != null && url.startsWith(baseUrl)) return true;
+                for (String candidate : OmniPairing.orderedSavedBases(OmniActivity.this, baseUrl)) {
+                    if (candidate != null && url.startsWith(candidate)) return true;
+                }
+                return false;
             }
 
             @Override
@@ -917,6 +922,16 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             public void onPageFinished(WebView view, String url) {
                 if (isTrustedHost(url)) {
                     injectNativeSession(view);
+                }
+            }
+
+            @Override
+            public void onReceivedError(
+                    WebView view,
+                    android.webkit.WebResourceRequest request,
+                    android.webkit.WebResourceError error) {
+                if (request != null && request.isForMainFrame()) {
+                    attemptNativeReconnectFromWeb(true);
                 }
             }
         });
@@ -983,6 +998,38 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         @android.webkit.JavascriptInterface
         public void openPairing() {
             runOnUiThread(OmniActivity.this::showPairingBar);
+        }
+
+        @android.webkit.JavascriptInterface
+        public void onSessionUpdated(final String newToken, final String newSessionCode) {
+            if (newToken == null || newToken.trim().isEmpty()) return;
+            runOnUiThread(() -> {
+                String cleanToken = newToken.trim();
+                String cleanCode = (newSessionCode == null || newSessionCode.trim().isEmpty())
+                        ? (sessionCode == null ? "" : sessionCode)
+                        : newSessionCode.trim();
+                token = cleanToken;
+                sessionCode = cleanCode;
+                if (baseUrl != null && !baseUrl.isEmpty()) {
+                    OmniPairing.save(OmniActivity.this, baseUrl, cleanToken, cleanCode, "Android phone");
+                }
+                startPhoneBridge();
+            });
+        }
+
+        @android.webkit.JavascriptInterface
+        public void reconnectSession() {
+            runOnUiThread(() -> attemptNativeReconnectFromWeb(false));
+        }
+
+        @android.webkit.JavascriptInterface
+        public void clearSavedSession() {
+            runOnUiThread(() -> {
+                OmniPairing.clear(OmniActivity.this);
+                sessionCode = "";
+                token = null;
+                disconnect();
+            });
         }
 
         @android.webkit.JavascriptInterface
@@ -1226,6 +1273,94 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                 if (conn != null) conn.disconnect();
             }
         }
+    }
+
+    private void showNativeRetryScreen(boolean busy, String message) {
+        if (chatWebView == null) return;
+        String safeMsg = android.text.TextUtils.htmlEncode(
+                message == null || message.trim().isEmpty()
+                        ? "Unable to reach your PC. Check Wi-Fi or HTTPS tunnel."
+                        : message.trim());
+        String html = "<!doctype html><html><head><meta charset='utf-8'>"
+                + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                + "<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;"
+                + "background:#09090B;color:#f4f4f5;font-family:system-ui,-apple-system,sans-serif;padding:24px;box-sizing:border-box}"
+                + ".card{width:100%;max-width:340px;background:#111114;border:1px solid rgba(255,255,255,.08);"
+                + "border-radius:16px;padding:24px;text-align:center}"
+                + ".spin{width:28px;height:28px;border:3px solid rgba(16,185,129,.2);border-top-color:#10b981;"
+                + "border-radius:50%;margin:0 auto 14px;animation:r .8s linear infinite}"
+                + "@keyframes r{to{transform:rotate(360deg)}}"
+                + "h2{font-size:16px;margin:0 0 8px}p{font-size:12px;color:#a1a1aa;margin:0 0 18px;line-height:1.45}"
+                + "button{width:100%;min-height:44px;border-radius:12px;border:0;font-size:13px;font-weight:600;cursor:pointer;margin-top:8px}"
+                + ".primary{background:#059669;color:#fff}.sec{background:rgba(255,255,255,.08);color:#e4e4e7}"
+                + "</style></head><body><div class='card'>"
+                + (busy ? "<div class='spin'></div><h2>Reconnecting to PC…</h2>" : "<h2>Connection Interrupted</h2>")
+                + "<p>" + safeMsg + "</p>"
+                + "<button class='primary' onclick='window.OmniPhoneLiveNative&&window.OmniPhoneLiveNative.reconnectSession()'>"
+                + (busy ? "Refreshing…" : "Retry Connection") + "</button>"
+                + "<button class='sec' onclick='window.OmniPhoneLiveNative&&window.OmniPhoneLiveNative.openPairing()'>"
+                + "Pair / Scan QR</button></div></body></html>";
+        chatWebView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
+    }
+
+    private void attemptNativeReconnectFromWeb(boolean showRetryHtmlOnFail) {
+        if (nativeReconnecting) return;
+        nativeReconnecting = true;
+        final String currentBase = baseUrl;
+        final String currentToken = token;
+        final String currentCode = sessionCode;
+        if (showRetryHtmlOnFail) {
+            showNativeRetryScreen(true, "Checking Wi-Fi LAN and HTTPS tunnel…");
+        }
+        new Thread(() -> {
+            java.util.List<String> bases = OmniPairing.orderedSavedBases(this, currentBase);
+            boolean confirmedRevoked = false;
+            String lastErr = null;
+            for (String candidate : bases) {
+                try {
+                    OmniPairing.PairResult revived = OmniPairing.revive(
+                            this, candidate, currentToken, currentCode, "Android phone");
+                    OmniPairing.rememberWorkingBase(this, revived.base, bases);
+                    runOnUiThread(() -> {
+                        boolean baseChanged = currentBase == null || !currentBase.equals(revived.base);
+                        baseUrl = revived.base;
+                        token = revived.token;
+                        sessionCode = revived.sessionCode;
+                        startPhoneBridge();
+                        if (chatWebView != null) {
+                            String curUrl = chatWebView.getUrl();
+                            boolean onErrorOrBlank = curUrl == null || curUrl.startsWith("data:")
+                                    || curUrl.equals("about:blank");
+                            if (baseChanged || showRetryHtmlOnFail || onErrorOrBlank) {
+                                chatWebView.loadUrl(revived.base + "/remote");
+                            } else {
+                                injectNativeSession(chatWebView);
+                            }
+                        }
+                        nativeReconnecting = false;
+                    });
+                    return;
+                } catch (Exception e) {
+                    lastErr = e.getMessage();
+                    if (lastErr != null && lastErr.toLowerCase(java.util.Locale.US).contains("revoked")) {
+                        confirmedRevoked = true;
+                        break;
+                    }
+                }
+            }
+            final boolean isRevoked = confirmedRevoked;
+            final String errText = OmniPairing.friendlyError(this,
+                    lastErr == null ? null : new java.io.IOException(lastErr), bases);
+            runOnUiThread(() -> {
+                nativeReconnecting = false;
+                if (isRevoked) {
+                    showPairingBar();
+                    showPairError("Session was revoked on host PC. Scan a fresh QR code to pair.");
+                } else if (showRetryHtmlOnFail) {
+                    showNativeRetryScreen(false, errText);
+                }
+            });
+        }, "omni-native-reconnect").start();
     }
 
     private void injectNativeSession(WebView view) {

@@ -264,6 +264,68 @@ export function shouldKeepPhoneLiveVoiceOnHide(input: {
   return false;
 }
 
+export const REMOTE_SESSION_CODE_STORAGE_KEY = 'omnidesk_remote_session_code';
+
+/** Returns true when `raw` matches an active 8-character session reconnect code. */
+export function isValidRemoteSessionCode(raw: string | null | undefined): boolean {
+  return classifyRemoteCodeInput(raw || '') === 'session_code';
+}
+
+/**
+ * Classifies a `/api/remote/revive` failure so temporary network issues,
+ * PC restarts, 5xx tunnel errors, or paused Phone Remote preserve the saved
+ * session code for 1-tap Refresh — clearing it ONLY on a confirmed 401 revoke.
+ */
+export function classifyReviveFailure(input: {
+  status: number | null;
+  usedSessionCode: boolean;
+  networkError?: boolean;
+}): {
+  keepSessionCode: boolean;
+  confirmedRevoked: boolean;
+  message: string;
+} {
+  if (
+    input.networkError ||
+    input.status === null ||
+    input.status >= 500 ||
+    input.status === 408 ||
+    input.status === 429
+  ) {
+    return {
+      keepSessionCode: true,
+      confirmedRevoked: false,
+      message: 'Unable to reach host PC right now. Check Wi-Fi/tunnel and tap Refresh.',
+    };
+  }
+  if (input.status === 403) {
+    return {
+      keepSessionCode: true,
+      confirmedRevoked: false,
+      message: 'Phone Remote is paused on host PC. Enable it on PC and tap Refresh.',
+    };
+  }
+  if (input.status === 401 && input.usedSessionCode) {
+    return {
+      keepSessionCode: false,
+      confirmedRevoked: true,
+      message: 'Session was revoked on host PC. Scan the QR code or enter a new code to pair.',
+    };
+  }
+  if (input.status === 401 && !input.usedSessionCode) {
+    return {
+      keepSessionCode: true,
+      confirmedRevoked: false,
+      message: 'Session token expired. Tap Refresh to reconnect.',
+    };
+  }
+  return {
+    keepSessionCode: true,
+    confirmedRevoked: false,
+    message: 'Could not reconnect right now. Tap Refresh to try again.',
+  };
+}
+
 /**
  * Formats a concise single-line status caption shared by the in-app
  * PhoneVoiceOrb and the system-wide Android Floating Voice Orb capsule.

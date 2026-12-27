@@ -550,6 +550,68 @@ public final class OmniPairing {
         }
     }
 
+    /**
+     * Rotates the Bearer token and refreshes session state without re-pairing.
+     * Throws a non-retriable 401 message only when reviving via a saved sessionCode
+     * is explicitly rejected as revoked by the host PC.
+     */
+    public static PairResult revive(
+            Context context,
+            String baseUrl,
+            String bearerToken,
+            String sessionCode,
+            String label) throws IOException {
+        String base = normalizeBase(baseUrl);
+        if (base == null) throw new IOException("Invalid PC address.");
+        boolean hasCode = sessionCode != null && !sessionCode.trim().isEmpty();
+        boolean hasToken = bearerToken != null && !bearerToken.trim().isEmpty();
+        if (!hasCode && !hasToken) {
+            throw new IOException("No saved session to revive.");
+        }
+        try {
+            JSONObject body = new JSONObject();
+            if (hasCode) body.put("sessionCode", sessionCode.trim());
+            body.put("deviceLabel", label == null || label.isEmpty() ? "Android phone" : label);
+            Request.Builder reqBuilder = new Request.Builder()
+                    .url(base + "/api/remote/revive")
+                    .post(RequestBody.create(body.toString(), JSON));
+            if (hasToken) {
+                reqBuilder.header("Authorization", "Bearer " + bearerToken.trim());
+            }
+            try (Response response = clientFor(base).newCall(reqBuilder.build()).execute()) {
+                String text = response.body() == null ? "" : response.body().string();
+                JSONObject json = null;
+                try {
+                    json = new JSONObject(text);
+                } catch (Exception ignored) {
+                }
+                if (response.code() == 401 && hasCode) {
+                    String err = json != null ? json.optString("error", "") : "";
+                    throw new IOException(
+                            err.isEmpty() ? "Session revoked on host PC (HTTP 401)" : err);
+                }
+                if (!response.isSuccessful() || json == null || !json.optBoolean("ok", false) || json.isNull("token")) {
+                    String err = json != null ? json.optString("error", "") : "";
+                    throw new IOException(
+                            err.isEmpty() ? "Reconnect failed (HTTP " + response.code() + ")" : err);
+                }
+                String freshToken = json.getString("token");
+                String resolvedCode = sessionCode == null ? "" : sessionCode.trim();
+                JSONObject device = json.optJSONObject("device");
+                if (device != null) {
+                    String devCode = device.optString("sessionCode", "");
+                    if (!devCode.isEmpty()) resolvedCode = devCode;
+                }
+                save(context, base, freshToken, resolvedCode, label);
+                return new PairResult(freshToken, base, resolvedCode, true);
+            }
+        } catch (IOException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IOException("Reconnect failed: " + e.getMessage(), e);
+        }
+    }
+
     public static String fetchTicket(Context context, String baseUrl, String token) throws IOException {
         String base = normalizeBase(baseUrl);
         if (base == null) throw new IOException("Invalid PC address.");

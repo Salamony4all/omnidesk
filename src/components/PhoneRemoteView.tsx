@@ -65,11 +65,14 @@ import {
   type WebRtcIceCandidatePayload,
 } from '../../shared/webrtc-protocol.ts';
 import {
+  classifyReviveFailure,
   computeNextScreenToggleState,
   computeRemoteScreenPollMs,
   formatRemoteSessionCode,
   isRemoteBearerToken,
   isRemoteSocketStale,
+  isValidRemoteSessionCode,
+  REMOTE_SESSION_CODE_STORAGE_KEY,
   resolveRemoteTransportBadge,
   shouldKeepPhoneLiveVoiceOnHide,
   type RemotePortraitPane,
@@ -136,12 +139,87 @@ function detectInitialStreamMode(): RemoteStreamMode {
   return 'fluid';
 }
 
+function getNativePhoneHost(): NativePhoneHost | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as Window & { OmniPhoneLiveNative?: NativePhoneHost }).OmniPhoneLiveNative;
+}
+
+function readPersistedSessionCode(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const nativeCode = (
+      window as Window & { __omnideskNativeSession?: { token?: string; sessionCode?: string } }
+    ).__omnideskNativeSession?.sessionCode;
+    if (isValidRemoteSessionCode(nativeCode)) {
+      return formatRemoteSessionCode(String(nativeCode));
+    }
+  } catch {
+    // Ignore
+  }
+  for (const store of [
+    () => window.sessionStorage,
+    () => window.localStorage,
+  ]) {
+    try {
+      const saved = store().getItem(REMOTE_SESSION_CODE_STORAGE_KEY);
+      if (isValidRemoteSessionCode(saved)) {
+        return formatRemoteSessionCode(String(saved));
+      }
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }
+  return null;
+}
+
+function persistSessionCode(code: string | null): void {
+  if (typeof window === 'undefined') return;
+  const formatted = code && isValidRemoteSessionCode(code) ? formatRemoteSessionCode(code) : null;
+  for (const store of [
+    () => window.sessionStorage,
+    () => window.localStorage,
+  ]) {
+    try {
+      if (formatted) {
+        store().setItem(REMOTE_SESSION_CODE_STORAGE_KEY, formatted);
+      } else {
+        store().removeItem(REMOTE_SESSION_CODE_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }
+}
+
+function syncNativeSession(nextToken: string | null, nextCode?: string | null): void {
+  if (typeof window === 'undefined') return;
+  const host = window as Window & {
+    __omnideskNativeSession?: { token?: string; sessionCode?: string };
+    OmniPhoneLiveNative?: NativePhoneHost;
+  };
+  if (nextToken) {
+    const formattedCode =
+      nextCode && isValidRemoteSessionCode(nextCode) ? formatRemoteSessionCode(nextCode) : '';
+    host.__omnideskNativeSession = { token: nextToken, sessionCode: formattedCode };
+    try {
+      host.OmniPhoneLiveNative?.onSessionUpdated?.(nextToken, formattedCode);
+    } catch {
+      // Ignore older APKs without onSessionUpdated
+    }
+  } else {
+    delete host.__omnideskNativeSession;
+  }
+}
+
 export function PhoneRemoteView() {
   // Bearer session token stays strictly in JS/React memory (never persisted in browser storage)
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [device, setDevice] = useState<PairedRemoteDevice | null>(null);
-  const [lastSessionCode, setLastSessionCode] = useState<string | null>(null);
+  const [lastSessionCode, setLastSessionCode] = useState<string | null>(() =>
+    readPersistedSessionCode(),
+  );
   const [reviving, setReviving] = useState(false);
+  const [refreshingConnection, setRefreshingConnection] = useState(false);
   const [reviveFeedback, setReviveFeedback] = useState<string | null>(null);
   const [copiedSessionCode, setCopiedSessionCode] = useState(false);
   const [wsReviveNonce, setWsReviveNonce] = useState(0);
@@ -215,9 +293,10 @@ export function PhoneRemoteView() {
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   const tokenRef = useRef<string | null>(authToken);
-  const sessionCodeRef = useRef<string | null>(null);
+  const sessionCodeRef = useRef<string | null>(lastSessionCode);
   const pendingWsTicketRef = useRef<string | null>(null);
   const revivingRef = useRef<boolean>(false);
+  const autoRevivePromiseRef = useRef<Promise<string | null> | null>(null);
   const lastPingSentAtRef = useRef<number>(0);
   const lastPongReceivedAtRef = useRef<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
@@ -397,6 +476,7 @@ export function PhoneRemoteView() {
       teardownRtc(false);
       pendingWsTicketRef.current = null;
       if (!keepSessionCode) {
+        persistSessionCode(null);
         setLastSessionCode(null);
       }
       setAuthToken(null);
@@ -438,12 +518,20 @@ export function PhoneRemoteView() {
         return;
       }
       const tokenStr = String(data.token);
+      const nextCode = data.device?.sessionCode
+        ? String(data.device.sessionCode)
+        : data.sessionCode
+          ? String(data.sessionCode)
+          : null;
       tokenRef.current = tokenStr;
       setAuthToken(tokenStr);
       setDevice(data.device);
-      if (data.device?.sessionCode) {
-        setLastSessionCode(String(data.device.sessionCode));
+      if (nextCode) {
+        persistSessionCode(nextCode);
+        setLastSessionCode(nextCode);
+        sessionCodeRef.current = nextCode;
       }
+      syncNativeSession(tokenStr, nextCode);
       setPairingCodeInput('');
       if (data.revived) {
         setReviveFeedback('Session reconnected');
@@ -460,15 +548,25 @@ export function PhoneRemoteView() {
 
   /**
    * 1-click Revoke & Revive: revokes the old Bearer token and stale half-open sockets
-   * on the PC, rotates a fresh session token + WS ticket, and reconnects cleanly —
-   * works even when the PC or phone screen was off or locked.
+   * on the PC, rotates a fresh session token + WS ticket, syncs the rotated token back
+   * to Android Keystore, and preserves `lastSessionCode` on transient errors.
    */
   const reviveConnection = useCallback(
-    async (options?: { silent?: boolean; explicitSessionCode?: string }) => {
-      if (revivingRef.current) return;
-      const bearer = tokenRef.current;
-      const codeToUse = options?.explicitSessionCode?.trim() || sessionCodeRef.current || '';
-      if (!bearer && !codeToUse) return;
+    async (options?: {
+      silent?: boolean;
+      explicitSessionCode?: string;
+      explicitToken?: string;
+    }): Promise<string | null> => {
+      if (revivingRef.current && autoRevivePromiseRef.current) {
+        return autoRevivePromiseRef.current;
+      }
+      const bearer = options?.explicitToken ?? tokenRef.current;
+      const codeToUse =
+        options?.explicitSessionCode?.trim() ||
+        sessionCodeRef.current ||
+        readPersistedSessionCode() ||
+        '';
+      if (!bearer && !codeToUse) return null;
 
       revivingRef.current = true;
       setReviving(true);
@@ -476,73 +574,111 @@ export function PhoneRemoteView() {
         setActionError(null);
         setPairingError(null);
       }
-      try {
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (bearer) {
-          headers.Authorization = `Bearer ${bearer}`;
-        }
-        const res = await fetch('/api/remote/revive', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({
-            ...(codeToUse ? { sessionCode: codeToUse } : {}),
-            ...(deviceLabelInput.trim() ? { deviceLabel: deviceLabelInput.trim() } : {}),
-          }),
-        });
-        const data = await res.json();
-        if (res.status === 401 || res.status === 403) {
-          clearAuthSession(
-            data.error || 'Session revoked on host PC. Scan the QR code on your PC to pair again.',
-            false,
-          );
-          return;
-        }
-        if (!res.ok || !data.ok || !data.token) {
-          const msg = data.error || 'Could not revive connection. Try again in a moment.';
-          if (bearer) setActionError(msg);
-          else setPairingError(msg);
-          return;
-        }
-
-        const freshToken = String(data.token);
-        teardownRtc(false);
-        if (data.wsTicket?.ticket) {
-          pendingWsTicketRef.current = String(data.wsTicket.ticket);
-        }
-        tokenRef.current = freshToken;
-        setAuthToken(freshToken);
-        if (data.device) {
-          setDevice(data.device as PairedRemoteDevice);
-          if (data.device.sessionCode) {
-            setLastSessionCode(String(data.device.sessionCode));
+      const task = (async (): Promise<string | null> => {
+        try {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (bearer) {
+            headers.Authorization = `Bearer ${bearer}`;
           }
+          const res = await fetch('/api/remote/revive', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              ...(codeToUse ? { sessionCode: codeToUse } : {}),
+              ...(deviceLabelInput.trim() ? { deviceLabel: deviceLabelInput.trim() } : {}),
+            }),
+          });
+          let data: Record<string, any> = {};
+          try {
+            data = (await res.json()) as Record<string, any>;
+          } catch {
+            data = {};
+          }
+          if (!res.ok || !data.ok || !data.token) {
+            const verdict = classifyReviveFailure({
+              status: res.status,
+              usedSessionCode: Boolean(codeToUse),
+            });
+            const msg = typeof data.error === 'string' && data.error.trim()
+              ? data.error.trim()
+              : verdict.message;
+            if (verdict.confirmedRevoked) {
+              clearAuthSession(msg, false);
+              return null;
+            }
+            if (codeToUse && verdict.keepSessionCode) {
+              persistSessionCode(codeToUse);
+              setLastSessionCode(formatRemoteSessionCode(codeToUse));
+              sessionCodeRef.current = formatRemoteSessionCode(codeToUse);
+            }
+            if (!options?.silent) {
+              if (bearer && tokenRef.current) setActionError(msg);
+              else setPairingError(msg);
+            }
+            return null;
+          }
+
+          const freshToken = String(data.token);
+          const nextCode = data.device?.sessionCode
+            ? String(data.device.sessionCode)
+            : codeToUse || null;
+          teardownRtc(false);
+          if (data.wsTicket?.ticket) {
+            pendingWsTicketRef.current = String(data.wsTicket.ticket);
+          }
+          tokenRef.current = freshToken;
+          setAuthToken(freshToken);
+          setPairingError(null);
+          if (data.device) {
+            setDevice(data.device as PairedRemoteDevice);
+          }
+          if (nextCode) {
+            const formatted = formatRemoteSessionCode(nextCode);
+            persistSessionCode(formatted);
+            setLastSessionCode(formatted);
+            sessionCodeRef.current = formatted;
+          }
+          syncNativeSession(freshToken, nextCode);
+          setBoot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  pcScreenLocked: Boolean(data.pcScreenLocked),
+                  pcSuspended: Boolean(data.pcSuspended),
+                }
+              : prev,
+          );
+          setWsReviveNonce((n) => n + 1);
+          if (!options?.silent) {
+            const notice = data.pcScreenLocked ? 'Revived (PC locked)' : 'Connection revived';
+            setReviveFeedback(notice);
+            setTimeout(() => setReviveFeedback((prev) => (prev === notice ? null : prev)), 2400);
+          }
+          return freshToken;
+        } catch {
+          const verdict = classifyReviveFailure({
+            status: null,
+            usedSessionCode: Boolean(codeToUse),
+            networkError: true,
+          });
+          if (codeToUse) {
+            persistSessionCode(codeToUse);
+            setLastSessionCode(formatRemoteSessionCode(codeToUse));
+            sessionCodeRef.current = formatRemoteSessionCode(codeToUse);
+          }
+          if (!options?.silent) {
+            if (bearer && tokenRef.current) setActionError(verdict.message);
+            else setPairingError(verdict.message);
+          }
+          return null;
+        } finally {
+          revivingRef.current = false;
+          autoRevivePromiseRef.current = null;
+          setReviving(false);
         }
-        setBoot((prev) =>
-          prev
-            ? {
-                ...prev,
-                pcScreenLocked: Boolean(data.pcScreenLocked),
-                pcSuspended: Boolean(data.pcSuspended),
-              }
-            : prev,
-        );
-        setWsReviveNonce((n) => n + 1);
-        if (!options?.silent) {
-          const notice = data.pcScreenLocked ? 'Revived (PC locked)' : 'Connection revived';
-          setReviveFeedback(notice);
-          setTimeout(() => setReviveFeedback((prev) => (prev === notice ? null : prev)), 2400);
-        }
-      } catch {
-        if (!options?.silent) {
-          const msg =
-            'Unable to reach your PC right now. Check Wi-Fi/tunnel and tap Revive again.';
-          if (bearer) setActionError(msg);
-          else setPairingError(msg);
-        }
-      } finally {
-        revivingRef.current = false;
-        setReviving(false);
-      }
+      })();
+      autoRevivePromiseRef.current = task;
+      return task;
     },
     [clearAuthSession, deviceLabelInput, teardownRtc],
   );
@@ -550,11 +686,18 @@ export function PhoneRemoteView() {
   const adoptNativeSession = useCallback((nextToken: string, nextSessionCode?: string) => {
     const token = String(nextToken || '').trim();
     if (!isRemoteBearerToken(token)) return;
+    const rawCode = String(nextSessionCode || '').trim() || readPersistedSessionCode() || '';
+    const formattedCode = isValidRemoteSessionCode(rawCode)
+      ? formatRemoteSessionCode(rawCode)
+      : null;
     tokenRef.current = token;
     setAuthToken(token);
-    if (nextSessionCode && String(nextSessionCode).trim()) {
-      setLastSessionCode(String(nextSessionCode).trim());
+    if (formattedCode) {
+      persistSessionCode(formattedCode);
+      setLastSessionCode(formattedCode);
+      sessionCodeRef.current = formattedCode;
     }
+    syncNativeSession(token, formattedCode);
     setPairingError(null);
   }, []);
 
@@ -614,6 +757,29 @@ export function PhoneRemoteView() {
       }
       const res = await fetch(url, { ...init, headers });
       if (res.status === 401) {
+        const currentToken = tokenRef.current;
+        if (currentToken && currentToken !== token) {
+          const retryHeaders = new Headers(init?.headers);
+          retryHeaders.set('Authorization', `Bearer ${currentToken}`);
+          if (init?.body && !retryHeaders.has('Content-Type')) {
+            retryHeaders.set('Content-Type', 'application/json');
+          }
+          return fetch(url, { ...init, headers: retryHeaders });
+        }
+        const savedCode = sessionCodeRef.current || readPersistedSessionCode();
+        if (savedCode) {
+          const freshToken = await (autoRevivePromiseRef.current ??
+            reviveConnection({ silent: true, explicitSessionCode: savedCode }));
+          if (freshToken) {
+            const retryHeaders = new Headers(init?.headers);
+            retryHeaders.set('Authorization', `Bearer ${freshToken}`);
+            if (init?.body && !retryHeaders.has('Content-Type')) {
+              retryHeaders.set('Content-Type', 'application/json');
+            }
+            return fetch(url, { ...init, headers: retryHeaders });
+          }
+          throw new Error('Unauthorized');
+        }
         if (tokenRef.current === token && !revivingRef.current) {
           clearAuthSession('Session disconnected or revoked by host PC.', false);
         }
@@ -621,7 +787,7 @@ export function PhoneRemoteView() {
       }
       return res;
     },
-    [clearAuthSession],
+    [clearAuthSession, reviveConnection],
   );
 
   const loadBootstrap = useCallback(async () => {
@@ -634,7 +800,13 @@ export function PhoneRemoteView() {
         if (data.device) {
           setDevice(data.device);
           if (data.device.sessionCode) {
-            setLastSessionCode(data.device.sessionCode);
+            const formatted = formatRemoteSessionCode(data.device.sessionCode);
+            persistSessionCode(formatted);
+            setLastSessionCode(formatted);
+            sessionCodeRef.current = formatted;
+            if (tokenRef.current) {
+              syncNativeSession(tokenRef.current, formatted);
+            }
           }
         }
       }
@@ -1733,7 +1905,71 @@ export function PhoneRemoteView() {
     } catch {
       // Ignore network errors on sign-out
     }
+    syncNativeSession(null);
+    persistSessionCode(null);
     clearAuthSession(undefined, false);
+    getNativePhoneHost()?.clearSavedSession?.();
+  };
+
+  const handleRefreshConnection = async () => {
+    if (revivingRef.current || refreshingConnection || pairingBusy) return;
+    setRefreshingConnection(true);
+    setPairingError(null);
+    let statusNetworkError = false;
+    let hostEnabled = remoteEnabledOnHost;
+    try {
+      const statusRes = await fetch('/api/remote/status', { cache: 'no-store' });
+      const statusData = (await statusRes.json()) as { enabled?: boolean };
+      hostEnabled = Boolean(statusData.enabled);
+      setRemoteEnabledOnHost(hostEnabled);
+    } catch {
+      statusNetworkError = true;
+    }
+
+    try {
+      const savedCode = lastSessionCode || readPersistedSessionCode();
+      const nativeToken = (
+        window as Window & { __omnideskNativeSession?: { token?: string; sessionCode?: string } }
+      ).__omnideskNativeSession?.token;
+      const validNativeToken = nativeToken && isRemoteBearerToken(nativeToken) ? nativeToken : undefined;
+
+      if ((savedCode || validNativeToken) && hostEnabled !== false) {
+        const revived = await reviveConnection({
+          silent: false,
+          explicitSessionCode: savedCode || undefined,
+          explicitToken: validNativeToken,
+        });
+        if (revived) return;
+        if (statusNetworkError) {
+          setPairingError('Unable to reach your PC. Check Wi-Fi or HTTPS tunnel, then tap Refresh.');
+        }
+        return;
+      }
+
+      if (pairingCodeInput.trim()) {
+        await exchangeCode(pairingCodeInput, deviceLabelInput);
+        return;
+      }
+
+      const nativeHost = getNativePhoneHost();
+      if (nativeHost?.reconnectSession) {
+        nativeHost.reconnectSession();
+        return;
+      }
+
+      if (statusNetworkError) {
+        setPairingError('Unable to reach your PC. Check Wi-Fi or HTTPS tunnel, then tap Refresh.');
+      }
+    } finally {
+      setRefreshingConnection(false);
+    }
+  };
+
+  const handleForgetSavedSession = () => {
+    persistSessionCode(null);
+    syncNativeSession(null);
+    clearAuthSession(undefined, false);
+    setPairingError(null);
   };
 
   const handleCopySessionCode = async (code: string) => {
@@ -2187,12 +2423,18 @@ export function PhoneRemoteView() {
 
   // Unpaired state: clean mobile pairing & session reconnect screen with 16px non-zooming inputs
   if (!authToken) {
+    const nativeHost = getNativePhoneHost();
+    const isNativePhoneApp = Boolean(nativeHost);
+    const connectionBusy = reviving || pairingBusy || refreshingConnection;
+    const showRecoveryCard =
+      connectionBusy || Boolean(lastSessionCode) || Boolean(pairingError) || remoteEnabledOnHost === false;
+
     return (
       <div className="min-h-[100dvh] w-full max-w-full overflow-x-hidden bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
         <OfflineIndicator />
         <div className="flex-1 flex flex-col items-center justify-center p-5 min-w-0">
         <div className="w-full max-w-sm min-w-0 bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.08] rounded-2xl p-6 shadow-xs space-y-5">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 flex items-center justify-center shrink-0">
                 <Smartphone className="w-5 h-5" />
@@ -2203,21 +2445,33 @@ export function PhoneRemoteView() {
                 </h1>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-zinc-500 hover:bg-zinc-100 dark:hover:bg-white/[0.06] shrink-0"
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                data-testid="unpaired-refresh-btn"
+                disabled={connectionBusy}
+                onClick={() => void handleRefreshConnection()}
+                aria-label="Refresh connection"
+                title="Refresh / reconnect without re-pairing"
+                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-zinc-500 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-60"
+              >
+                <RefreshCw className={`w-4 h-4 ${connectionBusy ? 'animate-spin text-emerald-500' : ''}`} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-zinc-500 hover:bg-zinc-100 dark:hover:bg-white/[0.06]"
+              >
+                {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
 
           {remoteEnabledOnHost === false && (
             <div className="rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 p-3 text-xs text-amber-800 dark:text-amber-300">
-              Phone Remote is turned off on your PC. Open OmniDesk →{' '}
-              <span className="font-medium">Connect → Phone Remote</span> to enable it and scan the
-              QR code.
+              Phone Remote is paused on your PC. Enable it under{' '}
+              <span className="font-medium">Connect → Phone Remote</span>, then tap Refresh.
             </div>
           )}
 
@@ -2227,29 +2481,65 @@ export function PhoneRemoteView() {
             </div>
           )}
 
-          {lastSessionCode && (
+          {showRecoveryCard && (
             <div className="rounded-xl bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.1] p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                  <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                  <span>Session Code Ready</span>
+              {lastSessionCode && (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200">
+                    <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>Saved Session</span>
+                  </div>
+                  <span
+                    data-testid="unpaired-session-code"
+                    className="font-mono text-sm font-semibold tracking-wider text-zinc-950 dark:text-zinc-50"
+                  >
+                    {formatRemoteSessionCode(lastSessionCode)}
+                  </span>
                 </div>
-                <span
-                  data-testid="unpaired-session-code"
-                  className="font-mono text-sm font-semibold tracking-wider text-zinc-950 dark:text-zinc-50"
-                >
-                  {formatRemoteSessionCode(lastSessionCode)}
-                </span>
-              </div>
+              )}
               <button
                 type="button"
-                disabled={reviving}
-                onClick={() => void reviveConnection({ explicitSessionCode: lastSessionCode })}
-                className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 rounded-xl text-xs font-semibold bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors"
+                data-testid="unpaired-reconnect-btn"
+                disabled={connectionBusy}
+                onClick={() => void handleRefreshConnection()}
+                className={`w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl text-xs font-semibold transition-colors disabled:opacity-60 ${
+                  lastSessionCode
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-zinc-200 text-zinc-900 hover:bg-zinc-300 dark:bg-white/[0.1] dark:text-zinc-100 dark:hover:bg-white/[0.15]'
+                }`}
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${reviving ? 'animate-spin' : ''}`} />
-                {reviving ? 'Reviving Session...' : '1-Click Revive Connection'}
+                <RefreshCw className={`w-4 h-4 ${connectionBusy ? 'animate-spin' : ''}`} />
+                {connectionBusy
+                  ? 'Reconnecting to PC…'
+                  : lastSessionCode
+                    ? `Reconnect Session (${formatRemoteSessionCode(lastSessionCode)})`
+                    : 'Refresh Connection'}
               </button>
+              {(lastSessionCode || (isNativePhoneApp && nativeHost?.openPairing)) && (
+                <div className="flex items-center justify-center gap-3 pt-0.5 text-[11px]">
+                  {lastSessionCode && (
+                    <button
+                      type="button"
+                      data-testid="unpaired-forget-session-btn"
+                      disabled={connectionBusy}
+                      onClick={handleForgetSavedSession}
+                      className="text-zinc-500 hover:text-red-500 dark:hover:text-red-400 transition-colors disabled:opacity-40"
+                    >
+                      Revoke Saved Session
+                    </button>
+                  )}
+                  {isNativePhoneApp && nativeHost?.openPairing && (
+                    <button
+                      type="button"
+                      disabled={connectionBusy}
+                      onClick={() => nativeHost.openPairing?.()}
+                      className="text-teal-600 dark:text-teal-400 hover:underline transition-colors disabled:opacity-40"
+                    >
+                      Scan QR / Switch PC
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -2301,16 +2591,19 @@ export function PhoneRemoteView() {
 
             <button
               type="submit"
-              disabled={pairingBusy || !pairingCodeInput.trim()}
-              className="w-full min-h-[46px] py-2.5 px-4 rounded-xl text-sm font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-40 transition-colors"
+              disabled={connectionBusy || !pairingCodeInput.trim()}
+              className="w-full min-h-[46px] py-2.5 px-4 rounded-xl text-sm font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-40 transition-colors inline-flex items-center justify-center gap-2"
             >
+              {pairingBusy && <RefreshCw className="w-4 h-4 animate-spin" />}
               {pairingBusy ? 'Connecting...' : 'Connect to PC'}
             </button>
           </form>
 
-          <div className="flex flex-col items-center gap-2 pt-1">
-            <PWAInstallButton className="w-full min-h-[42px] rounded-xl" />
-          </div>
+          {!isNativePhoneApp && (
+            <div className="flex flex-col items-center gap-2 pt-1">
+              <PWAInstallButton className="w-full min-h-[42px] rounded-xl" />
+            </div>
+          )}
         </div>
         </div>
       </div>
@@ -2898,6 +3191,29 @@ export function PhoneRemoteView() {
         </div>
       </header>
 
+      {/* Slim In-Chat Reconnecting Throbber Strip */}
+      {!wsConnected && !connectedSse && (
+        <div
+          data-testid="phone-reconnecting-bar"
+          className="shrink-0 flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-amber-200/80 dark:border-amber-500/25 bg-amber-50/90 dark:bg-amber-950/35 text-[11px] text-amber-900 dark:text-amber-200"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0 truncate">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0 text-amber-600 dark:text-amber-400" />
+            <span className="truncate font-medium">
+              {reviving ? 'Reviving session…' : 'Reconnecting to PC…'}
+            </span>
+          </span>
+          <button
+            type="button"
+            disabled={reviving}
+            onClick={() => void reviveConnection({ silent: false })}
+            className="shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border border-amber-300 dark:border-amber-500/40 bg-white/80 dark:bg-amber-500/15 hover:bg-white dark:hover:bg-amber-500/25 disabled:opacity-50"
+          >
+            Refresh
+          </button>
+        </div>
+      )}
+
       {/* Minimalist Tabbed Controls Drawer (Quick / Automations / Session) */}
       {controlsOpen && (
         <div
@@ -3289,7 +3605,7 @@ export function PhoneRemoteView() {
                 </div>
 
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  <PWAInstallButton compact />
+                  {!getNativePhoneHost() && <PWAInstallButton compact />}
                   {(window as unknown as { OmniPhoneLiveNative?: NativePhoneHost }).OmniPhoneLiveNative
                     ?.openNativeScreen && (
                     <button

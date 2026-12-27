@@ -142,7 +142,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.20';
+export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.21';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -262,7 +262,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.20 — Multi-page Home-screen shortcut discovery with foreground verification, dynamic installed-browser detection + Brave - Beta support, streamlined minimalist Phone chat, unified AI settings tab, compact mobile Actions editor, and Android 0.5.20.',
+        'OmniDesk MCP v2.0.21 — Zero-re-pair Phone session recovery with coalesced 401 auto-revive, connection-failure Refresh throbber & Revoke Saved Session controls, Android Keystore token sync & multi-base LAN/Tunnel failover, and Android 0.5.21.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

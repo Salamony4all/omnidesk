@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   clampPanOffset,
   classifyRemoteCodeInput,
+  classifyReviveFailure,
   computeNextScreenToggleState,
   computeRemoteScreenPollMs,
   computeZoomedTapNormCoords,
@@ -10,6 +11,7 @@ import {
   formatRemoteSessionCode,
   isRemoteBearerToken,
   isRemoteSocketStale,
+  isValidRemoteSessionCode,
   normalizeRemoteCodeInput,
   QUICK_REMOTE_HOTKEYS,
   resolveRemoteTransportBadge,
@@ -214,6 +216,31 @@ describe('remote-ui-utils', () => {
     assert.equal(isRemoteBearerToken('a'.repeat(64)), true);
     assert.equal(isRemoteBearerToken('a1b2c3d4e5f67890a1b2c3d4e5f67890'), false);
     assert.equal(isRemoteBearerToken('K7P4-M9X2'), false);
+    assert.equal(isValidRemoteSessionCode('K7P4-M9X2'), true);
+    assert.equal(isValidRemoteSessionCode('123456'), false);
+    assert.equal(isValidRemoteSessionCode(''), false);
+  });
+
+  it('classifies revive failures without dropping saved sessionCode on transient errors', () => {
+    const net = classifyReviveFailure({ status: null, usedSessionCode: true, networkError: true });
+    assert.equal(net.keepSessionCode, true);
+    assert.equal(net.confirmedRevoked, false);
+
+    const srv = classifyReviveFailure({ status: 503, usedSessionCode: true });
+    assert.equal(srv.keepSessionCode, true);
+    assert.equal(srv.confirmedRevoked, false);
+
+    const paused = classifyReviveFailure({ status: 403, usedSessionCode: true });
+    assert.equal(paused.keepSessionCode, true);
+    assert.equal(paused.confirmedRevoked, false);
+
+    const tokOnly = classifyReviveFailure({ status: 401, usedSessionCode: false });
+    assert.equal(tokOnly.keepSessionCode, true);
+    assert.equal(tokOnly.confirmedRevoked, false);
+
+    const revoked = classifyReviveFailure({ status: 401, usedSessionCode: true });
+    assert.equal(revoked.keepSessionCode, false);
+    assert.equal(revoked.confirmedRevoked, true);
   });
 
   it('detects stale half-open WebSockets when pings stop receiving pongs after phone lock', () => {
