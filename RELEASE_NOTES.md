@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.20
+
+### Multi-Page Home Shortcut Tapping, Dynamic Browser Detection (`Brave - Beta`), Minimalist Phone Chat & AI Settings, and Android 0.5.20
+
+- **Multi-page Home-screen shortcut discovery & foreground verification (`OmniDesk Phone 0.5.20`):** Prioritizes active/focused `TYPE_APPLICATION` windows over system bars, blocks oversized parent container clicks (`> 72%` width / `> 45%` height), wakes the screen on navigation keys, reports `launcherApp` on `/status` and `/ui`, navigates to Home and sweeps multiple launcher pages (with `yt` ↔ `youtube` and multi-line / `"YT Music, Brave - Beta"` matching), verifies foreground app launch across node click → center tap → icon-above-label tap, and outputs explicit per-step automation summaries.
+- **Dynamic installed-browser detection & `Brave - Beta` support:** Adds `GET /browsers` on Android (with automatic `GET /apps` fallback for older `0.5.18`/`0.5.19` APKs), `GET /api/automations/browsers`, `GET /api/remote/browsers`, desktop Windows browser detection, and first-class `Brave - Beta` (`com.brave.browser_beta`) resolution across Android, ADB, Windows, and Custom Actions (with a live Refresh button and grouped `Installed` / `Presets` pickers).
+- **Streamlined minimalist Phone chat, unified `AI` settings & compact mobile Actions editor:** Removes mock starter prompts, instructional empty-state clutter, and the idle Recent Actions accordion; collapses successful tool calls to compact single-line rows; unifies Phone controls into **`Quick` · `Actions` · `AI`** without duplicated `Gemini Live Only` toggles; and optimizes the mobile Custom Actions editor with collapsible presets, concise step labels, full-width thumb-friendly 16px inputs, and compact 2-line saved action rows.
+- **Updater feed & Android 0.5.20 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.20.exe`, and the release attaches `OmniDeskPhone-0.5.20-omni-release.apk` and `OmniDeskPhone-0.5.20-omni-debug.apk`.
+
+### Included from v2.0.19
 ## OmniDesk MCP v2.0.19
 
 ### Surfaced Gemini Live Only Mode, Phone Custom Actions & Media Controls, Frozen Split-Screen Chat & Android 0.5.19

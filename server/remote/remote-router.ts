@@ -359,6 +359,18 @@ export function createRemoteControlRouter(
     }
   });
 
+  router.get('/browsers', requireRemoteAuth, async (_req, res) => {
+    try {
+      const browsers = await runtime.listAvailableBrowsers();
+      res.json({ ok: true, ...browsers });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to detect installed browsers.',
+      });
+    }
+  });
+
   router.post('/automations/:id/run', requireRemoteAuth, async (req: AuthenticatedRemoteRequest, res) => {
     try {
       const targetId = String(req.params.id || '').trim();

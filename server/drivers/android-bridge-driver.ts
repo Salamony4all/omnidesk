@@ -1,6 +1,7 @@
 import type {
   AndroidPhoneActionInput,
   AndroidPhoneActionResult,
+  InstalledBrowserOption,
 } from '../../shared/types.ts';
 import { resolveAndroidAppPackage } from './android-adb-driver.ts';
 import {
@@ -17,6 +18,7 @@ interface BridgeStatus {
   width?: number;
   height?: number;
   activeApp?: string | null;
+  launcherApp?: string | null;
   screenOn?: boolean;
   locked?: boolean;
   wsConnected?: boolean;
@@ -28,6 +30,7 @@ interface BridgeUi {
   tree?: string;
   nodes?: unknown;
   activeApp?: string | null;
+  launcherApp?: string | null;
   error?: string;
 }
 
@@ -191,6 +194,108 @@ export class AndroidBridgeDriver {
     }
   }
 
+  async listBrowsers(
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; browsers: InstalledBrowserOption[] } | { ok: false; error: string }> {
+    const normalizeBrowserList = (items: Array<{ label?: string; packageName?: string }>): InstalledBrowserOption[] => {
+      const seen = new Set<string>();
+      const out: InstalledBrowserOption[] = [];
+      for (const item of items) {
+        const pkg = String(item.packageName ?? '').trim();
+        if (!pkg || seen.has(pkg.toLowerCase())) continue;
+        seen.add(pkg.toLowerCase());
+        const label = String(item.label ?? '').trim() || pkg;
+        out.push({ id: pkg, label, packageName: pkg, source: 'installed' });
+      }
+      return out.sort((a, b) => a.label.localeCompare(b.label));
+    };
+
+    try {
+      const res = await this.call<{
+        ok?: boolean;
+        browsers?: Array<{ label?: string; packageName?: string }>;
+        error?: string;
+      }>('/browsers', { signal, timeoutMs: 5000 });
+      if (res.ok !== false && Array.isArray(res.browsers)) {
+        return { ok: true, browsers: normalizeBrowserList(res.browsers) };
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!/HTTP 404|unsupported path|unknown endpoint|Unsupported phone bridge path|HTTP 400/i.test(message)) {
+        return { ok: false, error: message };
+      }
+    }
+
+    // Fallback for older 0.5.18 / 0.5.19 APKs without GET /browsers
+    const apps = await this.listApps(signal);
+    if (!apps.ok) {
+      return apps;
+    }
+    const browserPkgRe =
+      /^(com\.brave\.browser|com\.android\.chrome|com\.chrome\.|org\.mozilla\.(firefox|fenix|focus)|com\.microsoft\.emmx|com\.opera\.|com\.sec\.android\.app\.sbrowser|com\.vivaldi\.browser|com\.duckduckgo\.mobile\.android|com\.kiwibrowser\.|com\.yandex\.browser|com\.UCMobile|com\.heytap\.browser|com\.mi\.globalbrowser|com\.android\.browser|org\.bromite\.|org\.cromite\.|com\.ecosia\.|app\.vanadium|com\.ghostery\.)/i;
+    const browserLabelRe = /\b(browser|brave|chrome|firefox|edge|opera|safari|vivaldi|duckduckgo|samsung internet|kiwi|bromite|cromite|ecosia|fenix)\b/i;
+    const filtered = apps.apps.filter(
+      (a) => browserPkgRe.test(a.packageName) || browserLabelRe.test(a.label),
+    );
+    return { ok: true, browsers: normalizeBrowserList(filtered) };
+  }
+
+  private resolveBrowserHintFromList(hint: string, browsers: InstalledBrowserOption[]): string | null {
+    const clean = hint.trim().toLowerCase();
+    if (!clean || clean === 'default') return null;
+    const norm = clean.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    const pkgList = browsers.map((b) => (b.packageName || b.id).toLowerCase());
+    const findPkg = (candidate: string) => {
+      const idx = pkgList.indexOf(candidate.toLowerCase());
+      return idx >= 0 ? browsers[idx].packageName || browsers[idx].id : null;
+    };
+
+    const candidateMap: Record<string, string[]> = {
+      'brave beta': ['com.brave.browser_beta', 'com.brave.browser', 'com.brave.browser_nightly'],
+      'brave nightly': ['com.brave.browser_nightly', 'com.brave.browser_beta', 'com.brave.browser'],
+      brave: ['com.brave.browser', 'com.brave.browser_beta', 'com.brave.browser_nightly'],
+      'chrome beta': ['com.chrome.beta', 'com.android.chrome', 'com.chrome.dev', 'com.chrome.canary'],
+      chrome: ['com.android.chrome', 'com.chrome.beta', 'com.chrome.dev', 'com.chrome.canary'],
+      'google chrome': ['com.android.chrome', 'com.chrome.beta', 'com.chrome.dev', 'com.chrome.canary'],
+      'firefox beta': ['org.mozilla.firefox_beta', 'org.mozilla.firefox'],
+      firefox: ['org.mozilla.firefox', 'org.mozilla.firefox_beta', 'org.mozilla.fenix'],
+      'mozilla firefox': ['org.mozilla.firefox', 'org.mozilla.firefox_beta', 'org.mozilla.fenix'],
+      'edge beta': ['com.microsoft.emmx.beta', 'com.microsoft.emmx'],
+      edge: ['com.microsoft.emmx', 'com.microsoft.emmx.beta', 'com.microsoft.emmx.canary'],
+      'microsoft edge': ['com.microsoft.emmx', 'com.microsoft.emmx.beta', 'com.microsoft.emmx.canary'],
+      opera: ['com.opera.browser', 'com.opera.mini.native', 'com.opera.gx'],
+      samsung: ['com.sec.android.app.sbrowser', 'com.sec.android.app.sbrowser.beta'],
+      'samsung internet': ['com.sec.android.app.sbrowser', 'com.sec.android.app.sbrowser.beta'],
+      vivaldi: ['com.vivaldi.browser', 'com.vivaldi.browser.snapshot'],
+      duckduckgo: ['com.duckduckgo.mobile.android'],
+    };
+
+    for (const candidate of candidateMap[norm] ?? []) {
+      const hit = findPkg(candidate);
+      if (hit) return hit;
+    }
+
+    const exact = browsers.find((b) => {
+      const lbl = b.label.trim().toLowerCase();
+      const lblNorm = lbl.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+      const pkg = (b.packageName || b.id).toLowerCase();
+      return pkg === clean || lbl === clean || lblNorm === norm;
+    });
+    if (exact) return exact.packageName || exact.id;
+
+    const prefix = browsers.find((b) => {
+      const lblNorm = b.label.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+      return lblNorm.startsWith(norm);
+    });
+    if (prefix) return prefix.packageName || prefix.id;
+
+    const contains = browsers.find((b) => {
+      const lblNorm = b.label.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+      return lblNorm.includes(norm);
+    });
+    return contains ? contains.packageName || contains.id : null;
+  }
+
   async wake(signal?: AbortSignal): Promise<{ ok: boolean; result?: string; error?: string }> {
     try {
       const res = await this.call<{ ok?: boolean; result?: string; error?: string }>('/wake', {
@@ -214,7 +319,15 @@ export class AndroidBridgeDriver {
       const payload: Record<string, string> = { url };
       const cleanBrowser = browser?.trim();
       if (cleanBrowser && cleanBrowser.toLowerCase() !== 'default') {
-        payload.browser = cleanBrowser;
+        let resolvedBrowser = cleanBrowser;
+        if (!cleanBrowser.includes('.')) {
+          const detected = await this.listBrowsers(signal).catch(() => null);
+          if (detected?.ok && detected.browsers.length > 0) {
+            const match = this.resolveBrowserHintFromList(cleanBrowser, detected.browsers);
+            if (match) resolvedBrowser = match;
+          }
+        }
+        payload.browser = resolvedBrowser;
       }
       const res = await this.call<{ ok?: boolean; result?: string; error?: string }>('/open_url', {
         method: 'POST',
@@ -256,7 +369,15 @@ export class AndroidBridgeDriver {
   }
 
   async captureUi(signal?: AbortSignal): Promise<
-    | { ok: true; tree: string; nodes?: unknown; activeApp: string | null; width: number; height: number }
+    | {
+        ok: true;
+        tree: string;
+        nodes?: unknown;
+        activeApp: string | null;
+        launcherApp?: string | null;
+        width: number;
+        height: number;
+      }
     | { ok: false; error: string }
   > {
     if (!getPhoneBridge() && !getPhoneBridgeRelay()) {
@@ -287,11 +408,16 @@ export class AndroidBridgeDriver {
         (typeof status.activeApp === 'string' && status.activeApp) ||
         tree.match(/\bpkg=([^\s]+)/)?.[1] ||
         null;
+      const launcherApp =
+        (typeof ui.launcherApp === 'string' && ui.launcherApp) ||
+        (typeof status.launcherApp === 'string' && status.launcherApp) ||
+        null;
       return {
         ok: true,
         tree,
         nodes: ui.nodes,
         activeApp,
+        launcherApp,
         width: status.width ?? 1080,
         height: status.height ?? 2400,
       };

@@ -38,6 +38,7 @@ export interface PhoneCompiledSnapshot {
   snapshot_id: string;
   timestamp: string;
   activeApp: string | null;
+  launcherApp?: string | null;
   width: number;
   height: number;
   source: 'phone_bridge' | 'adb';
@@ -48,7 +49,7 @@ export interface PhoneCompiledSnapshot {
   complete?: boolean;
 }
 
-const MAX_PHONE_NODES = 200;
+const MAX_PHONE_NODES = 400;
 
 function field(line: string, key: string, nextKeys: string[]): string {
   const start = line.indexOf(`${key}=`);
@@ -215,6 +216,7 @@ function toNorm(pixel: number, size: number): number {
 export function compilePhoneSnapshot(input: {
   nodes: PhoneUiNode[];
   activeApp: string | null;
+  launcherApp?: string | null;
   width: number;
   height: number;
   source: PhoneCompiledSnapshot['source'];
@@ -243,6 +245,7 @@ export function compilePhoneSnapshot(input: {
     snapshot_id,
     timestamp: new Date().toISOString(),
     activeApp: input.activeApp,
+    ...(input.launcherApp ? { launcherApp: input.launcherApp } : {}),
     width: input.width,
     height: input.height,
     source: input.source,
@@ -290,6 +293,125 @@ export function assertPhoneSnapshotFresh(
 
 function centerOf(bounds: PhoneCompiledElement['bounds']): { x: number; y: number } {
   return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+}
+
+const KNOWN_LAUNCHER_SUBSTRINGS = [
+  'launcher',
+  'miui.home',
+  'hilauncher',
+  'sonymobile.home',
+  'bitpit.launcher',
+  'lawnchair',
+  'trebuchet',
+];
+
+export function isLikelyPhoneLauncherPackage(
+  pkg: string | null | undefined,
+  knownLauncherPkg?: string | null,
+): boolean {
+  const clean = (pkg ?? '').trim().toLowerCase();
+  if (!clean || clean === 'com.omnidesk.phone') return false;
+  if (knownLauncherPkg && clean === knownLauncherPkg.trim().toLowerCase()) {
+    return true;
+  }
+  return KNOWN_LAUNCHER_SUBSTRINGS.some((token) => clean.includes(token));
+}
+
+function normalizeShortcutLabel(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildShortcutQueryVariants(query: string): string[] {
+  const base = normalizeShortcutLabel(query);
+  if (!base) return [];
+  const variants = new Set<string>([base]);
+  if (/\byt\b/.test(base)) {
+    variants.add(base.replace(/\byt\b/g, 'youtube'));
+  }
+  if (/\byoutube\b/.test(base)) {
+    variants.add(base.replace(/\byoutube\b/g, 'yt'));
+  }
+  return Array.from(variants);
+}
+
+/**
+ * Finds the best matching Home-screen shortcut element in a phone snapshot.
+ * Skips OmniDesk's own UI and oversized launcher workspace containers.
+ */
+export function findHomeShortcutElement(
+  snapshot: PhoneCompiledSnapshot | null | undefined,
+  labelQuery: string,
+): PhoneCompiledElement | null {
+  if (!snapshot) return null;
+  if (snapshot.activeApp && snapshot.activeApp.trim().toLowerCase() === 'com.omnidesk.phone') {
+    return null;
+  }
+  const variants = buildShortcutQueryVariants(labelQuery);
+  if (variants.length === 0) return null;
+
+  const maxW = snapshot.width * 0.72;
+  const maxH = snapshot.height * 0.45;
+  const candidates: Array<{
+    el: PhoneCompiledElement;
+    score: number;
+    clickable: number;
+    area: number;
+  }> = [];
+
+  for (const el of snapshot.elements) {
+    if (el.enabled === false || el.password) continue;
+    if (el.bounds.width <= 0 || el.bounds.height <= 0) continue;
+    if (el.bounds.width > maxW && el.bounds.height > maxH) continue;
+
+    const raw = (el.rawName || '').trim();
+    if (!raw) continue;
+    const rawNorm = normalizeShortcutLabel(raw);
+    if (!rawNorm) continue;
+
+    const primarySegmentRaw = raw.split(/[,·•|\n]/)[0] ?? raw;
+    const primaryNorm = normalizeShortcutLabel(primarySegmentRaw);
+    const area = el.bounds.width * el.bounds.height;
+    const clickable = el.actions.includes('click') ? 1 : 0;
+
+    let bestScore = 0;
+    for (const q of variants) {
+      const qWords = q.split(' ').filter(Boolean);
+      const shortLimit = Math.max(48, q.length * 3);
+      if (rawNorm === q) {
+        bestScore = Math.max(bestScore, 100);
+      } else if (primaryNorm && primaryNorm === q) {
+        bestScore = Math.max(bestScore, 90);
+      } else if (
+        rawNorm.length <= shortLimit &&
+        qWords.length > 0 &&
+        qWords.every((w) => {
+          const hayWords = rawNorm.split(' ');
+          return hayWords.includes(w) || (w.length >= 3 && rawNorm.includes(w));
+        })
+      ) {
+        bestScore = Math.max(bestScore, 75);
+      } else if (rawNorm.length <= shortLimit && rawNorm.includes(q)) {
+        bestScore = Math.max(bestScore, 50);
+      }
+    }
+
+    if (bestScore > 0) {
+      candidates.push({ el, score: bestScore, clickable, area });
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.clickable !== a.clickable) return b.clickable - a.clickable;
+    return a.area - b.area;
+  });
+  return candidates[0].el;
 }
 
 export function findPhoneElement(

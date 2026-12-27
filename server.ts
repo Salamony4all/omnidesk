@@ -414,6 +414,15 @@ export async function startOmniDeskServer(options?: {
     }
   });
 
+  app.get('/api/automations/browsers', async (_req: Request, res: Response) => {
+    try {
+      const browsers = await runtime.listAvailableBrowsers();
+      res.json({ ok: true, ...browsers });
+    } catch (err) {
+      res.status(500).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
   app.post('/api/automations/:id/run', async (req: Request, res: Response) => {
     try {
       const targetId = String(req.params.id || '').trim();

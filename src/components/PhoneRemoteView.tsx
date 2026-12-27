@@ -15,7 +15,6 @@ import {
   Monitor,
   MonitorOff,
   Moon,
-  MousePointerClick,
   OctagonX,
   Play,
   Plus,
@@ -114,19 +113,6 @@ const REMOTE_THEME_KEY = 'omnidesk_remote_theme';
 const REMOTE_STREAM_MODE_KEY = 'omnidesk_remote_stream_mode';
 const EMPTY_ACTIONS: LiveActionStep[] = [];
 
-const QUICK_PROMPTS = [
-  "What's on my screen right now?",
-  'Check active windows and summarize progress',
-  'Pause and wait for my next instruction',
-];
-
-const PHONE_QUICK_PROMPTS = [
-  'Open WhatsApp',
-  'Open YouTube',
-  "What's on my phone screen right now?",
-  'Go home',
-];
-
 function detectInitialRemoteTheme(): RemoteTheme {
   try {
     const saved = window.localStorage.getItem(REMOTE_THEME_KEY);
@@ -174,7 +160,6 @@ export function PhoneRemoteView() {
   const [controlsTab, setControlsTab] = useState<'quick' | 'automations' | 'session'>('quick');
   const [mediaFeedback, setMediaFeedback] = useState<string | null>(null);
   const [mediaBusy, setMediaBusy] = useState(false);
-  const [actionsOpen, setActionsOpen] = useState(false);
   const [remoteModels, setRemoteModels] = useState<
     Array<{ id: string; label: string; tags: string[] }>
   >([]);
@@ -1861,6 +1846,18 @@ export function PhoneRemoteView() {
     [remoteFetch],
   );
 
+  const handleFetchRemoteBrowsers = useCallback(async () => {
+    const res = await remoteFetch('/api/remote/browsers');
+    const data = await res.json();
+    if (!res.ok || !data?.ok) {
+      return { phoneBrowsers: [], pcBrowsers: [] };
+    }
+    return {
+      phoneBrowsers: Array.isArray(data.phoneBrowsers) ? data.phoneBrowsers : [],
+      pcBrowsers: Array.isArray(data.pcBrowsers) ? data.pcBrowsers : [],
+    };
+  }, [remoteFetch]);
+
   const handleRunRemoteAutomation = useCallback(
     async (id: string): Promise<{ ok: boolean; message: string }> => {
       setActionError(null);
@@ -2204,9 +2201,6 @@ export function PhoneRemoteView() {
                 <h1 className="font-display text-base font-semibold tracking-tight truncate">
                   OmniDesk Phone Remote
                 </h1>
-                <p className="text-xs text-zinc-500 leading-snug">
-                  Wi-Fi, Tailscale, or HTTPS tunnel
-                </p>
               </div>
             </div>
             <button
@@ -2271,7 +2265,7 @@ export function PhoneRemoteView() {
                 htmlFor="remote-pair-code"
                 className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
               >
-                6-Digit Pairing Code or Session Code
+                Pairing or Session Code
               </label>
               <input
                 id="remote-pair-code"
@@ -2316,9 +2310,6 @@ export function PhoneRemoteView() {
 
           <div className="flex flex-col items-center gap-2 pt-1">
             <PWAInstallButton className="w-full min-h-[42px] rounded-xl" />
-            <p className="text-[11px] text-zinc-500 text-center leading-relaxed">
-              Install as an Android/iPhone app for full-screen control, Hold-to-Talk voice, and 1-tap PC ⇄ Phone swap.
-            </p>
           </div>
         </div>
         </div>
@@ -2508,43 +2499,6 @@ export function PhoneRemoteView() {
         </div>
       )}
 
-      {/* Throttled live action stream */}
-            {!taskRunning && recentActions.length > 0 && (
-              <div className="bg-white dark:bg-[#111114] border border-emerald-200/80 dark:border-emerald-500/25 rounded-xl px-3.5 py-2 space-y-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setActionsOpen((open) => !open)}
-                  aria-expanded={actionsOpen}
-                  className="w-full flex items-center gap-2 text-left"
-                >
-                  <MousePointerClick className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  <span className="truncate font-medium">Recent actions</span>
-                  <span className="ml-auto shrink-0 text-[10px] text-zinc-500">{actionsOpen ? 'Hide' : `${recentActions.length}`}</span>
-                  <ChevronDown className={`w-3.5 h-3.5 shrink-0 text-zinc-400 ${actionsOpen ? 'rotate-180' : ''}`} />
-                </button>
-                {actionsOpen && (
-                  <div className="space-y-1">
-                    {throttledActions.slice(-5).map((a) => {
-                      const running = a.status === 'running';
-                      const done = a.status === 'completed';
-                      const bad = a.status === 'blocked' || a.status === 'aborted' || a.status === 'error' || a.status === 'deviation';
-                      return (
-                        <div key={a.id} className="flex items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
-                          <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${running ? 'bg-emerald-500 animate-pulse' : done ? 'bg-emerald-500' : bad ? 'bg-amber-500' : 'bg-zinc-400'}`} />
-                          <span className="truncate">{a.label}</span>
-                          {a.durationMs != null && (
-                            <span className="ml-auto shrink-0 text-[10px] opacity-60">
-                              {Math.round(a.durationMs / 100) / 10}s
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
       {actionError && (
         <div className="rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200/80 dark:border-red-500/25 px-3 py-2 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
           <span className="min-w-0 break-words">{actionError}</span>
@@ -2611,21 +2565,22 @@ export function PhoneRemoteView() {
       {/* Chat Stream */}
       <div className="space-y-2.5 pb-2">
         {visibleMessages.length === 0 ? (
-          <div className="py-4 text-center space-y-2.5">
-            <p className="text-xs text-zinc-500">
-              {activeControlTarget === 'phone'
-                ? 'Tell OmniDesk what to do on this phone, or use voice below.'
-                : screenStreaming
-                  ? 'Send a task to your PC or control it directly on the live screen.'
-                  : 'Send a task to your PC, or tap Stream Screen to view and control your desktop live.'}
-            </p>
+          <div className="py-10 flex flex-col items-center justify-center gap-3 text-center">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-zinc-200/70 dark:bg-white/[0.06] text-zinc-600 dark:text-zinc-300">
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  activeControlTarget === 'phone' ? 'bg-teal-500' : 'bg-emerald-500'
+                }`}
+              />
+              {activeControlTarget === 'phone' ? 'Phone ready' : 'PC ready'}
+            </span>
             <div className="flex flex-wrap items-center justify-center gap-1.5">
-              {enabledAutomations.slice(0, 4).map((auto) => (
+              {enabledAutomations.slice(0, 6).map((auto) => (
                 <button
                   key={auto.id}
                   type="button"
                   onClick={() => void handleRunRemoteAutomation(auto.id)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] text-zinc-800 dark:text-zinc-200 hover:border-teal-400 dark:hover:border-teal-500/50 transition-colors"
+                  className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.1] text-zinc-800 dark:text-zinc-200 hover:border-teal-400 dark:hover:border-teal-500/50 transition-colors"
                 >
                   <Zap className="w-3 h-3 text-amber-500 shrink-0" />
                   <span className="truncate max-w-[160px]">{auto.name}</span>
@@ -2637,23 +2592,11 @@ export function PhoneRemoteView() {
                   setControlsOpen(true);
                   setControlsTab('automations');
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-white border border-dashed border-zinc-300 dark:border-white/[0.15] transition-colors"
+                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-white border border-dashed border-zinc-300 dark:border-white/[0.15] transition-colors"
               >
                 <Plus className="w-3 h-3" />
-                Custom Action
+                Action
               </button>
-            </div>
-            <div className="flex flex-col gap-2">
-              {(activeControlTarget === 'phone' ? PHONE_QUICK_PROMPTS : QUICK_PROMPTS).map((q) => (
-                <button
-                  key={q}
-                  type="button"
-                  onClick={() => void handleSendPrompt(q)}
-                  className="text-left min-h-[44px] px-3.5 py-2.5 rounded-xl text-xs bg-white dark:bg-[#111114] border border-zinc-200/80 dark:border-white/[0.08] text-zinc-700 dark:text-zinc-300 hover:border-zinc-400 dark:hover:border-white/20 transition-colors"
-                >
-                  {q}
-                </button>
-              ))}
             </div>
           </div>
         ) : (
@@ -2661,14 +2604,24 @@ export function PhoneRemoteView() {
             if (msg.toolCall) {
               const isError =
                 msg.toolCall.status === 'error' || msg.toolCall.status === 'blocked';
+              if (!isError) {
+                return (
+                  <div
+                    key={msg.id}
+                    className="flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] text-zinc-500 dark:text-zinc-400 min-w-0"
+                  >
+                    <span className="w-1 h-1 rounded-full bg-emerald-500/80 shrink-0" />
+                    <span className="font-mono shrink-0">{msg.toolCall.name}</span>
+                    {msg.text && (
+                      <span className="truncate opacity-80">· {msg.text}</span>
+                    )}
+                  </div>
+                );
+              }
               return (
                 <div
                   key={msg.id}
-                  className={`rounded-xl px-3 py-2 text-xs border ${
-                    isError
-                      ? 'bg-red-50/70 dark:bg-red-500/10 border-red-200/80 dark:border-red-500/25 text-red-800 dark:text-red-200'
-                      : 'bg-zinc-100/80 dark:bg-white/[0.03] border-zinc-200/70 dark:border-white/[0.06] text-zinc-600 dark:text-zinc-400'
-                  }`}
+                  className="rounded-xl px-3 py-2 text-xs border bg-red-50/70 dark:bg-red-500/10 border-red-200/80 dark:border-red-500/25 text-red-800 dark:text-red-200"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-[11px] truncate">{msg.toolCall.name}</span>
@@ -2679,20 +2632,18 @@ export function PhoneRemoteView() {
                   {msg.text && (
                     <p className="mt-0.5 text-[11px] leading-snug break-words">{msg.text}</p>
                   )}
-                  {isError && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleSendPrompt(
-                          `Retry the failed step (${msg.toolCall?.name}) using a safer approach.`,
-                        )
-                      }
-                      className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-red-700 dark:text-red-300 underline underline-offset-2"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Retry differently
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleSendPrompt(
+                        `Retry the failed step (${msg.toolCall?.name}) using a safer approach.`,
+                      )
+                    }
+                    className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-red-700 dark:text-red-300 underline underline-offset-2"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Retry
+                  </button>
                 </div>
               );
             }
@@ -2802,9 +2753,7 @@ export function PhoneRemoteView() {
           value={promptInput}
           onChange={(e) => setPromptInput(e.target.value)}
           placeholder={
-            activeControlTarget === 'phone'
-              ? 'Message Phone (or say "on PC…")'
-              : 'Message PC (or say "on phone…")'
+            activeControlTarget === 'phone' ? 'Message Phone…' : 'Message PC…'
           }
           aria-label={
             activeControlTarget === 'phone' ? 'Send a task to your phone' : 'Send a task to your PC'
@@ -2963,8 +2912,8 @@ export function PhoneRemoteView() {
             {(
               [
                 ['quick', 'Quick'],
-                ['automations', 'Automations'],
-                ['session', 'Session'],
+                ['automations', 'Actions'],
+                ['session', 'AI'],
               ] as const
             ).map(([tabId, label]) => {
               const active = controlsTab === tabId;
@@ -2975,7 +2924,12 @@ export function PhoneRemoteView() {
                   role="tab"
                   aria-selected={active}
                   data-testid={`phone-controls-tab-${tabId}`}
-                  onClick={() => setControlsTab(tabId)}
+                  onClick={() => {
+                    setControlsTab(tabId);
+                    if (tabId === 'session' && remoteModels.length === 0) {
+                      void loadRemoteModels();
+                    }
+                  }}
                   className={`min-h-[32px] rounded-lg text-xs font-medium transition-colors ${
                     active
                       ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
@@ -2990,39 +2944,37 @@ export function PhoneRemoteView() {
 
           {controlsTab === 'quick' && (
             <div className="space-y-3">
-              {/* 1-Tap Gemini Live Only Mode Switch */}
-              <button
-                type="button"
-                data-testid="phone-quick-live-only-toggle"
-                aria-pressed={liveOnly}
-                onClick={() => void handleToggleRemoteAutoDelegate(liveOnly)}
-                className={`w-full rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors ${
-                  liveOnly
-                    ? 'border-sky-300/80 bg-sky-50/90 dark:border-sky-500/40 dark:bg-sky-950/35'
-                    : 'border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418]'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                    <Zap className={`w-3.5 h-3.5 shrink-0 ${liveOnly ? 'text-sky-600 dark:text-sky-400' : 'text-zinc-400'}`} />
-                    <span>Gemini Live Only</span>
-                  </div>
-                  <div className="text-[11px] text-zinc-500 truncate">
-                    {liveOnly
-                      ? 'Direct fast execution · no model delegation'
-                      : 'Hybrid mode · auto-delegates complex/failed steps'}
-                  </div>
-                </div>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold shrink-0 ${
+              {/* Compact Model + Live Only Switch Bar */}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setControlsTab('session');
+                    setModelMenuOpen(true);
+                    if (remoteModels.length === 0) void loadRemoteModels();
+                  }}
+                  className="flex-1 min-w-0 min-h-[36px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] px-2.5 text-left"
+                >
+                  <span className="font-mono text-[11px] font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                    {boot?.activeModel || 'AI Model'}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="phone-quick-live-only-toggle"
+                  aria-pressed={liveOnly}
+                  onClick={() => void handleToggleRemoteAutoDelegate(liveOnly)}
+                  className={`min-h-[36px] inline-flex items-center gap-1 rounded-xl border px-3 text-[11px] font-semibold shrink-0 transition-colors ${
                     liveOnly
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-zinc-200/80 text-zinc-600 dark:bg-white/[0.1] dark:text-zinc-300'
+                      ? 'border-sky-300/80 bg-sky-600 text-white dark:border-sky-500/50'
+                      : 'border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-600 dark:text-zinc-300'
                   }`}
                 >
-                  {liveOnly ? 'ON' : 'OFF'}
-                </span>
-              </button>
+                  <Zap className="w-3 h-3 shrink-0" />
+                  <span>{liveOnly ? 'Live Only' : 'Hybrid'}</span>
+                </button>
+              </div>
 
               {/* Media Transport Bar */}
               <div className="space-y-1.5">
@@ -3124,18 +3076,18 @@ export function PhoneRemoteView() {
                 </div>
               )}
 
-              {/* 1-Tap Saved Custom Actions */}
+              {/* 1-Tap Saved Actions */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-                    Custom Actions
+                    Actions
                   </span>
                   <button
                     type="button"
                     onClick={() => setControlsTab('automations')}
                     className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline"
                   >
-                    Manage
+                    Edit
                   </button>
                 </div>
                 {enabledAutomations.length === 0 ? (
@@ -3145,7 +3097,7 @@ export function PhoneRemoteView() {
                     className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-300 dark:border-white/[0.15] text-xs text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-white/[0.04]"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Add Custom Action
+                    Add Action
                   </button>
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
@@ -3173,12 +3125,42 @@ export function PhoneRemoteView() {
               automations={savedAutomations}
               onChange={handleSaveRemoteAutomations}
               onRunAutomation={handleRunRemoteAutomation}
+              onFetchBrowsers={handleFetchRemoteBrowsers}
             />
           )}
 
           {controlsTab === 'session' && (
             <div className="space-y-2.5">
-              {/* Model Picker */}
+              {/* 1. Gemini Live Only single-line row */}
+              <label
+                htmlFor="remote-live-auto-delegate"
+                className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] px-3 py-2 cursor-pointer"
+              >
+                <div className="inline-flex items-center gap-2 min-w-0">
+                  <Zap className={`w-3.5 h-3.5 shrink-0 ${liveOnly ? 'text-sky-600 dark:text-sky-400' : 'text-zinc-400'}`} />
+                  <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                    Gemini Live Only
+                  </span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold shrink-0 ${
+                      liveOnly
+                        ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-300'
+                        : 'bg-zinc-100 text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300'
+                    }`}
+                  >
+                    {liveOnly ? 'Direct' : 'Hybrid'}
+                  </span>
+                </div>
+                <input
+                  id="remote-live-auto-delegate"
+                  type="checkbox"
+                  checked={liveOnly}
+                  onChange={(e) => void handleToggleRemoteAutoDelegate(!e.target.checked)}
+                  className="w-4 h-4 accent-sky-600 shrink-0"
+                />
+              </label>
+
+              {/* 2. Agent Model selector + collapsible list */}
               <button
                 type="button"
                 data-testid="remote-model-btn"
@@ -3192,21 +3174,13 @@ export function PhoneRemoteView() {
                     return next;
                   });
                 }}
-                className="w-full min-h-[40px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] px-3 text-left disabled:opacity-60"
+                className="w-full min-h-[38px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] px-3 text-left disabled:opacity-60"
               >
-                <span className="min-w-0 truncate">
-                  <span className="font-mono text-xs text-zinc-900 dark:text-zinc-100">
+                <span className="min-w-0 truncate flex items-center gap-2">
+                  <span className="text-[11px] text-zinc-500 shrink-0">Agent</span>
+                  <span className="font-mono text-xs text-zinc-900 dark:text-zinc-100 truncate">
                     {boot ? boot.activeModel || 'Choose model' : 'Connecting…'}
                   </span>
-                  <span className="ml-2 font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
-                    · Live {activeLiveModel}
-                  </span>
-                  {liveOnly && (
-                    <span className="ml-1.5 inline-flex items-center gap-0.5 rounded-full bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-300 px-1.5 py-0.5 text-[10px] font-semibold align-middle">
-                      <Zap className="w-2.5 h-2.5" />
-                      Live Only
-                    </span>
-                  )}
                 </span>
                 <ChevronDown className={`w-3.5 h-3.5 shrink-0 text-zinc-400 transition-transform ${modelMenuOpen ? 'rotate-180' : ''}`} />
               </button>
@@ -3214,7 +3188,7 @@ export function PhoneRemoteView() {
               {modelMenuOpen && (
                 <div
                   data-testid="remote-model-menu"
-                  className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] max-h-[38vh] overflow-y-auto"
+                  className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] max-h-[34vh] overflow-y-auto"
                 >
                   {modelError && (
                     <div className="px-3 py-2 text-[11px] text-red-600 dark:text-red-400">{modelError}</div>
@@ -3247,89 +3221,48 @@ export function PhoneRemoteView() {
                       })}
                     </div>
                   )}
-                  {remoteLiveModels.length > 0 && (
-                    <div data-testid="remote-live-models-section">
-                      <div className="px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-emerald-700 dark:text-emerald-400 border-y border-zinc-100 dark:border-white/[0.06]">
-                        Live Voice Models
-                      </div>
-                      <button
-                        type="button"
-                        data-testid="phone-model-live-only-toggle"
-                        aria-pressed={liveOnly}
-                        onClick={() => void handleToggleRemoteAutoDelegate(liveOnly)}
-                        className={`w-full px-3 py-2 text-left text-xs border-b border-zinc-100 dark:border-white/[0.06] flex items-center justify-between gap-2 ${
-                          liveOnly
-                            ? 'bg-sky-50/80 dark:bg-sky-950/35'
-                            : 'hover:bg-zinc-50 dark:hover:bg-white/[0.04]'
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-1.5 font-medium text-zinc-900 dark:text-zinc-100">
-                          <Zap className={`w-3.5 h-3.5 ${liveOnly ? 'text-sky-600 dark:text-sky-400' : 'text-zinc-400'}`} />
-                          <span>Gemini Live Only</span>
-                        </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold shrink-0 ${
-                            liveOnly
-                              ? 'bg-sky-600 text-white'
-                              : 'bg-zinc-200/80 text-zinc-600 dark:bg-white/[0.1] dark:text-zinc-300'
-                          }`}
-                        >
-                          {liveOnly ? 'ON' : 'OFF'}
-                        </span>
-                      </button>
-                      <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]" role="listbox">
-                        {remoteLiveModels.map((model) => {
-                          const selected = model.id === activeLiveModel;
-                          return (
-                            <button
-                              key={model.id}
-                              type="button"
-                              role="option"
-                              aria-selected={selected}
-                              data-testid={`remote-live-model-${model.id}`}
-                              disabled={modelBusy}
-                              onClick={() => void handleSelectRemoteLiveModel(model.id)}
-                              className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 ${
-                                selected
-                                  ? 'bg-emerald-50 text-zinc-950 dark:bg-emerald-500/[0.08] dark:text-white'
-                                  : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
-                              }`}
-                            >
-                              <span className="font-mono text-[11px] truncate">{model.id}</span>
-                              {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
 
-              {/* Gemini Live Only Mode Toggle */}
-              <label
-                htmlFor="remote-live-auto-delegate"
-                className="flex items-center justify-between gap-3 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] px-3 py-2.5 cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-zinc-900 dark:text-zinc-100">
-                    Gemini Live Only Mode
+              {/* 3. Live Voice Model clean section */}
+              {remoteLiveModels.length > 0 && (
+                <div
+                  data-testid="remote-live-models-section"
+                  className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] overflow-hidden"
+                >
+                  <div className="px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-emerald-700 dark:text-emerald-400 border-b border-zinc-100 dark:border-white/[0.06] flex items-center justify-between gap-2">
+                    <span>Live Voice</span>
+                    <span className="font-mono normal-case text-zinc-500 truncate">{activeLiveModel}</span>
                   </div>
-                  <div className="text-[11px] text-zinc-500 leading-snug">
-                    Fastest direct execution with zero background model delegation.
+                  <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]" role="listbox">
+                    {remoteLiveModels.map((model) => {
+                      const selected = model.id === activeLiveModel;
+                      return (
+                        <button
+                          key={model.id}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          data-testid={`remote-live-model-${model.id}`}
+                          disabled={modelBusy}
+                          onClick={() => void handleSelectRemoteLiveModel(model.id)}
+                          className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 ${
+                            selected
+                              ? 'bg-emerald-50 text-zinc-950 dark:bg-emerald-500/[0.08] dark:text-white'
+                              : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
+                          }`}
+                        >
+                          <span className="font-mono text-[11px] truncate">{model.id}</span>
+                          {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
-                <input
-                  id="remote-live-auto-delegate"
-                  type="checkbox"
-                  checked={liveOnly}
-                  onChange={(e) => void handleToggleRemoteAutoDelegate(!e.target.checked)}
-                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 shrink-0"
-                />
-              </label>
+              )}
 
-              {/* Session Code, Revive, Theme & Disconnect */}
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              {/* 4. Compact Connection & App Row */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <KeyRound className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
                   <span
@@ -3370,19 +3303,9 @@ export function PhoneRemoteView() {
                       className="min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-[11px] font-medium"
                     >
                       <Monitor className="w-3 h-3" />
-                      Native Screen
+                      Native
                     </button>
                   )}
-                  <button
-                    type="button"
-                    data-testid="phone-target-swap-btn"
-                    disabled={swappingTarget}
-                    onClick={() => void handleSwapTarget()}
-                    className="min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-[11px] font-medium"
-                  >
-                    <ArrowLeftRight className="w-3 h-3" />
-                    Swap
-                  </button>
                   <button
                     type="button"
                     data-testid="phone-revive-btn"

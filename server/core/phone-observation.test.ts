@@ -4,7 +4,9 @@ import {
   assertPhoneElementStillActionable,
   assertPhoneSnapshotFresh,
   compilePhoneSnapshot,
+  findHomeShortcutElement,
   findPhoneElement,
+  isLikelyPhoneLauncherPackage,
   pagePhoneSnapshot,
   parsePhoneBridgeTree,
   parseUiAutomatorXml,
@@ -98,4 +100,106 @@ test('phone snapshots can be paged and filtered', () => {
   assert.equal(page.totalElements, 1);
   assert.equal(page.elements[0].rawName, 'Save');
   assert.equal(page.complete, true);
+});
+
+test('isLikelyPhoneLauncherPackage distinguishes launchers from OmniDesk and regular apps', () => {
+  assert.equal(isLikelyPhoneLauncherPackage('com.omnidesk.phone', 'com.omnidesk.phone'), false);
+  assert.equal(isLikelyPhoneLauncherPackage('com.sec.android.app.launcher'), true);
+  assert.equal(isLikelyPhoneLauncherPackage('com.miui.home'), true);
+  assert.equal(isLikelyPhoneLauncherPackage('com.custom.desktop', 'com.custom.desktop'), true);
+  assert.equal(isLikelyPhoneLauncherPackage('com.android.chrome', 'com.custom.desktop'), false);
+  assert.equal(isLikelyPhoneLauncherPackage(null), false);
+});
+
+test('findHomeShortcutElement skips OmniDesk UI and oversized containers and handles Brave shortcut labels', () => {
+  const omniSnap = compilePhoneSnapshot({
+    activeApp: 'com.omnidesk.phone',
+    width: 1080,
+    height: 2400,
+    source: 'phone_bridge',
+    nodes: [
+      {
+        text: 'YT Music',
+        desc: '',
+        viewId: 'id/preset',
+        className: 'android.widget.TextView',
+        bounds: { x: 80, y: 400, width: 240, height: 80 },
+        clickable: true,
+        longClickable: false,
+        editable: false,
+        scrollable: false,
+        password: false,
+        enabled: true,
+      },
+    ],
+  });
+  assert.equal(findHomeShortcutElement(omniSnap, 'YT Music'), null);
+
+  const homeSnap = compilePhoneSnapshot({
+    activeApp: 'com.sec.android.app.launcher',
+    launcherApp: 'com.sec.android.app.launcher',
+    width: 1080,
+    height: 2400,
+    source: 'phone_bridge',
+    nodes: [
+      {
+        text: 'YT Music',
+        desc: '',
+        viewId: 'id/workspace',
+        className: 'android.view.ViewGroup',
+        bounds: { x: 0, y: 0, width: 1080, height: 2200 },
+        clickable: true,
+        longClickable: false,
+        editable: false,
+        scrollable: true,
+        password: false,
+        enabled: true,
+      },
+      {
+        text: 'YT Music, Brave - Beta',
+        desc: '',
+        viewId: 'id/icon',
+        className: 'android.widget.TextView',
+        bounds: { x: 100, y: 600, width: 200, height: 240 },
+        clickable: true,
+        longClickable: true,
+        editable: false,
+        scrollable: false,
+        password: false,
+        enabled: true,
+      },
+    ],
+  });
+  const hit = findHomeShortcutElement(homeSnap, 'YT Music');
+  assert.ok(hit);
+  assert.equal(hit.rawName, 'YT Music, Brave - Beta');
+
+  const ytExp = findHomeShortcutElement(homeSnap, 'YouTube Music');
+  assert.ok(ytExp);
+  assert.equal(ytExp.rawName, 'YT Music, Brave - Beta');
+
+  const multilineSnap = compilePhoneSnapshot({
+    activeApp: 'com.google.android.apps.nexuslauncher',
+    width: 1080,
+    height: 2400,
+    source: 'phone_bridge',
+    nodes: [
+      {
+        text: 'YT\nMusic',
+        desc: '',
+        viewId: 'id/icon',
+        className: 'android.widget.TextView',
+        bounds: { x: 100, y: 600, width: 180, height: 200 },
+        clickable: true,
+        longClickable: false,
+        editable: false,
+        scrollable: false,
+        password: false,
+        enabled: true,
+      },
+    ],
+  });
+  const multiHit = findHomeShortcutElement(multilineSnap, 'YT Music');
+  assert.ok(multiHit);
+  assert.equal(multiHit.rawName, 'YT\nMusic');
 });

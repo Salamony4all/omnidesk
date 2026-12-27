@@ -132,3 +132,83 @@ test('AndroidBridgeDriver list_apps supports case-insensitive text query filteri
     clearPhoneBridge();
   }
 });
+
+test('AndroidBridgeDriver listBrowsers reads /browsers directly and falls back to /apps on older APKs', async () => {
+  clearPhoneBridge();
+  setPhoneBridgeRelay(async (path) => {
+    if (path === '/browsers') {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          ok: true,
+          browsers: [
+            { label: 'Samsung Internet', packageName: 'com.sec.android.app.sbrowser' },
+            { label: 'Brave - Beta', packageName: 'com.brave.browser_beta' },
+            { label: 'Brave - Beta', packageName: 'com.brave.browser_beta' },
+          ],
+        }),
+      };
+    }
+    return { status: 404, body: JSON.stringify({ ok: false }) };
+  });
+  try {
+    const driver = new AndroidBridgeDriver();
+    const res = await driver.listBrowsers();
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.deepEqual(res.browsers, [
+        { id: 'com.brave.browser_beta', label: 'Brave - Beta', packageName: 'com.brave.browser_beta', source: 'installed' },
+        { id: 'com.sec.android.app.sbrowser', label: 'Samsung Internet', packageName: 'com.sec.android.app.sbrowser', source: 'installed' },
+      ]);
+    }
+  } finally {
+    setPhoneBridgeRelay(null);
+    clearPhoneBridge();
+  }
+
+  // Fallback for older 0.5.18/0.5.19 APKs that lack GET /browsers
+  const openUrlBodies: Array<Record<string, unknown>> = [];
+  setPhoneBridgeRelay(async (path, _method, body) => {
+    if (path === '/browsers') {
+      return { status: 404, body: JSON.stringify({ ok: false, error: 'unsupported path' }) };
+    }
+    if (path === '/apps') {
+      return {
+        status: 200,
+        body: JSON.stringify({
+          ok: true,
+          apps: [
+            { label: 'Brave - Beta', packageName: 'com.brave.browser_beta' },
+            { label: 'Calculator', packageName: 'com.android.calculator2' },
+            { label: 'Chrome', packageName: 'com.android.chrome' },
+          ],
+        }),
+      };
+    }
+    if (path === '/open_url') {
+      openUrlBodies.push(JSON.parse(body ?? '{}'));
+      return { status: 200, body: JSON.stringify({ ok: true, result: 'opened' }) };
+    }
+    return { status: 404, body: JSON.stringify({ ok: false }) };
+  });
+  try {
+    const driver = new AndroidBridgeDriver();
+    const list = await driver.listBrowsers();
+    assert.equal(list.ok, true);
+    if (list.ok) {
+      assert.deepEqual(
+        list.browsers.map((b) => b.packageName),
+        ['com.brave.browser_beta', 'com.android.chrome'],
+      );
+    }
+    await driver.openUrl('https://music.youtube.com', 'brave');
+    await driver.openUrl('https://music.youtube.com', 'brave_beta');
+    assert.deepEqual(openUrlBodies, [
+      { url: 'https://music.youtube.com', browser: 'com.brave.browser_beta' },
+      { url: 'https://music.youtube.com', browser: 'com.brave.browser_beta' },
+    ]);
+  } finally {
+    setPhoneBridgeRelay(null);
+    clearPhoneBridge();
+  }
+});

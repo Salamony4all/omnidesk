@@ -634,6 +634,10 @@ public class PhoneBridgeService extends Service {
                 }
                 String activeApp = AutoControlService.activePackage();
                 if (activeApp != null) response.put("activeApp", activeApp);
+                if (AutoControlService.isEnabled()) {
+                    String launcherApp = AutoControlService.get().resolveHomeLauncherPackage();
+                    if (launcherApp != null) response.put("launcherApp", launcherApp);
+                }
                 response.put("address", "http://" + BridgePrefs.localAddress(PhoneBridgeService.this) + ":" + PORT);
                 response.put("port", PORT);
                 return response;
@@ -657,6 +661,8 @@ public class PhoneBridgeService extends Service {
                 response.put("nodes", AutoControlService.get().uiNodes());
                 String active = AutoControlService.activePackage();
                 if (active != null) response.put("activeApp", active);
+                String launcherApp = AutoControlService.get().resolveHomeLauncherPackage();
+                if (launcherApp != null) response.put("launcherApp", launcherApp);
                 return response;
             }
             if ("GET".equals(method) && path.equals("/screenshot")) {
@@ -667,6 +673,12 @@ public class PhoneBridgeService extends Service {
                 if (!AutoControlService.isEnabled()) return unavailable(response);
                 response.put("ok", true);
                 response.put("apps", AutoControlService.get().listInstalledApps());
+                return response;
+            }
+            if ("GET".equals(method) && path.equals("/browsers")) {
+                if (!AutoControlService.isEnabled()) return unavailable(response);
+                response.put("ok", true);
+                response.put("browsers", AutoControlService.get().listInstalledBrowsers());
                 return response;
             }
             if ("GET".equals(method) && path.equals("/clipboard")) {

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import type {
   DesktopSnapshot,
+  InstalledBrowserOption,
   OcrTextBlock,
   RuntimeMode,
   WindowInfo,
@@ -26,6 +27,89 @@ import { computeFrameHash } from './vision-optimizer.ts';
 
 const execFileAsync = promisify(execFile);
 
+function desktopBrowserCandidates(): ReadonlyArray<{ id: string; label: string; paths: string[] }> {
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const localApp = process.env.LOCALAPPDATA || '';
+  return [
+    {
+      id: 'brave',
+      label: 'Brave',
+      paths: [
+        path.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+        path.join(pf86, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+        localApp ? path.join(localApp, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe') : '',
+      ],
+    },
+    {
+      id: 'brave_beta',
+      label: 'Brave - Beta',
+      paths: [
+        path.join(pf, 'BraveSoftware', 'Brave-Browser-Beta', 'Application', 'brave.exe'),
+        path.join(pf86, 'BraveSoftware', 'Brave-Browser-Beta', 'Application', 'brave.exe'),
+        localApp ? path.join(localApp, 'BraveSoftware', 'Brave-Browser-Beta', 'Application', 'brave.exe') : '',
+      ],
+    },
+    {
+      id: 'chrome',
+      label: 'Chrome',
+      paths: [
+        path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        localApp ? path.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+      ],
+    },
+    {
+      id: 'chrome_beta',
+      label: 'Chrome Beta',
+      paths: [
+        path.join(pf, 'Google', 'Chrome Beta', 'Application', 'chrome.exe'),
+        path.join(pf86, 'Google', 'Chrome Beta', 'Application', 'chrome.exe'),
+        localApp ? path.join(localApp, 'Google', 'Chrome Beta', 'Application', 'chrome.exe') : '',
+      ],
+    },
+    {
+      id: 'edge',
+      label: 'Edge',
+      paths: [
+        path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+        path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      ],
+    },
+    {
+      id: 'edge_beta',
+      label: 'Edge Beta',
+      paths: [
+        path.join(pf86, 'Microsoft', 'Edge Beta', 'Application', 'msedge.exe'),
+        path.join(pf, 'Microsoft', 'Edge Beta', 'Application', 'msedge.exe'),
+      ],
+    },
+    {
+      id: 'firefox',
+      label: 'Firefox',
+      paths: [
+        path.join(pf, 'Mozilla Firefox', 'firefox.exe'),
+        path.join(pf86, 'Mozilla Firefox', 'firefox.exe'),
+        localApp ? path.join(localApp, 'Mozilla Firefox', 'firefox.exe') : '',
+      ],
+    },
+  ];
+}
+
+/**
+ * Lists desktop browsers installed on this Windows host.
+ */
+export function listInstalledDesktopBrowsers(): InstalledBrowserOption[] {
+  if (process.platform !== 'win32') return [];
+  const found: InstalledBrowserOption[] = [];
+  for (const entry of desktopBrowserCandidates()) {
+    if (entry.paths.some((candidate) => candidate && fs.existsSync(candidate))) {
+      found.push({ id: entry.id, label: entry.label, source: 'installed' });
+    }
+  }
+  return found;
+}
+
 /**
  * Resolves a desktop browser executable path on Windows for safe direct launching.
  */
@@ -34,45 +118,31 @@ export function resolveDesktopBrowserBinary(browser: string): string | null {
   if (!clean || clean === 'default') return null;
   if (process.platform !== 'win32') return null;
 
-  const pf = process.env.ProgramFiles || 'C:\\Program Files';
-  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-  const localApp = process.env.LOCALAPPDATA || '';
+  const norm = clean.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const byId = new Map(desktopBrowserCandidates().map((entry) => [entry.id, entry.paths]));
 
-  const candidatesByBrowser: Record<string, string[]> = {
-    brave: [
-      path.join(pf, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
-      path.join(pf86, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
-      localApp ? path.join(localApp, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe') : '',
-    ],
-    chrome: [
-      path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      localApp ? path.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
-    ],
-    edge: [
-      path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    ],
-    firefox: [
-      path.join(pf, 'Mozilla Firefox', 'firefox.exe'),
-      path.join(pf86, 'Mozilla Firefox', 'firefox.exe'),
-      localApp ? path.join(localApp, 'Mozilla Firefox', 'firefox.exe') : '',
-    ],
-  };
+  let lookupOrder: string[] = [];
+  if (norm === 'brave beta') {
+    lookupOrder = ['brave_beta', 'brave'];
+  } else if (norm.includes('brave')) {
+    lookupOrder = ['brave', 'brave_beta'];
+  } else if (norm === 'chrome beta') {
+    lookupOrder = ['chrome_beta', 'chrome'];
+  } else if (norm.includes('chrome')) {
+    lookupOrder = ['chrome', 'chrome_beta'];
+  } else if (norm === 'edge beta') {
+    lookupOrder = ['edge_beta', 'edge'];
+  } else if (norm.includes('edge')) {
+    lookupOrder = ['edge', 'edge_beta'];
+  } else if (norm.includes('firefox')) {
+    lookupOrder = ['firefox'];
+  }
 
-  const key = clean.includes('brave')
-    ? 'brave'
-    : clean.includes('chrome')
-      ? 'chrome'
-      : clean.includes('edge')
-        ? 'edge'
-        : clean.includes('firefox')
-          ? 'firefox'
-          : '';
-  if (!key) return null;
-  for (const candidate of candidatesByBrowser[key] ?? []) {
-    if (candidate && fs.existsSync(candidate)) {
-      return candidate;
+  for (const key of lookupOrder) {
+    for (const candidate of byId.get(key) ?? []) {
+      if (candidate && fs.existsSync(candidate)) {
+        return candidate;
+      }
     }
   }
   return null;

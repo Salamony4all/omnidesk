@@ -35,8 +35,10 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -233,26 +235,41 @@ public class AutoControlService extends AccessibilityService {
     }
 
     private List<AccessibilityNodeInfo> collectWindowRoots() {
-        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        List<AccessibilityNodeInfo> appFocusedRoots = new ArrayList<>();
+        List<AccessibilityNodeInfo> appRoots = new ArrayList<>();
+        List<AccessibilityNodeInfo> otherRoots = new ArrayList<>();
         try {
             List<AccessibilityWindowInfo> windows = getWindows();
             if (windows != null && !windows.isEmpty()) {
                 for (AccessibilityWindowInfo win : windows) {
                     if (win == null) continue;
-                    if (win.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
+                    int type = win.getType();
+                    if (type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
                     AccessibilityNodeInfo root = win.getRoot();
-                    if (root != null) {
-                        if (!isVoiceOverlayNode(root)) {
-                            roots.add(root);
+                    if (root == null) continue;
+                    if (isVoiceOverlayNode(root)) {
+                        root.recycle();
+                        continue;
+                    }
+                    if (type == AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        if (win.isActive() || win.isFocused()) {
+                            appFocusedRoots.add(root);
                         } else {
-                            root.recycle();
+                            appRoots.add(root);
                         }
+                    } else {
+                        otherRoots.add(root);
                     }
                 }
             }
         } catch (Exception e) {
             Log.w(TAG, "getWindows() fallback to active root", e);
         }
+        List<AccessibilityNodeInfo> roots = new ArrayList<>(
+                appFocusedRoots.size() + appRoots.size() + otherRoots.size());
+        roots.addAll(appFocusedRoots);
+        roots.addAll(appRoots);
+        roots.addAll(otherRoots);
         if (roots.isEmpty()) {
             AccessibilityNodeInfo active = getRootInActiveWindow();
             if (active != null && !isVoiceOverlayNode(active)) {
@@ -566,12 +583,20 @@ public class AutoControlService extends AccessibilityService {
                 if (ok) return "typed";
                 return type(text, false, false);
             }
+            int[] realSize = getRealDisplaySize(this);
+            float maxParentW = realSize[0] * 0.72f;
+            float maxParentH = realSize[1] * 0.45f;
             if ("long_press".equals(action)) {
                 if (target.isLongClickable() && target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
                     return "long_clicked";
                 }
                 AccessibilityNodeInfo parent = target.getParent();
-                for (int hop = 0; hop < 5 && parent != null; hop++) {
+                for (int hop = 0; hop < 4 && parent != null; hop++) {
+                    Rect pb = boundsOf(parent);
+                    if (pb.width() > maxParentW || pb.height() > maxParentH) {
+                        parent.recycle();
+                        break;
+                    }
                     if (parent.isLongClickable() && parent.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
                         parent.recycle();
                         return "long_clicked";
@@ -592,7 +617,12 @@ public class AutoControlService extends AccessibilityService {
                     return "clicked";
                 }
                 AccessibilityNodeInfo parent = target.getParent();
-                for (int hop = 0; hop < 5 && parent != null; hop++) {
+                for (int hop = 0; hop < 4 && parent != null; hop++) {
+                    Rect pb = boundsOf(parent);
+                    if (pb.width() > maxParentW || pb.height() > maxParentH) {
+                        parent.recycle();
+                        break;
+                    }
                     if (parent.isClickable() && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                         parent.recycle();
                         return "clicked";
@@ -929,6 +959,9 @@ public class AutoControlService extends AccessibilityService {
     /** System navigation, power, media, and input keys via accessibility & Android system APIs. */
     public String globalKey(String key) {
         String k = key == null ? "" : key.trim().toUpperCase(Locale.ROOT).replace("KEYCODE_", "");
+        if (!"LOCK_SCREEN".equals(k) && !"WAKEUP".equals(k)) {
+            ensureScreenAwake();
+        }
         switch (k) {
             case "HOME":
                 return performGlobalAction(GLOBAL_ACTION_HOME) ? "key_sent" : "key_failed";
@@ -1112,50 +1145,215 @@ public class AutoControlService extends AccessibilityService {
         }
     }
 
+    public String resolveHomeLauncherPackage() {
+        try {
+            PackageManager pm = getPackageManager();
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            ResolveInfo info = pm.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+            if (info != null && info.activityInfo != null) {
+                String pkg = info.activityInfo.packageName;
+                if (pkg != null && !pkg.isEmpty() && !"android".equals(pkg)) {
+                    return pkg;
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "resolveHomeLauncherPackage failed", e);
+        }
+        return null;
+    }
+
+    public JSONArray listInstalledBrowsers() {
+        JSONArray out = new JSONArray();
+        try {
+            PackageManager pm = getPackageManager();
+            Intent q = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+                    .addCategory(Intent.CATEGORY_BROWSABLE);
+            List<ResolveInfo> resolved = pm.queryIntentActivities(q, PackageManager.MATCH_ALL);
+            Set<String> seen = new HashSet<>();
+            String selfPkg = getPackageName();
+            for (ResolveInfo info : resolved) {
+                if (info == null || info.activityInfo == null) continue;
+                String pkg = info.activityInfo.packageName;
+                if (pkg == null || pkg.isEmpty()) continue;
+                if ("android".equals(pkg)
+                        || "com.android.internal.app".equals(pkg)
+                        || pkg.equals(selfPkg)) {
+                    continue;
+                }
+                if (!seen.add(pkg)) continue;
+                CharSequence labelCs = info.loadLabel(pm);
+                String label = labelCs == null ? pkg : labelCs.toString().trim();
+                if (label.isEmpty()) label = pkg;
+                JSONObject item = new JSONObject();
+                item.put("label", label);
+                item.put("packageName", pkg);
+                out.put(item);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "listInstalledBrowsers failed", e);
+        }
+        return out;
+    }
+
+    private boolean canHandleWebIntent(String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        try {
+            Intent test = new Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+                    .setPackage(pkg);
+            return getPackageManager().resolveActivity(test, 0) != null;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private String resolveBrowserPackage(String hint) {
         if (hint == null) return null;
         String clean = hint.trim().toLowerCase(Locale.ROOT);
         if (clean.isEmpty() || "default".equals(clean)) return null;
-        switch (clean) {
+        String normalized = clean.replace('_', ' ').replace('-', ' ').replaceAll("\\s+", " ").trim();
+        String[] candidates = null;
+        switch (normalized) {
+            case "brave beta":
+                candidates = new String[]{
+                        "com.brave.browser_beta",
+                        "com.brave.browser",
+                        "com.brave.browser_nightly"
+                };
+                break;
+            case "brave nightly":
+                candidates = new String[]{
+                        "com.brave.browser_nightly",
+                        "com.brave.browser_beta",
+                        "com.brave.browser"
+                };
+                break;
             case "brave":
-                return "com.brave.browser";
+                candidates = new String[]{
+                        "com.brave.browser",
+                        "com.brave.browser_beta",
+                        "com.brave.browser_nightly"
+                };
+                break;
+            case "chrome beta":
+                candidates = new String[]{
+                        "com.chrome.beta",
+                        "com.android.chrome",
+                        "com.chrome.dev",
+                        "com.chrome.canary"
+                };
+                break;
             case "chrome":
             case "google chrome":
-                return "com.android.chrome";
+                candidates = new String[]{
+                        "com.android.chrome",
+                        "com.chrome.beta",
+                        "com.chrome.dev",
+                        "com.chrome.canary"
+                };
+                break;
+            case "firefox beta":
+                candidates = new String[]{
+                        "org.mozilla.firefox_beta",
+                        "org.mozilla.firefox"
+                };
+                break;
             case "firefox":
             case "mozilla firefox":
-                return "org.mozilla.firefox";
+                candidates = new String[]{
+                        "org.mozilla.firefox",
+                        "org.mozilla.firefox_beta",
+                        "org.mozilla.fenix"
+                };
+                break;
+            case "edge beta":
+            case "microsoft edge beta":
+                candidates = new String[]{
+                        "com.microsoft.emmx.beta",
+                        "com.microsoft.emmx"
+                };
+                break;
             case "edge":
             case "microsoft edge":
-                return "com.microsoft.emmx";
+                candidates = new String[]{
+                        "com.microsoft.emmx",
+                        "com.microsoft.emmx.beta",
+                        "com.microsoft.emmx.canary"
+                };
+                break;
             case "opera":
-                return "com.opera.browser";
+                candidates = new String[]{
+                        "com.opera.browser",
+                        "com.opera.mini.native",
+                        "com.opera.gx"
+                };
+                break;
             case "samsung":
             case "samsung internet":
-                return "com.sec.android.app.sbrowser";
+                candidates = new String[]{
+                        "com.sec.android.app.sbrowser",
+                        "com.sec.android.app.sbrowser.beta"
+                };
+                break;
             case "duckduckgo":
-                return "com.duckduckgo.mobile.android";
+                candidates = new String[]{"com.duckduckgo.mobile.android"};
+                break;
             case "vivaldi":
-                return "com.vivaldi.browser";
+                candidates = new String[]{
+                        "com.vivaldi.browser",
+                        "com.vivaldi.browser.snapshot"
+                };
+                break;
             default:
                 break;
         }
-        if (clean.contains(".")) {
+        if (candidates != null) {
+            for (String candidate : candidates) {
+                if (canHandleWebIntent(candidate)) {
+                    return candidate;
+                }
+            }
+        }
+        if (clean.contains(".") && canHandleWebIntent(hint.trim())) {
             return hint.trim();
         }
         try {
+            JSONArray browsers = listInstalledBrowsers();
+            String prefixPkg = null;
+            String containsPkg = null;
+            for (int i = 0; i < browsers.length(); i++) {
+                JSONObject item = browsers.optJSONObject(i);
+                if (item == null) continue;
+                String pkg = item.optString("packageName", "");
+                String labelRaw = item.optString("label", "").trim().toLowerCase(Locale.ROOT);
+                String labelNorm = labelRaw.replace('_', ' ').replace('-', ' ').replaceAll("\\s+", " ").trim();
+                if (labelRaw.equals(clean) || labelNorm.equals(normalized) || pkg.equalsIgnoreCase(clean)) {
+                    return pkg;
+                }
+                if (prefixPkg == null && (labelNorm.startsWith(normalized) || labelRaw.startsWith(clean))) {
+                    prefixPkg = pkg;
+                }
+                if (containsPkg == null && (labelNorm.contains(normalized) || labelRaw.contains(clean))) {
+                    containsPkg = pkg;
+                }
+            }
+            if (prefixPkg != null) return prefixPkg;
+            if (containsPkg != null) return containsPkg;
+
             PackageManager pm = getPackageManager();
             Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
             List<ResolveInfo> apps = pm.queryIntentActivities(q, 0);
-            String prefixPkg = null;
-            String containsPkg = null;
             for (ResolveInfo info : apps) {
                 if (info == null || info.activityInfo == null) continue;
                 String pkg = info.activityInfo.packageName;
-                String label = String.valueOf(info.loadLabel(pm)).trim().toLowerCase(Locale.ROOT);
-                if (label.equals(clean)) return pkg;
-                if (prefixPkg == null && label.startsWith(clean)) prefixPkg = pkg;
-                if (containsPkg == null && label.contains(clean)) containsPkg = pkg;
+                String labelRaw = String.valueOf(info.loadLabel(pm)).trim().toLowerCase(Locale.ROOT);
+                String labelNorm = labelRaw.replace('_', ' ').replace('-', ' ').replaceAll("\\s+", " ").trim();
+                if (labelRaw.equals(clean) || labelNorm.equals(normalized)) return pkg;
+                if (prefixPkg == null && (labelNorm.startsWith(normalized) || labelRaw.startsWith(clean))) {
+                    prefixPkg = pkg;
+                }
+                if (containsPkg == null && (labelNorm.contains(normalized) || labelRaw.contains(clean))) {
+                    containsPkg = pkg;
+                }
             }
             return prefixPkg != null ? prefixPkg : containsPkg;
         } catch (Exception ignored) {

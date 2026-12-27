@@ -131,6 +131,7 @@ export function mapMediaActionToWindowsHotkey(action: MediaControlAction): strin
 export const BROWSER_PRESET_OPTIONS = [
   { id: 'default', label: 'Default Browser' },
   { id: 'brave', label: 'Brave' },
+  { id: 'brave_beta', label: 'Brave - Beta' },
   { id: 'chrome', label: 'Chrome' },
   { id: 'edge', label: 'Edge' },
   { id: 'firefox', label: 'Firefox' },

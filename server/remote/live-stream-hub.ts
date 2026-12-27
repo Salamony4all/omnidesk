@@ -58,6 +58,7 @@ const PHONE_BRIDGE_PATHS = new Set([
   '/ui',
   '/screenshot',
   '/apps',
+  '/browsers',
   '/tap',
   '/long_press',
   '/swipe',

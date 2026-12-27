@@ -1162,6 +1162,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                     && !safePath.equals("/ui")
                     && !safePath.equals("/screenshot")
                     && !safePath.equals("/apps")
+                    && !safePath.equals("/browsers")
                     && !safePath.equals("/tap")
                     && !safePath.equals("/long_press")
                     && !safePath.equals("/swipe")

@@ -16,6 +16,7 @@ import type {
   CustomAutomation,
   ExpectationSpec,
   HostOperatingMode,
+  InstalledBrowserOption,
   LiveActionStep,
   RemotePairingPublicState,
   SafetyPolicy,
@@ -65,6 +66,7 @@ import {
   wrapUntrustedScreenData,
 } from './safety.ts';
 import {
+  listInstalledDesktopBrowsers,
   WindowsDesktopDriver,
   type DesktopActionArgs,
   type DesktopStateArgs,
@@ -122,7 +124,9 @@ import {
   assertPhoneElementStillActionable,
   assertPhoneSnapshotFresh,
   compilePhoneSnapshot,
+  findHomeShortcutElement,
   findPhoneElement,
+  isLikelyPhoneLauncherPackage,
   nodesFromBridgePayload,
   pagePhoneSnapshot,
   parseUiAutomatorXml,
@@ -138,7 +142,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.19';
+export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.20';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -258,7 +262,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.19 — 1-click Gemini Live Only toggle across PC & Phone, minimalist tabbed Phone controls & synced Custom Actions, media playback controls (Play/Pause/Next/Prev/Stop/Volume/Mute), frozen top split-screen with independent auto-scrolling chat, and Android 0.5.19.',
+        'OmniDesk MCP v2.0.20 — Multi-page Home-screen shortcut discovery with foreground verification, dynamic installed-browser detection + Brave - Beta support, streamlined minimalist Phone chat, unified AI settings tab, compact mobile Actions editor, and Android 0.5.20.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -2696,6 +2700,22 @@ export class OmniDeskRuntime extends EventEmitter {
     throw new Error(reason);
   }
 
+  async listAvailableBrowsers(): Promise<{
+    phoneBrowsers: InstalledBrowserOption[];
+    pcBrowsers: InstalledBrowserOption[];
+  }> {
+    const pcBrowsers = listInstalledDesktopBrowsers();
+    let phoneBrowsers: InstalledBrowserOption[] = [];
+    if (getPhoneBridge() || getPhoneBridgeRelay()) {
+      const bridgeDriver = new AndroidBridgeDriver();
+      const res = await bridgeDriver.listBrowsers().catch(() => null);
+      if (res?.ok) {
+        phoneBrowsers = res.browsers;
+      }
+    }
+    return { phoneBrowsers, pcBrowsers };
+  }
+
   private async tapPhoneHomeShortcut(
     labelQuery: string,
     actorLabel: string,
@@ -2712,26 +2732,74 @@ export class OmniDeskRuntime extends EventEmitter {
     if (!clean) {
       return { ok: false, summary: 'Missing shortcut label', error: 'Shortcut label is required.' };
     }
-    const findShortcut = (snap: PhoneCompiledSnapshot | null | undefined) => {
-      if (!snap) return null;
-      const direct = findPhoneElement(snap, clean);
-      if (direct) return direct;
-      const tokens = clean
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((t) => t.length >= 2);
-      if (tokens.length === 0) return null;
-      return (
-        snap.elements.find((el) => {
-          const hay = `${el.name} ${el.rawName}`.toLowerCase();
-          return tokens.every((tok) => hay.includes(tok));
-        }) ?? null
-      );
+
+    const hasBridge = Boolean(getPhoneBridge() || getPhoneBridgeRelay());
+    const bridgeDriver = new AndroidBridgeDriver();
+
+    const waitMs = (ms: number) =>
+      new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason || new Error('Aborted'));
+          return;
+        }
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, ms);
+        const onAbort = () => {
+          clearTimeout(timer);
+          reject(signal?.reason || new Error('Aborted'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+      });
+
+    const readSnap = async (): Promise<PhoneCompiledSnapshot | null> => {
+      const obs = await this.observePhoneScreen({ include_screenshot: false });
+      return obs.ok ? this.phoneSnapshots.getLast() : null;
+    };
+
+    const fingerprint = (snap: PhoneCompiledSnapshot | null): string => {
+      if (!snap) return '';
+      const items = snap.elements
+        .slice(0, 30)
+        .map((el) => `${el.rawName}@${Math.round(el.x / 20)},${Math.round(el.y / 20)}`)
+        .join('|');
+      return `${snap.activeApp ?? ''}:${items}`;
+    };
+
+    const leftLauncher = (
+      after: PhoneCompiledSnapshot | null,
+      launcherPkg: string | null,
+    ): boolean => {
+      if (!after?.activeApp) return false;
+      const active = after.activeApp.trim().toLowerCase();
+      if (!active || active === 'com.omnidesk.phone') return false;
+      if (launcherPkg && active === launcherPkg.trim().toLowerCase()) return false;
+      return !isLikelyPhoneLauncherPackage(after.activeApp, after.launcherApp);
     };
 
     try {
-      await this.observePhoneScreen({});
-      let shortcut = findShortcut(this.phoneSnapshots.getLast());
+      const phoneControl = await this.refreshPhoneControlStatus();
+      if (hasBridge && phoneControl.screenOn === false) {
+        await bridgeDriver.wake(signal).catch(() => undefined);
+        await waitMs(250);
+      }
+
+      let snap = await readSnap();
+      if (!snap || !isLikelyPhoneLauncherPackage(snap.activeApp, snap.launcherApp)) {
+        await this.executeAndroidPhoneAction(
+          { action: 'key', key: 'HOME' },
+          actorLabel,
+          signal,
+          policyOverride,
+        );
+        await waitMs(550);
+        snap = await readSnap();
+      }
+
+      let shortcut = findHomeShortcutElement(snap, clean);
+
+      // Press HOME a second time to jump to the default Home screen page
       if (!shortcut) {
         await this.executeAndroidPhoneAction(
           { action: 'key', key: 'HOME' },
@@ -2739,19 +2807,78 @@ export class OmniDeskRuntime extends EventEmitter {
           signal,
           policyOverride,
         );
-        await new Promise((r) => setTimeout(r, 400));
-        await this.observePhoneScreen({});
-        shortcut = findShortcut(this.phoneSnapshots.getLast());
+        await waitMs(400);
+        snap = await readSnap();
+        shortcut = findHomeShortcutElement(snap, clean);
       }
+
+      // Multi-page launcher sweep: swipe left up to 3 pages
+      if (!shortcut) {
+        const seen = new Set<string>([fingerprint(snap)]);
+        let swipedLeft = 0;
+        for (let i = 0; i < 3; i += 1) {
+          await this.executeAndroidPhoneAction(
+            { action: 'scroll', direction: 'left' },
+            actorLabel,
+            signal,
+            policyOverride,
+          );
+          await waitMs(350);
+          snap = await readSnap();
+          const fp = fingerprint(snap);
+          shortcut = findHomeShortcutElement(snap, clean);
+          if (shortcut) break;
+          if (!fp || seen.has(fp)) break;
+          seen.add(fp);
+          swipedLeft += 1;
+        }
+
+        // If not found to the right, return to default page and sweep right up to 2 pages
+        if (!shortcut) {
+          if (swipedLeft > 0) {
+            await this.executeAndroidPhoneAction(
+              { action: 'key', key: 'HOME' },
+              actorLabel,
+              signal,
+              policyOverride,
+            );
+            await waitMs(350);
+            snap = await readSnap();
+            seen.add(fingerprint(snap));
+            shortcut = findHomeShortcutElement(snap, clean);
+          }
+          if (!shortcut) {
+            for (let i = 0; i < 2; i += 1) {
+              await this.executeAndroidPhoneAction(
+                { action: 'scroll', direction: 'right' },
+                actorLabel,
+                signal,
+                policyOverride,
+              );
+              await waitMs(350);
+              snap = await readSnap();
+              const fp = fingerprint(snap);
+              shortcut = findHomeShortcutElement(snap, clean);
+              if (shortcut) break;
+              if (!fp || seen.has(fp)) break;
+              seen.add(fp);
+            }
+          }
+        }
+      }
+
       if (!shortcut) {
         return {
           ok: false,
           summary: `Home-screen shortcut "${clean}" not found`,
-          error: `Could not find a shortcut labeled "${clean}" on the phone screen or Home screen.`,
+          error: `Could not find a shortcut labeled "${clean}" on the phone Home screen pages.`,
         };
       }
-      if (getPhoneBridge() || getPhoneBridgeRelay()) {
-        const bridgeDriver = new AndroidBridgeDriver();
+
+      const launcherPkg = snap?.activeApp || snap?.launcherApp || null;
+
+      // Attempt 1: accessibility node click + foreground verification
+      if (hasBridge) {
         const nodeClick = await bridgeDriver.performNodeAction(
           {
             action: 'click',
@@ -2763,6 +2890,30 @@ export class OmniDeskRuntime extends EventEmitter {
           signal,
         );
         if (nodeClick.ok) {
+          await waitMs(450);
+          const afterNode = await readSnap();
+          if (leftLauncher(afterNode, launcherPkg)) {
+            return {
+              ok: true,
+              summary: `Opened home-screen shortcut "${shortcut.rawName || clean}"`,
+              element_id: shortcut.element_id,
+              snapshot_id: shortcut.snapshot_id,
+            };
+          }
+        }
+      }
+
+      // Attempt 2: physical coordinate tap on element center + foreground verification
+      const tapRes = await this.executeAndroidPhoneAction(
+        { action: 'tap', x: shortcut.x, y: shortcut.y },
+        actorLabel,
+        signal,
+        policyOverride,
+      );
+      if (tapRes.ok) {
+        await waitMs(450);
+        const afterTap = await readSnap();
+        if (leftLauncher(afterTap, launcherPkg)) {
           return {
             ok: true,
             summary: `Opened home-screen shortcut "${shortcut.rawName || clean}"`,
@@ -2771,24 +2922,34 @@ export class OmniDeskRuntime extends EventEmitter {
           };
         }
       }
-      const tapRes = await this.executeAndroidPhoneAction(
-        { action: 'tap', x: shortcut.x, y: shortcut.y },
-        actorLabel,
-        signal,
-        policyOverride,
-      );
-      if (tapRes.ok) {
-        return {
-          ok: true,
-          summary: `Opened home-screen shortcut "${shortcut.rawName || clean}"`,
-          element_id: shortcut.element_id,
-          snapshot_id: shortcut.snapshot_id,
-        };
+
+      // Attempt 3: if matched node is a short caption label, tap the icon graphic directly above it
+      if (snap && shortcut.bounds.height < snap.height * 0.06) {
+        const iconY = Math.max(40, shortcut.y - 44);
+        const iconTap = await this.executeAndroidPhoneAction(
+          { action: 'tap', x: shortcut.x, y: iconY },
+          actorLabel,
+          signal,
+          policyOverride,
+        );
+        if (iconTap.ok) {
+          await waitMs(450);
+          const afterIcon = await readSnap();
+          if (leftLauncher(afterIcon, launcherPkg)) {
+            return {
+              ok: true,
+              summary: `Opened home-screen shortcut "${shortcut.rawName || clean}"`,
+              element_id: shortcut.element_id,
+              snapshot_id: shortcut.snapshot_id,
+            };
+          }
+        }
       }
+
       return {
         ok: false,
-        summary: `Failed to tap shortcut "${clean}"`,
-        error: tapRes.error || tapRes.summary,
+        summary: `Shortcut "${shortcut.rawName || clean}" did not open`,
+        error: `Tapped "${shortcut.rawName || clean}" on the Home screen, but the launcher stayed in the foreground.`,
       };
     } catch (err) {
       return {
@@ -3068,7 +3229,7 @@ export class OmniDeskRuntime extends EventEmitter {
       const summary = ok
         ? stepResults.length === 1
           ? `${automation.name}: ${stepResults[0].summary}`
-          : `${automation.name}: completed ${stepResults.length} step(s).`
+          : `${automation.name}: ${stepResults.map((s) => s.summary).join(' → ')}`
         : `${automation.name} failed: ${failedError}`;
       this.recordLiveAction({
         id: liveActionId,
@@ -3152,8 +3313,9 @@ export class OmniDeskRuntime extends EventEmitter {
   private async observePhoneScreen(args: Record<string, unknown>): Promise<Record<string, unknown>> {
     const phoneControl = await this.refreshPhoneControlStatus();
     const adb = this.androidDriver.getCachedStatus();
+    const wantScreenshot = args.include_screenshot !== false;
     let screenshot: Record<string, unknown> | null = null;
-    if (adb.connected) {
+    if (wantScreenshot && adb.connected) {
       const cap = await this.androidDriver.captureScreenPng();
       if (cap.ok) {
         screenshot = {
@@ -3177,6 +3339,7 @@ export class OmniDeskRuntime extends EventEmitter {
           compilePhoneSnapshot({
             nodes: nodesFromBridgePayload(ui),
             activeApp: ui.activeApp,
+            launcherApp: ui.launcherApp ?? null,
             width: ui.width,
             height: ui.height,
             source: 'phone_bridge',
@@ -3190,7 +3353,7 @@ export class OmniDeskRuntime extends EventEmitter {
         };
       }
       // Zero-ADB visual screenshot via AccessibilityService.takeScreenshot() (API 30+)
-      if (!screenshot && !isVisionDisabled(this.getSettings().noVision)) {
+      if (wantScreenshot && !screenshot && !isVisionDisabled(this.getSettings().noVision)) {
         const cap = await bridgeDriver.captureScreenshot();
         if (cap.ok) {
           screenshot = {

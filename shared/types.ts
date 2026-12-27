@@ -409,6 +409,13 @@ export interface RemoteLiveFrameMeta {
 
 export type ControlTarget = 'pc' | 'phone';
 
+export interface InstalledBrowserOption {
+  id: string;
+  label: string;
+  packageName?: string;
+  source?: 'installed' | 'preset';
+}
+
 export type MediaControlAction =
   | 'play_pause'
   | 'play'

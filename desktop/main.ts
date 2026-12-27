@@ -433,7 +433,7 @@ function buildTrayMenu(updateActions: TrayUpdateActions): Menu {
           };
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '2.0.19'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '2.0.20'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -519,7 +519,7 @@ function createTray(updateActions: TrayUpdateActions): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '2.0.19'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '2.0.20'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(updateActions));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
@@ -1045,7 +1045,7 @@ app.whenReady().then(async () => {
     }
     if (tray) {
       const upd = embeddedServer?.runtime.getUpdateState?.();
-      const baseVer = app.getVersion() || '2.0.19';
+      const baseVer = app.getVersion() || '2.0.20';
       if (upd?.status === 'downloaded') {
         tray.setToolTip(
           `OmniDesk MCP v${baseVer} — Update v${upd.latestVersion || ''} ready to install`,
