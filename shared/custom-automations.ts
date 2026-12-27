@@ -1,7 +1,9 @@
 import type {
+  AndroidPhoneKey,
   CustomAutomation,
   CustomAutomationStep,
   CustomAutomationStepKind,
+  MediaControlAction,
 } from './types.ts';
 
 export const MAX_CUSTOM_AUTOMATIONS = 50;
@@ -15,12 +17,116 @@ export const ALLOWED_AUTOMATION_STEP_KINDS = new Set<CustomAutomationStepKind>([
   'phone_type',
   'phone_key',
   'phone_scroll',
+  'phone_media',
   'pc_launch_app',
   'pc_open_url',
   'pc_hotkey',
   'pc_command',
+  'pc_media',
   'wait',
 ]);
+
+export const MEDIA_CONTROL_OPTIONS: ReadonlyArray<{ id: MediaControlAction; label: string }> = [
+  { id: 'play_pause', label: 'Play / Pause' },
+  { id: 'play', label: 'Play' },
+  { id: 'pause', label: 'Pause' },
+  { id: 'next', label: 'Next Track' },
+  { id: 'previous', label: 'Previous Track' },
+  { id: 'stop', label: 'Stop Media' },
+  { id: 'volume_up', label: 'Volume Up' },
+  { id: 'volume_down', label: 'Volume Down' },
+  { id: 'volume_mute', label: 'Mute / Unmute' },
+];
+
+/**
+ * Normalizes a free-form media control token into a canonical MediaControlAction.
+ */
+export function normalizeMediaControlAction(raw: unknown): MediaControlAction | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  switch (clean) {
+    case 'play_pause':
+    case 'playpause':
+    case 'media_play_pause':
+      return 'play_pause';
+    case 'play':
+    case 'media_play':
+    case 'resume':
+      return 'play';
+    case 'pause':
+    case 'media_pause':
+      return 'pause';
+    case 'next':
+    case 'next_track':
+    case 'media_next':
+    case 'skip':
+      return 'next';
+    case 'previous':
+    case 'prev':
+    case 'previous_track':
+    case 'media_previous':
+      return 'previous';
+    case 'stop':
+    case 'media_stop':
+      return 'stop';
+    case 'volume_up':
+    case 'vol_up':
+      return 'volume_up';
+    case 'volume_down':
+    case 'vol_down':
+      return 'volume_down';
+    case 'volume_mute':
+    case 'mute':
+    case 'unmute':
+      return 'volume_mute';
+    default:
+      return null;
+  }
+}
+
+export function mapMediaActionToAndroidKey(action: MediaControlAction): AndroidPhoneKey {
+  switch (action) {
+    case 'play_pause':
+      return 'MEDIA_PLAY_PAUSE';
+    case 'play':
+      return 'MEDIA_PLAY';
+    case 'pause':
+      return 'MEDIA_PAUSE';
+    case 'next':
+      return 'MEDIA_NEXT';
+    case 'previous':
+      return 'MEDIA_PREVIOUS';
+    case 'stop':
+      return 'MEDIA_STOP';
+    case 'volume_up':
+      return 'VOLUME_UP';
+    case 'volume_down':
+      return 'VOLUME_DOWN';
+    case 'volume_mute':
+      return 'VOLUME_MUTE';
+  }
+}
+
+export function mapMediaActionToWindowsHotkey(action: MediaControlAction): string {
+  switch (action) {
+    case 'play_pause':
+    case 'play':
+    case 'pause':
+      return 'MediaPlayPause';
+    case 'next':
+      return 'MediaNextTrack';
+    case 'previous':
+      return 'MediaPreviousTrack';
+    case 'stop':
+      return 'MediaStop';
+    case 'volume_up':
+      return 'VolumeUp';
+    case 'volume_down':
+      return 'VolumeDown';
+    case 'volume_mute':
+      return 'VolumeMute';
+  }
+}
 
 export const BROWSER_PRESET_OPTIONS = [
   { id: 'default', label: 'Default Browser' },
@@ -313,6 +419,11 @@ export function describeCustomAutomationStep(step: CustomAutomationStep): string
       return `Phone: press ${step.value || 'HOME'}`;
     case 'phone_scroll':
       return `Phone: scroll ${step.direction || 'down'}`;
+    case 'phone_media': {
+      const act = normalizeMediaControlAction(step.value) ?? 'play_pause';
+      const label = MEDIA_CONTROL_OPTIONS.find((o) => o.id === act)?.label ?? act;
+      return `Phone: media ${label}`;
+    }
     case 'pc_launch_app':
       return `PC: open app "${step.value || ''}"`;
     case 'pc_open_url':
@@ -321,6 +432,11 @@ export function describeCustomAutomationStep(step: CustomAutomationStep): string
       return `PC: hotkey ${step.value || ''}`;
     case 'pc_command':
       return `PC: run "${step.value || ''}"`;
+    case 'pc_media': {
+      const act = normalizeMediaControlAction(step.value) ?? 'play_pause';
+      const label = MEDIA_CONTROL_OPTIONS.find((o) => o.id === act)?.label ?? act;
+      return `PC: media ${label}`;
+    }
     case 'wait':
       return `Wait ${step.waitMs ?? 500}ms`;
     default:
@@ -366,6 +482,30 @@ export const CUSTOM_AUTOMATION_PRESETS: readonly Omit<CustomAutomation, 'id'>[] 
         kind: 'pc_open_url',
         url: 'https://music.youtube.com',
         browser: 'brave',
+      },
+    ],
+  },
+  {
+    name: 'Pause / Resume Music (Phone Media)',
+    enabled: true,
+    triggers: ['pause music', 'resume music', 'toggle music'],
+    steps: [
+      {
+        id: 'step_phone_play_pause',
+        kind: 'phone_media',
+        value: 'play_pause',
+      },
+    ],
+  },
+  {
+    name: 'Next Song (Phone Media)',
+    enabled: true,
+    triggers: ['next song', 'skip song', 'next track'],
+    steps: [
+      {
+        id: 'step_phone_next',
+        kind: 'phone_media',
+        value: 'next',
       },
     ],
   },

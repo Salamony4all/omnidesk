@@ -56,6 +56,13 @@ const ALLOWED_BRIDGE_KEYS = new Set([
   'BACKSPACE',
   'VOLUME_UP',
   'VOLUME_DOWN',
+  'VOLUME_MUTE',
+  'MEDIA_PLAY_PAUSE',
+  'MEDIA_PLAY',
+  'MEDIA_PAUSE',
+  'MEDIA_NEXT',
+  'MEDIA_PREVIOUS',
+  'MEDIA_STOP',
 ]);
 
 function combineSignals(caller: AbortSignal | undefined, timeoutMs: number): AbortSignal {
@@ -561,7 +568,17 @@ export class AndroidBridgeDriver {
           };
         }
         case 'key': {
-          const keyName = String(input.key ?? '').toUpperCase().replace(/^KEYCODE_/, '');
+          const rawKey = String(input.key ?? '').toUpperCase().replace(/^KEYCODE_/, '');
+          const keyAliases: Record<string, string> = {
+            PLAY_PAUSE: 'MEDIA_PLAY_PAUSE',
+            PLAY: 'MEDIA_PLAY',
+            PAUSE: 'MEDIA_PAUSE',
+            NEXT: 'MEDIA_NEXT',
+            PREVIOUS: 'MEDIA_PREVIOUS',
+            PREV: 'MEDIA_PREVIOUS',
+            MUTE: 'VOLUME_MUTE',
+          };
+          const keyName = keyAliases[rawKey] ?? rawKey;
           if (!ALLOWED_BRIDGE_KEYS.has(keyName)) {
             return {
               ok: false,

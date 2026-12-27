@@ -16,12 +16,15 @@ import type {
 import {
   BROWSER_PRESET_OPTIONS,
   CUSTOM_AUTOMATION_PRESETS,
+  MEDIA_CONTROL_OPTIONS,
   describeCustomAutomationStep,
 } from '../../shared/custom-automations.ts';
 
 interface CustomAutomationsPanelProps {
   automations: CustomAutomation[];
   onChange: (next: CustomAutomation[]) => Promise<void>;
+  onRunAutomation?: (id: string) => Promise<{ ok: boolean; message: string }>;
+  compact?: boolean;
 }
 
 const STEP_KIND_OPTIONS: Array<{ value: CustomAutomationStepKind; label: string }> = [
@@ -32,25 +35,34 @@ const STEP_KIND_OPTIONS: Array<{ value: CustomAutomationStepKind; label: string 
   { value: 'phone_type', label: 'Phone: Type text' },
   { value: 'phone_key', label: 'Phone: Press key' },
   { value: 'phone_scroll', label: 'Phone: Scroll' },
+  { value: 'phone_media', label: 'Phone: Media control (Play / Pause / Next…)' },
   { value: 'pc_open_url', label: 'PC: Open URL in browser' },
   { value: 'pc_launch_app', label: 'PC: Open app' },
   { value: 'pc_hotkey', label: 'PC: Send hotkey' },
   { value: 'pc_command', label: 'PC: Run command' },
+  { value: 'pc_media', label: 'PC: Media control (Play / Pause / Next…)' },
   { value: 'wait', label: 'Wait (ms)' },
 ];
 
 const PHONE_KEY_OPTIONS = [
-  'HOME',
-  'BACK',
-  'RECENTS',
-  'APP_SWITCH',
-  'NOTIFICATIONS',
-  'QUICK_SETTINGS',
-  'ENTER',
-  'DEL',
-  'VOLUME_UP',
-  'VOLUME_DOWN',
-  'WAKEUP',
+  { value: 'HOME', label: 'HOME' },
+  { value: 'BACK', label: 'BACK' },
+  { value: 'RECENTS', label: 'RECENTS' },
+  { value: 'APP_SWITCH', label: 'APP_SWITCH' },
+  { value: 'NOTIFICATIONS', label: 'NOTIFICATIONS' },
+  { value: 'QUICK_SETTINGS', label: 'QUICK_SETTINGS' },
+  { value: 'ENTER', label: 'ENTER' },
+  { value: 'DEL', label: 'DEL' },
+  { value: 'VOLUME_UP', label: 'VOLUME_UP' },
+  { value: 'VOLUME_DOWN', label: 'VOLUME_DOWN' },
+  { value: 'VOLUME_MUTE', label: 'VOLUME_MUTE (Mute)' },
+  { value: 'MEDIA_PLAY_PAUSE', label: 'MEDIA_PLAY_PAUSE (Play / Pause)' },
+  { value: 'MEDIA_PLAY', label: 'MEDIA_PLAY (Play)' },
+  { value: 'MEDIA_PAUSE', label: 'MEDIA_PAUSE (Pause)' },
+  { value: 'MEDIA_NEXT', label: 'MEDIA_NEXT (Next Track)' },
+  { value: 'MEDIA_PREVIOUS', label: 'MEDIA_PREVIOUS (Previous Track)' },
+  { value: 'MEDIA_STOP', label: 'MEDIA_STOP (Stop)' },
+  { value: 'WAKEUP', label: 'WAKEUP' },
 ];
 
 function createId(prefix: string): string {
@@ -61,13 +73,22 @@ function makeEmptyStep(kind: CustomAutomationStepKind = 'phone_tap_shortcut'): C
   if (kind === 'wait') return { id: createId('step'), kind, waitMs: 500 };
   if (kind === 'phone_scroll') return { id: createId('step'), kind, direction: 'down' };
   if (kind === 'phone_key') return { id: createId('step'), kind, value: 'HOME' };
+  if (kind === 'phone_media' || kind === 'pc_media') {
+    return { id: createId('step'), kind, value: 'play_pause' };
+  }
   if (kind === 'phone_open_url' || kind === 'pc_open_url') {
     return { id: createId('step'), kind, url: 'https://', browser: 'brave' };
   }
   return { id: createId('step'), kind, value: '' };
 }
 
-export function CustomAutomationsPanel({ automations, onChange }: CustomAutomationsPanelProps) {
+export function CustomAutomationsPanel({
+  automations,
+  onChange,
+  onRunAutomation,
+  compact = false,
+}: CustomAutomationsPanelProps) {
+  const inputTextClass = compact ? 'text-base sm:text-xs' : 'text-xs';
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
   const [draftTriggers, setDraftTriggers] = useState('');
@@ -147,6 +168,14 @@ export function CustomAutomationsPanel({ automations, onChange }: CustomAutomati
       [id]: { state: 'running', message: 'Running…' },
     }));
     try {
+      if (onRunAutomation) {
+        const res = await onRunAutomation(id);
+        setRunStatus((prev) => ({
+          ...prev,
+          [id]: { state: res.ok ? 'ok' : 'error', message: res.message },
+        }));
+        return;
+      }
       const res = await fetch(`/api/automations/${encodeURIComponent(id)}/run`, {
         method: 'POST',
       });
@@ -229,14 +258,16 @@ export function CustomAutomationsPanel({ automations, onChange }: CustomAutomati
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+    <div className={compact ? 'space-y-4' : 'space-y-6'}>
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
         <div>
-          <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+          <h2 className={`font-display ${compact ? 'text-sm' : 'text-base'} font-semibold text-zinc-900 dark:text-zinc-100`}>
             Custom Actions
           </h2>
           <p className="text-xs text-zinc-500 mt-0.5">
-            Instant voice &amp; chat routines that run directly on your Phone or PC without waiting for a planning model — e.g. say &ldquo;play music&rdquo; to tap your Brave YT Music shortcut or open a link in a specific browser.
+            {compact
+              ? 'Instant routines synced with your PC — trigger by voice, chat, or 1-tap.'
+              : 'Instant voice & chat routines that run directly on your Phone or PC without waiting for a planning model — e.g. say \u201cplay music\u201d to tap your Brave YT Music shortcut or open a link in a specific browser.'}
           </p>
         </div>
         <button
@@ -524,11 +555,27 @@ export function CustomAutomationsPanel({ automations, onChange }: CustomAutomati
                       <select
                         value={step.value ?? 'HOME'}
                         onChange={(e) => updateStep(idx, { value: e.target.value })}
-                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2.5 py-1 text-xs"
+                        className={`bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2.5 py-1.5 ${inputTextClass}`}
                       >
                         {PHONE_KEY_OPTIONS.map((k) => (
-                          <option key={k} value={k} className="bg-white dark:bg-[#111114]">
-                            {k}
+                          <option key={k.value} value={k.value} className="bg-white dark:bg-[#111114]">
+                            {k.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {(step.kind === 'phone_media' || step.kind === 'pc_media') && (
+                    <div className="pl-7">
+                      <select
+                        value={step.value ?? 'play_pause'}
+                        onChange={(e) => updateStep(idx, { value: e.target.value })}
+                        className={`bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2.5 py-1.5 ${inputTextClass}`}
+                      >
+                        {MEDIA_CONTROL_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id} className="bg-white dark:bg-[#111114]">
+                            {opt.label}
                           </option>
                         ))}
                       </select>

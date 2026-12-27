@@ -831,12 +831,22 @@ function DesktopConsoleApp() {
     setLiveSetup(null);
     void (screen ? voice.toggleLiveScreen() : voice.toggleLiveVoice());
   };
+  const liveOnly = bootstrap.settings.voice.liveAutoDelegate === false;
+  const handleSetLiveOnly = async (enabled: boolean) => {
+    await handleSaveSettings({
+      voice: {
+        ...bootstrap.settings.voice,
+        liveAutoDelegate: !enabled,
+      },
+    });
+  };
   const liveControls: LiveControls = {
     voice: localAsrEnabled ? voice.localVoiceActive : voice.liveActive,
     voiceMode: localAsrEnabled ? 'local_asr' : 'live',
     screen: voice.liveScreenActive,
     noVision: visionDisabled,
     outputMuted: voice.outputMuted,
+    liveOnly,
     voicePending: localAsrEnabled
       ? voice.localVoiceTranscribing
       : voice.liveActive && !voice.voiceReady,
@@ -845,6 +855,7 @@ function DesktopConsoleApp() {
     toggleVoice: () => toggleLive(false),
     toggleScreen: () => toggleLive(true),
     toggleOutputMute: voice.toggleOutputMute,
+    toggleLiveOnly: () => void handleSetLiveOnly(!liveOnly),
     setup: googleConfigured ? null : liveSetup,
     dismiss: () => setLiveSetup(null),
     openSettings: () => {
@@ -869,6 +880,8 @@ function DesktopConsoleApp() {
       externalState={bootstrap.providers}
       environment={bootstrap.environment}
       liveModel={bootstrap.settings.voice.liveModel}
+      liveOnly={liveOnly}
+      onSetLiveOnly={handleSetLiveOnly}
       onSelectLiveModel={async (modelId) => {
         await handleSaveSettings({
           voice: {

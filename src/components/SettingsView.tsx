@@ -829,17 +829,17 @@ export function SettingsView({
                     >
                       <div className="space-y-0.5">
                         <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                          Auto-Delegate Complex or Failed Actions to Picked Model
+                          Gemini Live Only Mode (Fastest · Skip Model Delegation)
                         </div>
                         <p className="text-xs text-zinc-500">
-                          Turn off for Direct Live Only mode (lowest latency): Gemini Live executes PC, Phone, batched run_steps, and custom actions directly without auto-escalating failures to the background reasoning model.
+                          Execute PC, Phone, batched run_steps, and custom actions directly through Gemini Live with lowest latency. Uncheck to allow auto-delegating complex or failed steps to your picked reasoning model.
                         </p>
                       </div>
                       <input
                         id="voice-live-auto-delegate"
                         type="checkbox"
-                        checked={liveAutoDelegate}
-                        onChange={(e) => setLiveAutoDelegate(e.target.checked)}
+                        checked={!liveAutoDelegate}
+                        onChange={(e) => setLiveAutoDelegate(!e.target.checked)}
                         className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
                       />
                     </label>

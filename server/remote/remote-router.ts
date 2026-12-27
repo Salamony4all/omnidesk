@@ -4,7 +4,12 @@ import type { OmniDeskRuntime } from '../core/runtime.ts';
 import type { RemotePairingManager } from './remote-pairing.ts';
 import type { PairedRemoteDevice } from '../../shared/types.ts';
 import { normalizeControlTarget, parsePhoneControlPhrase, swapControlTarget } from '../../shared/phone-control-guard.ts';
-import { matchCustomAutomation } from '../../shared/custom-automations.ts';
+import {
+  mapMediaActionToAndroidKey,
+  mapMediaActionToWindowsHotkey,
+  matchCustomAutomation,
+  normalizeMediaControlAction,
+} from '../../shared/custom-automations.ts';
 import { resolveAndroidAppPackage } from '../drivers/android-adb-driver.ts';
 import { clearPhoneBridge, setPhoneBridge } from './phone-bridge-registry.ts';
 import { listRemoteAgentModels, selectRemoteAgentModel, selectRemoteLiveModel } from './remote-models.ts';
@@ -227,6 +232,19 @@ export function createRemoteControlRouter(
     ]);
 
     const onRuntimeEvent = ({ type, data }: { type: string; data: unknown }) => {
+      if (type === 'settings' && data && typeof data === 'object') {
+        const s = data as {
+          noVision?: unknown;
+          customAutomations?: unknown;
+          voice?: { liveAutoDelegate?: unknown };
+        };
+        sendEvent('remote_settings', {
+          noVision: Boolean(s.noVision),
+          customAutomations: Array.isArray(s.customAutomations) ? s.customAutomations : [],
+          liveAutoDelegate: s.voice?.liveAutoDelegate !== false,
+        });
+        return;
+      }
       if (type === 'providers' && data && typeof data === 'object') {
         const pub = data as { activeModel?: unknown; activeProvider?: unknown };
         sendEvent('model', {
@@ -299,7 +317,127 @@ export function createRemoteControlRouter(
       controlTarget: boot.controlTarget,
       androidBridge: boot.androidBridge,
       phoneControl: boot.phoneControl,
+      customAutomations: boot.settings.customAutomations ?? [],
+      liveAutoDelegate: boot.settings.voice.liveAutoDelegate !== false,
     });
+  });
+
+  // Read & update user-defined custom automations and Direct Live Only toggle from paired phone
+  router.get('/automations', requireRemoteAuth, (_req, res) => {
+    const settings = runtime.getSettings();
+    res.json({
+      ok: true,
+      customAutomations: settings.customAutomations ?? [],
+      liveAutoDelegate: settings.voice.liveAutoDelegate !== false,
+    });
+  });
+
+  router.put('/automations', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    try {
+      const current = runtime.getSettings();
+      const patch: Record<string, unknown> = {};
+      if (req.body?.customAutomations !== undefined) {
+        patch.customAutomations = req.body.customAutomations;
+      }
+      if (typeof req.body?.liveAutoDelegate === 'boolean') {
+        patch.voice = {
+          ...current.voice,
+          liveAutoDelegate: req.body.liveAutoDelegate,
+        };
+      }
+      const updated = runtime.updateSettings(patch);
+      res.json({
+        ok: true,
+        customAutomations: updated.customAutomations ?? [],
+        liveAutoDelegate: updated.voice.liveAutoDelegate !== false,
+      });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to save automations.',
+      });
+    }
+  });
+
+  router.post('/automations/:id/run', requireRemoteAuth, async (req: AuthenticatedRemoteRequest, res) => {
+    try {
+      const targetId = String(req.params.id || '').trim();
+      const allAutos = runtime.getSettings().customAutomations ?? [];
+      const found = allAutos.find((a) => a.id === targetId);
+      if (!found) {
+        res.status(404).json({ ok: false, error: `Custom automation "${targetId}" not found.` });
+        return;
+      }
+      if (runtime.arbiter.getState().hardStopped) {
+        res.status(409).json({
+          ok: false,
+          error: 'Automation is hard-stopped. Tap Resume to re-enable.',
+        });
+        return;
+      }
+      const result = await runtime.runCustomAutomation(found, {
+        source: 'text_chat',
+        actorLabel: `Phone Remote (${req.remoteDevice!.label})`,
+      });
+      res.json({ ok: result.ok, result });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to run automation.',
+      });
+    }
+  });
+
+  // Direct instant media transport control (Play/Pause/Next/Prev/Stop/Volume/Mute) for Phone or PC
+  router.post('/media', requireRemoteAuth, async (req: AuthenticatedRemoteRequest, res) => {
+    const mediaAction = normalizeMediaControlAction(req.body?.action);
+    if (!mediaAction) {
+      res.status(400).json({ ok: false, error: 'Unsupported media action.' });
+      return;
+    }
+    if (runtime.arbiter.getState().hardStopped) {
+      res.status(409).json({
+        ok: false,
+        error: 'Automation is hard-stopped. Tap Resume to re-enable.',
+      });
+      return;
+    }
+    const target =
+      normalizeControlTarget(req.body?.target) ?? runtime.getControlTargetState().activeTarget;
+    if (target === 'phone') {
+      const phoneRes = await runtime.executeAndroidPhoneAction(
+        { action: 'key', key: mapMediaActionToAndroidKey(mediaAction) },
+        `Phone Media (${req.remoteDevice!.label})`,
+      );
+      res.status(phoneRes.ok ? 200 : 409).json({
+        ok: phoneRes.ok,
+        target: 'phone',
+        action: mediaAction,
+        summary: phoneRes.summary,
+        error: phoneRes.error,
+      });
+      return;
+    }
+    try {
+      await runtime.executeTool(
+        'desktop_action',
+        { action: 'hotkey', keys: mapMediaActionToWindowsHotkey(mediaAction) },
+        { source: 'text_chat', hostName: `Phone Media (${req.remoteDevice!.label})` },
+      );
+      res.json({
+        ok: true,
+        target: 'pc',
+        action: mediaAction,
+        summary: `PC media: ${mediaAction.replace(/_/g, ' ')}`,
+      });
+    } catch (err) {
+      res.status(409).json({
+        ok: false,
+        target: 'pc',
+        action: mediaAction,
+        error: err instanceof Error ? err.message : 'Unable to send PC media key.',
+      });
+    }
   });
 
   // Chat models and Live API models for the paired phone. Same lists as the desktop header.
@@ -807,6 +945,48 @@ export function createRemoteControlRouter(
     }
     const targetState = runtime.getControlTargetState();
     const lower = spoken.toLowerCase();
+
+    // Instant spoken media controls on active target (Phone or PC)
+    let quickMedia: ReturnType<typeof normalizeMediaControlAction> = null;
+    if (/^(?:pause|pause\s+music)$/.test(lower)) quickMedia = 'pause';
+    else if (/^(?:resume|resume\s+music|play\s+pause|toggle\s+music)$/.test(lower)) quickMedia = 'play_pause';
+    else if (/^(?:next|next\s+(?:song|track)|skip(?:\s+(?:song|track))?)$/.test(lower)) quickMedia = 'next';
+    else if (/^(?:previous|prev|previous\s+(?:song|track))$/.test(lower)) quickMedia = 'previous';
+    else if (/^(?:mute|unmute|toggle\s+mute)$/.test(lower)) quickMedia = 'volume_mute';
+    else if (/^volume\s+up$/.test(lower)) quickMedia = 'volume_up';
+    else if (/^volume\s+down$/.test(lower)) quickMedia = 'volume_down';
+
+    if (quickMedia) {
+      if (targetState.activeTarget === 'phone' && targetState.androidConnected) {
+        const mediaRes = await runtime.executeAndroidPhoneAction(
+          { action: 'key', key: mapMediaActionToAndroidKey(quickMedia) },
+          `Phone Voice (${req.remoteDevice!.label})`,
+        );
+        res.json({ ok: mediaRes.ok, handledLocally: true, summary: mediaRes.summary, error: mediaRes.error });
+        return;
+      }
+      if (targetState.activeTarget === 'pc') {
+        try {
+          await runtime.executeTool(
+            'desktop_action',
+            { action: 'hotkey', keys: mapMediaActionToWindowsHotkey(quickMedia) },
+            { source: 'text_chat', hostName: `Phone Voice (${req.remoteDevice!.label})` },
+          );
+          res.json({
+            ok: true,
+            handledLocally: true,
+            summary: `PC media: ${quickMedia.replace(/_/g, ' ')}`,
+          });
+          return;
+        } catch (err) {
+          res.status(409).json({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Unable to send PC media key.',
+          });
+          return;
+        }
+      }
+    }
 
     // If targeting the Android phone via ADB, execute direct quick phone voice commands immediately
     if (targetState.activeTarget === 'phone' && targetState.androidConnected) {

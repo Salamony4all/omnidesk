@@ -23,9 +23,11 @@ interface ProviderContextValue {
   busyKey: string | null;
   lastError: string | null;
   liveModel: string;
+  liveOnly: boolean;
   selectProvider: (provider: ProviderId) => Promise<void>;
   selectModel: (modelId: string, provider?: ProviderId) => Promise<void>;
   selectLiveModel: (modelId: string) => Promise<void>;
+  setLiveOnly: (enabled: boolean) => Promise<void>;
   setGoogleTier: (tier: GoogleTierPreference) => Promise<void>;
   updateBaseUrl: (provider: ProviderId, baseUrl: string) => Promise<void>;
   saveKeySlot: (provider: ProviderId, slot: KeySlotId, apiKey: string) => Promise<void>;
@@ -47,14 +49,18 @@ export function ProviderStoreProvider({
   environment,
   externalState,
   liveModel = 'gemini-4-live',
+  liveOnly = false,
   onSelectLiveModel,
+  onSetLiveOnly,
   children,
 }: {
   initialState: ProvidersPublicState;
   environment: RuntimeMode;
   externalState: ProvidersPublicState;
   liveModel?: string;
+  liveOnly?: boolean;
   onSelectLiveModel?: (modelId: string) => Promise<void>;
+  onSetLiveOnly?: (enabled: boolean) => Promise<void>;
   children: ReactNode;
 }) {
   const [state, setState] = useState<ProvidersPublicState>(initialState);
@@ -75,6 +81,15 @@ export function ProviderStoreProvider({
       }
     },
     [onSelectLiveModel],
+  );
+
+  const setLiveOnly = useCallback(
+    async (enabled: boolean) => {
+      if (onSetLiveOnly) {
+        await onSetLiveOnly(enabled);
+      }
+    },
+    [onSetLiveOnly],
   );
 
   const patchProvider = useCallback(async (body: Record<string, unknown>) => {
@@ -245,9 +260,11 @@ export function ProviderStoreProvider({
         busyKey,
         lastError,
         liveModel,
+        liveOnly,
         selectProvider,
         selectModel,
         selectLiveModel,
+        setLiveOnly,
         setGoogleTier,
         updateBaseUrl,
         saveKeySlot,

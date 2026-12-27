@@ -1160,13 +1160,20 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             if (!safePath.equals("/status")
                     && !safePath.equals("/health")
                     && !safePath.equals("/ui")
+                    && !safePath.equals("/screenshot")
+                    && !safePath.equals("/apps")
                     && !safePath.equals("/tap")
                     && !safePath.equals("/long_press")
                     && !safePath.equals("/swipe")
+                    && !safePath.equals("/scroll")
                     && !safePath.equals("/type")
                     && !safePath.equals("/node_action")
                     && !safePath.equals("/key")
-                    && !safePath.equals("/launch")) {
+                    && !safePath.equals("/launch")
+                    && !safePath.equals("/open_url")
+                    && !safePath.equals("/wake")
+                    && !safePath.equals("/clipboard")
+                    && !safePath.equals("/stop")) {
                 try {
                     JSONObject envelope = new JSONObject();
                     envelope.put("status", 400);

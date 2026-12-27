@@ -2,9 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CUSTOM_AUTOMATION_PRESETS,
+  describeCustomAutomationStep,
   findCustomAutomationByNameOrId,
   isPhoneOnlyAutomation,
+  mapMediaActionToAndroidKey,
+  mapMediaActionToWindowsHotkey,
   matchCustomAutomation,
+  normalizeMediaControlAction,
   sanitizeCustomAutomations,
 } from './custom-automations.ts';
 import type { CustomAutomation } from './types.ts';
@@ -73,11 +77,48 @@ test('matchCustomAutomation handles wake words, trailing device phrases, disable
 
 test('findCustomAutomationByNameOrId, isPhoneOnlyAutomation, and presets work cleanly', () => {
   const presets = sanitizeCustomAutomations(CUSTOM_AUTOMATION_PRESETS);
-  assert.equal(presets.length, 3);
+  assert.equal(presets.length, 5);
   assert.equal(isPhoneOnlyAutomation(presets[0]), true);
   assert.equal(isPhoneOnlyAutomation(presets[1]), true);
   assert.equal(isPhoneOnlyAutomation(presets[2]), false);
+  assert.equal(isPhoneOnlyAutomation(presets[3]), true);
+  assert.equal(isPhoneOnlyAutomation(presets[4]), true);
 
   assert.equal(findCustomAutomationByNameOrId('play yt music', presets)?.name, 'Play YT Music (Phone Brave Shortcut)');
   assert.equal(findCustomAutomationByNameOrId(presets[2].id, presets)?.name, 'Play YT Music in Brave (PC)');
+  assert.equal(findCustomAutomationByNameOrId('skip song', presets)?.name, 'Next Song (Phone Media)');
+});
+
+test('media action helpers normalize, map to Android/Windows keys, and sanitize media steps', () => {
+  assert.equal(normalizeMediaControlAction('play pause'), 'play_pause');
+  assert.equal(normalizeMediaControlAction('skip'), 'next');
+  assert.equal(normalizeMediaControlAction('prev'), 'previous');
+  assert.equal(normalizeMediaControlAction('mute'), 'volume_mute');
+  assert.equal(normalizeMediaControlAction('unknown_action'), null);
+
+  assert.equal(mapMediaActionToAndroidKey('play_pause'), 'MEDIA_PLAY_PAUSE');
+  assert.equal(mapMediaActionToAndroidKey('next'), 'MEDIA_NEXT');
+  assert.equal(mapMediaActionToAndroidKey('previous'), 'MEDIA_PREVIOUS');
+  assert.equal(mapMediaActionToAndroidKey('volume_mute'), 'VOLUME_MUTE');
+
+  assert.equal(mapMediaActionToWindowsHotkey('play_pause'), 'MediaPlayPause');
+  assert.equal(mapMediaActionToWindowsHotkey('next'), 'MediaNextTrack');
+  assert.equal(mapMediaActionToWindowsHotkey('previous'), 'MediaPreviousTrack');
+  assert.equal(mapMediaActionToWindowsHotkey('volume_mute'), 'VolumeMute');
+
+  const sanitized = sanitizeCustomAutomations([
+    {
+      id: 'media_routine',
+      name: 'Media Test',
+      enabled: true,
+      triggers: ['skip'],
+      steps: [
+        { id: 'm1', kind: 'phone_media', value: 'next' },
+        { id: 'm2', kind: 'pc_media', value: 'play_pause' },
+      ],
+    },
+  ]);
+  assert.equal(sanitized[0].steps.length, 2);
+  assert.match(describeCustomAutomationStep(sanitized[0].steps[0]), /Phone: media Next Track/);
+  assert.match(describeCustomAutomationStep(sanitized[0].steps[1]), /PC: media Play \/ Pause/);
 });

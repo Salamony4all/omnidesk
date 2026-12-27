@@ -1,3 +1,14 @@
+## OmniDesk MCP v2.0.19
+
+### Surfaced Gemini Live Only Mode, Phone Custom Actions & Media Controls, Frozen Split-Screen Chat & Android 0.5.19
+
+- **1-Click `Gemini Live Only` across PC & Phone:** Positive `ON` = Live Only / `OFF` = Hybrid toggles in the PC Control Strip & Capsule, Header AI Model Dropdown, **Settings → Voice**, Phone `Quick` tab, Phone Model Picker, and Active Voice Strip—with live mid-session `sendContextUpdate` sync so changes apply without reconnecting voice.
+- **Minimalist tabbed Phone App (`Quick` · `Automations` · `Session`) & Phone Custom Actions:** Authenticated `/api/remote/automations` endpoints with live SSE/WS sync let you create, edit, enable/disable, and run Custom Actions directly from your phone.
+- **Media playback controls (`OmniDesk Phone 0.5.19`):** `Play/Pause`, `Play`, `Pause`, `Next`, `Previous`, `Stop`, `Mute`, and `Vol+/−` across Android (`AudioManager.dispatchMediaKeyEvent`), Windows extended virtual keys (`0xAD`–`0xB3`), `phone_media` / `pc_media` automation steps and presets, Phone `Quick` transport bar, and spoken voice commands. Also aligns the `OmniActivity` WebView bridge path allowlist with all relay endpoints.
+- **Frozen top Split Screen + independent auto-scrolling chat:** Portrait Split mode pins the live screen stage at the top while chat scrolls independently and always jumps to the latest message without pulling the screen off-frame.
+- **Updater feed & Android 0.5.19 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.19.exe`, and the release attaches `OmniDeskPhone-0.5.19-omni-release.apk` and `OmniDeskPhone-0.5.19-omni-debug.apk`.
+
+### Included from v2.0.18
 ## OmniDesk MCP v2.0.18
 
 ### Custom Action Automations, Direct Live Only Mode, Phone `run_steps` Batching, Specific-Browser URL Opening & Android 0.5.18

@@ -896,4 +896,71 @@ test('Direct Live Only mode disables auto-escalation and custom automations trig
   assert.equal(toolPayloads[0].functionResponses[0].response.escalatedTo, undefined);
 });
 
+test('toggling liveAutoDelegate mid-session pushes updated systemInstruction via sendContextUpdate', async (t) => {
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+  const runtimeBus = new EventEmitter();
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    send() {},
+    close() {
+      this.readyState = 3;
+      socket.emit('close');
+    },
+  });
+  t.after(() => socket.close());
+
+  let autoDelegate = true;
+  const contextUpdates: string[] = [];
+
+  const runtime = Object.assign(runtimeBus, {
+    arbiter,
+    getSettings: () => ({
+      voice: {
+        liveModel: 'test',
+        idleTimeoutSec: 60,
+        liveToolControl: true,
+        liveAutoDelegate: autoDelegate,
+        liveOutputMuted: true,
+      },
+      customAutomations: [],
+    }),
+    windowsDriver: { getRuntimeMode: () => 'windows-host', hasNativeCaptureProvider: () => false },
+    pushSystemMessage() {},
+    pushVoiceTranscript() {},
+    executeTool: async () => ({ ok: true }),
+  }) as unknown as OmniDeskRuntime;
+
+  const ai = {
+    live: {
+      connect: async () => ({
+        close() {},
+        sendToolResponse() {},
+        sendRealtimeInput() {},
+        sendContextUpdate(payload: { systemInstruction?: string }) {
+          if (payload?.systemInstruction) contextUpdates.push(payload.systemInstruction);
+        },
+      }),
+    },
+  } as unknown as GoogleGenAI;
+
+  await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai);
+
+  // Flip to Live Only mode mid-session
+  autoDelegate = false;
+  runtimeBus.emit('sse', { type: 'settings', data: {} });
+  assert.equal(contextUpdates.length, 1);
+  assert.match(contextUpdates[0], /DIRECT LIVE ONLY/i);
+
+  // Unchanged settings emit does not spam duplicate updates
+  runtimeBus.emit('sse', { type: 'settings', data: {} });
+  assert.equal(contextUpdates.length, 1);
+
+  // Flip back to Hybrid mode mid-session
+  autoDelegate = true;
+  runtimeBus.emit('sse', { type: 'settings', data: {} });
+  assert.equal(contextUpdates.length, 2);
+  assert.doesNotMatch(contextUpdates[1], /DIRECT LIVE ONLY/i);
+});
+
 

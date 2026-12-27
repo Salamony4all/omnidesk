@@ -111,6 +111,49 @@ test(
     assert.equal('providers' in rBoot, false);
     assert.equal(rBoot.controlTarget?.activeTarget, 'pc');
 
+    // 8a. /api/remote/automations enforces auth and syncs customAutomations + liveAutoDelegate
+    const unauthAuto = await fetch(`${bridgeBase}/api/remote/automations`);
+    assert.equal(unauthAuto.status, 401);
+
+    const putAutoRes = await fetch(`${bridgeBase}/api/remote/automations`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        liveAutoDelegate: false,
+        customAutomations: [
+          {
+            id: 'e2e_music',
+            name: 'E2E Music',
+            enabled: true,
+            triggers: ['play music'],
+            steps: [{ id: 's1', kind: 'phone_media', value: 'play_pause' }],
+          },
+        ],
+      }),
+    });
+    const putAuto = await putAutoRes.json();
+    assert.equal(putAutoRes.status, 200);
+    assert.equal(putAuto.ok, true);
+    assert.equal(putAuto.liveAutoDelegate, false);
+    assert.equal(putAuto.customAutomations.length, 1);
+
+    const getAutoRes = await fetch(`${bridgeBase}/api/remote/automations`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const getAuto = await getAutoRes.json();
+    assert.equal(getAutoRes.status, 200);
+    assert.equal(getAuto.customAutomations[0].id, 'e2e_music');
+
+    const rBootAfterRes = await fetch(`${bridgeBase}/api/remote/bootstrap`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const rBootAfter = await rBootAfterRes.json();
+    assert.equal(rBootAfter.liveAutoDelegate, false);
+    assert.equal(rBootAfter.customAutomations[0].name, 'E2E Music');
+
     // 8b. Bidirectional PC <-> Phone target swap from authenticated Phone Remote
     const swapToPhoneRes = await fetch(`${bridgeBase}/api/remote/target`, {
       method: 'POST',

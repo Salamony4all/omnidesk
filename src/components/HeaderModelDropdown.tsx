@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, Monitor, Radio, RefreshCw, Search, Settings2 } from 'lucide-react';
+import { Check, ChevronDown, Monitor, Radio, RefreshCw, Search, Settings2, Zap } from 'lucide-react';
 import type { DiscoveredModel, ProviderId } from '../../shared/types.ts';
 import { partitionGoogleModels } from '../../shared/google-models.ts';
 import { useProviders } from '../context/ProviderContext.tsx';
@@ -28,7 +28,7 @@ function matchesQuery(m: DiscoveredModel, rawQuery: string): boolean {
 }
 
 export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropdownProps) {
-  const { state, busyKey, liveModel, selectModel, selectLiveModel, refreshActiveModels } =
+  const { state, busyKey, liveModel, liveOnly, selectModel, selectLiveModel, setLiveOnly, refreshActiveModels } =
     useProviders();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -78,7 +78,7 @@ export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropd
         data-testid="header-model-dropdown-btn"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:text-white dark:hover:bg-white/[0.06] transition-colors max-w-[200px]"
+        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:text-white dark:hover:bg-white/[0.06] transition-colors max-w-[260px]"
       >
         <span className={`font-mono text-[11px] font-semibold shrink-0 ${BADGE_TEXT_TONES[activeProvider.id]}`}>
           {activeProvider.badge}
@@ -86,6 +86,12 @@ export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropd
         <span className="font-mono text-[11px] truncate">
           {state.activeModel || 'Model'}
         </span>
+        {isGoogle && liveOnly && (
+          <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-300 px-1.5 py-0.5 text-[10px] font-semibold shrink-0">
+            <Zap className="w-2.5 h-2.5" />
+            Live Only
+          </span>
+        )}
         <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
       </button>
 
@@ -229,6 +235,36 @@ export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropd
                         {liveModel}
                       </span>
                     </div>
+                    <button
+                      type="button"
+                      data-testid="header-live-only-toggle"
+                      aria-pressed={liveOnly}
+                      onClick={() => void setLiveOnly(!liveOnly)}
+                      className={`w-full px-3 py-2 text-left text-xs border-b border-zinc-100 dark:border-white/[0.06] flex items-center justify-between gap-2 transition-colors ${
+                        liveOnly
+                          ? 'bg-sky-50/80 dark:bg-sky-950/35'
+                          : 'hover:bg-zinc-50 dark:hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="inline-flex items-center gap-1.5 font-medium text-zinc-900 dark:text-zinc-100">
+                          <Zap className={`w-3.5 h-3.5 ${liveOnly ? 'text-sky-600 dark:text-sky-400' : 'text-zinc-400'}`} />
+                          <span>Gemini Live Only</span>
+                        </div>
+                        <div className="text-[10px] text-zinc-500">
+                          Direct fast actions · skip model delegation
+                        </div>
+                      </div>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold shrink-0 ${
+                          liveOnly
+                            ? 'bg-sky-600 text-white'
+                            : 'bg-zinc-200/80 text-zinc-600 dark:bg-white/[0.1] dark:text-zinc-300'
+                        }`}
+                      >
+                        {liveOnly ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
                     <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]">
                       {liveModels.map((model) => {
                         const isActiveLive = model.id === liveModel;

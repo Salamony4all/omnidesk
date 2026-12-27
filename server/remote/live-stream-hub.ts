@@ -165,16 +165,44 @@ export class RemoteLiveStreamHub {
     ]);
 
     this.onRuntimeSse = ({ type, data }) => {
-      if (type === 'settings' && data && typeof data === 'object' && (data as { noVision?: boolean }).noVision) {
-        for (const client of Array.from(this.clients)) {
-          if (client.rtcPeerId) {
-            this.stopClientRtcPeer(client, 'no_vision');
-            this.sendJson(client.ws, {
-              type: 'rtc_unavailable',
-              reason: 'Screen preview is paused because No Vision mode is enabled on your PC.',
-            });
+      if (type === 'settings' && data && typeof data === 'object') {
+        const s = data as {
+          noVision?: boolean;
+          customAutomations?: unknown;
+          voice?: { liveAutoDelegate?: unknown };
+        };
+        if (s.noVision) {
+          for (const client of Array.from(this.clients)) {
+            if (client.rtcPeerId) {
+              this.stopClientRtcPeer(client, 'no_vision');
+              this.sendJson(client.ws, {
+                type: 'rtc_unavailable',
+                reason: 'Screen preview is paused because No Vision mode is enabled on your PC.',
+              });
+            }
           }
         }
+        if (this.clients.size > 0) {
+          const payload = JSON.stringify({
+            type: 'event',
+            event: 'remote_settings',
+            data: {
+              noVision: Boolean(s.noVision),
+              customAutomations: Array.isArray(s.customAutomations) ? s.customAutomations : [],
+              liveAutoDelegate: s.voice?.liveAutoDelegate !== false,
+            },
+          });
+          for (const client of this.clients) {
+            if (client.ws.readyState === WebSocket.OPEN) {
+              try {
+                client.ws.send(payload);
+              } catch {
+                // Ignore transient send failure
+              }
+            }
+          }
+        }
+        return;
       }
       if (type === 'providers' && data && typeof data === 'object' && this.clients.size > 0) {
         const pub = data as { activeModel?: unknown; activeProvider?: unknown };

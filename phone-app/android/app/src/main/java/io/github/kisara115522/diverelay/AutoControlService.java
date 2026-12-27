@@ -19,11 +19,13 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
@@ -986,9 +988,46 @@ public class AutoControlService extends AccessibilityService {
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI);
                 return "key_sent";
             }
+            case "VOLUME_MUTE":
+            case "MUTE": {
+                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                if (am == null) return "key_failed";
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI);
+                return "key_sent";
+            }
+            case "MEDIA_PLAY_PAUSE":
+            case "PLAY_PAUSE":
+                return dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE);
+            case "MEDIA_PLAY":
+            case "PLAY":
+                return dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY);
+            case "MEDIA_PAUSE":
+            case "PAUSE":
+                return dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE);
+            case "MEDIA_NEXT":
+            case "NEXT":
+            case "MEDIA_NEXT_TRACK":
+                return dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT);
+            case "MEDIA_PREVIOUS":
+            case "PREVIOUS":
+            case "PREV":
+            case "MEDIA_PREV_TRACK":
+                return dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS);
+            case "MEDIA_STOP":
+            case "STOP_MEDIA":
+                return dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_STOP);
             default:
                 return "unsupported_key";
         }
+    }
+
+    private String dispatchMediaKey(int keyCode) {
+        AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+        if (am == null) return "key_failed";
+        long now = SystemClock.uptimeMillis();
+        am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0));
+        am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0));
+        return "key_sent";
     }
 
     public JSONArray listInstalledApps() {

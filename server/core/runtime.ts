@@ -34,7 +34,10 @@ import {
 import {
   findCustomAutomationByNameOrId,
   isPhoneOnlyAutomation,
+  mapMediaActionToAndroidKey,
+  mapMediaActionToWindowsHotkey,
   matchCustomAutomation,
+  normalizeMediaControlAction,
 } from '../../shared/custom-automations.ts';
 import {
   findProtectedRectHit,
@@ -135,7 +138,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.18';
+export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.19';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -255,7 +258,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.18 — Custom Action Automations (Voice & Chat routines with presets), Direct Live Only mode toggle, Phone actions inside run_steps batching, specific-browser URL opening on Android & Windows PC, and Android 0.5.18.',
+        'OmniDesk MCP v2.0.19 — 1-click Gemini Live Only toggle across PC & Phone, minimalist tabbed Phone controls & synced Custom Actions, media playback controls (Play/Pause/Next/Prev/Stop/Volume/Mute), frozen top split-screen with independent auto-scrolling chat, and Android 0.5.19.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -2997,6 +3000,15 @@ export class OmniDeskRuntime extends EventEmitter {
               childCtx,
             )) as Record<string, unknown>;
             break;
+          case 'phone_media': {
+            const mediaAct = normalizeMediaControlAction(step.value) ?? 'play_pause';
+            toolRes = (await this.executeTool(
+              'android_phone_action',
+              { action: 'key', key: mapMediaActionToAndroidKey(mediaAct) },
+              childCtx,
+            )) as Record<string, unknown>;
+            break;
+          }
           case 'pc_launch_app':
             toolRes = (await this.executeTool(
               'desktop_action',
@@ -3018,6 +3030,15 @@ export class OmniDeskRuntime extends EventEmitter {
               childCtx,
             )) as Record<string, unknown>;
             break;
+          case 'pc_media': {
+            const mediaAct = normalizeMediaControlAction(step.value) ?? 'play_pause';
+            toolRes = (await this.executeTool(
+              'desktop_action',
+              { action: 'hotkey', keys: mapMediaActionToWindowsHotkey(mediaAct) },
+              childCtx,
+            )) as Record<string, unknown>;
+            break;
+          }
           default:
             toolRes = { ok: false, error: `Unsupported automation step kind: ${String(step.kind)}` };
         }

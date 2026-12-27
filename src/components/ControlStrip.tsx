@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { AudioLines, Monitor, ShieldCheck, Smartphone, Volume2, VolumeX } from 'lucide-react';
+import { AudioLines, Monitor, ShieldCheck, Smartphone, Volume2, VolumeX, Zap } from 'lucide-react';
 import type { ArbiterState, ControlTarget, ControlTargetState, SafetyPolicy } from '../../shared/types.ts';
 import { controlLabel } from '../../shared/control-status.ts';
 
@@ -10,11 +10,13 @@ export interface LiveControls {
   screenPending: boolean;
   screen: boolean;
   outputMuted?: boolean;
+  liveOnly?: boolean;
   noVision: boolean;
   tools: boolean;
   toggleVoice: () => void;
   toggleScreen: () => void;
   toggleOutputMute?: () => void;
+  toggleLiveOnly?: () => void;
   setup: string | null;
   openSettings: () => void;
   dismiss: () => void;
@@ -257,6 +259,28 @@ export function ControlStrip({
             </span>
           </button>
         ))}
+        {live.toggleLiveOnly && !isLocalAsr && (
+          <button
+            type="button"
+            data-testid="control-strip-live-only-toggle"
+            aria-pressed={Boolean(live.liveOnly)}
+            title={
+              live.liveOnly
+                ? 'Gemini Live Only ON — direct fast execution without delegating to the picked model (click for Hybrid)'
+                : 'Enable Gemini Live Only mode (skip background model delegation for fastest actions)'
+            }
+            onClick={live.toggleLiveOnly}
+            className={
+              'inline-flex items-center gap-1 rounded-full px-2 py-1 font-medium transition-colors ' +
+              (live.liveOnly
+                ? 'bg-sky-100/90 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300'
+                : 'hover:bg-zinc-200/70 dark:hover:bg-white/[0.08]')
+            }
+          >
+            <Zap size={12} />
+            <span>{live.liveOnly ? 'Live only' : 'Hybrid'}</span>
+          </button>
+        )}
         {live.toggleOutputMute && !isLocalAsr && (
           <button
             type="button"

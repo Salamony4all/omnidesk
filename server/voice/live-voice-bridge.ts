@@ -40,7 +40,7 @@ function getLiveAiClient(runtime: OmniDeskRuntime): GoogleGenAI | null {
       apiVersion: 'v1beta',
       httpOptions: {
         headers: {
-          'User-Agent': 'OmniDesk-MCP/2.0.18',
+          'User-Agent': 'OmniDesk-MCP/2.0.19',
         },
       },
     });
@@ -350,7 +350,7 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
           key: {
             type: Type.STRING,
             description:
-              'HOME, BACK, RECENTS, APP_SWITCH, NOTIFICATIONS, QUICK_SETTINGS, POWER_DIALOG, LOCK_SCREEN, TAKE_SCREENSHOT, ENTER, DEL, VOLUME_UP, VOLUME_DOWN, or WAKEUP.',
+              'HOME, BACK, RECENTS, APP_SWITCH, NOTIFICATIONS, QUICK_SETTINGS, POWER_DIALOG, LOCK_SCREEN, TAKE_SCREENSHOT, ENTER, DEL, VOLUME_UP, VOLUME_DOWN, VOLUME_MUTE, MEDIA_PLAY_PAUSE, MEDIA_PLAY, MEDIA_PAUSE, MEDIA_NEXT, MEDIA_PREVIOUS, MEDIA_STOP, or WAKEUP.',
           },
           package_name: { type: Type.STRING, description: 'App name or package ID for launch_app.' },
         },
@@ -505,7 +505,7 @@ export function buildLiveSystemInstruction(
     'When Live Screen video frames are active, observe them naturally without narrating unchanged frames. ' +
     'Ignore transient GPU, recording, or OS HUD overlays (such as NVIDIA GeForce Overlay, AMD Adrenalin, Xbox Game Bar, FPS/performance monitors, volume/brightness OSDs, or OmniDesk\'s own HUD) — never mention, narrate, or interact with them unless the user explicitly asks about them. ' +
     'Execute tasks immediately without asking unnecessary confirmation prompts. ' +
-    'Be concise, fluid, and technical. For Home-screen app icons or browser shortcuts (e.g. Brave/Chrome PWA links like "YT Music"), tap using android_phone_action(action="tap", label=..., element_id=..., snapshot_id=...) from android_phone_screen, or use open_url("https://...", browser="brave") for known web links. ' +
+    'Be concise, fluid, and technical. For Home-screen app icons or browser shortcuts (e.g. Brave/Chrome PWA links like "YT Music"), tap using android_phone_action(action="tap", label=..., element_id=..., snapshot_id=...) from android_phone_screen, or use open_url("https://...", browser="brave") for known web links. For media playback, use direct keys: MEDIA_PLAY_PAUSE/MEDIA_PLAY/MEDIA_PAUSE/MEDIA_NEXT/MEDIA_PREVIOUS/MEDIA_STOP/VOLUME_MUTE on Phone or desktop_action(action="hotkey", keys="MediaPlayPause"|"MediaNextTrack"|"MediaPreviousTrack"|"MediaStop"|"VolumeMute"|"VolumeUp"|"VolumeDown") on PC. ' +
     failureGuidance +
     'Speak your replies out loud unless spoken audio output is muted by the user. If muted, continue executing actions and answering normally via text transcript. Yield silently to MCP hosts.'
   );
@@ -814,6 +814,14 @@ export async function attachLiveVoiceSession(
   let lastAutoTriggeredKey = '';
   let lastAutoTriggeredAt = 0;
   let autoTriggerInFlight = false;
+  let lastAutoDelegate = runtime.getSettings()?.voice?.liveAutoDelegate !== false;
+  const computeAutomationsSig = () =>
+    JSON.stringify(
+      (runtime.getSettings()?.customAutomations ?? [])
+        .filter((a) => a && a.enabled)
+        .map((a) => [a.id, a.name, a.triggers]),
+    );
+  let lastAutomationsSig = computeAutomationsSig();
 
   const getInstructionOptions = () => {
     const curSettings = runtime.getSettings();
@@ -912,6 +920,31 @@ export async function attachLiveVoiceSession(
       const nextTarget = ev.data?.activeTarget;
       if (nextTarget === 'pc' || nextTarget === 'phone') {
         syncLiveTargetContext(nextTarget, ev.data);
+      }
+      return;
+    }
+    if (ev?.type === 'settings') {
+      const nextAutoDelegate = runtime.getSettings()?.voice?.liveAutoDelegate !== false;
+      const nextAutomationsSig = computeAutomationsSig();
+      if (nextAutoDelegate !== lastAutoDelegate || nextAutomationsSig !== lastAutomationsSig) {
+        lastAutoDelegate = nextAutoDelegate;
+        lastAutomationsSig = nextAutomationsSig;
+        if (
+          geminiSession &&
+          typeof (geminiSession as { sendContextUpdate?: unknown }).sendContextUpdate === 'function'
+        ) {
+          try {
+            geminiSession.sendContextUpdate({
+              systemInstruction: buildLiveSystemInstruction(
+                currentControlTarget,
+                getWorkerModelLabel(),
+                getInstructionOptions(),
+              ),
+            });
+          } catch {
+            // Ignore if upstream session is closing or does not support mid-session context updates
+          }
+        }
       }
       return;
     }

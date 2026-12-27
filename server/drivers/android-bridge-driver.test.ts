@@ -43,6 +43,13 @@ test('AndroidBridgeDriver uses relay seamlessly when no direct LAN bridge is reg
     const keyRes = await driver.executeAction({ action: 'key', key: 'QUICK_SETTINGS' });
     assert.equal(keyRes.ok, true);
 
+    for (const mediaKey of ['MEDIA_PLAY_PAUSE', 'MEDIA_NEXT', 'MEDIA_PREVIOUS', 'VOLUME_MUTE'] as const) {
+      const mRes = await driver.executeAction({ action: 'key', key: mediaKey });
+      assert.equal(mRes.ok, true, `Expected ${mediaKey} to succeed`);
+      const lastKeyCall = calls.filter((c) => c.path === '/key').at(-1);
+      assert.deepEqual(JSON.parse(lastKeyCall?.body ?? '{}'), { key: mediaKey });
+    }
+
     const wakeRes = await driver.executeAction({ action: 'wake' });
     assert.equal(wakeRes.ok, true);
 

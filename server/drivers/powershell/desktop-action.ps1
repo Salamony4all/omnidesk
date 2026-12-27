@@ -321,6 +321,13 @@ public static class OmniDeskWin32Input {
             case 0x5B: // LWin
             case 0x5C: // RWin
             case 0x5D: // Apps
+            case 0xAD: // VolumeMute
+            case 0xAE: // VolumeDown
+            case 0xAF: // VolumeUp
+            case 0xB0: // MediaNextTrack
+            case 0xB1: // MediaPreviousTrack
+            case 0xB2: // MediaStop
+            case 0xB3: // MediaPlayPause
                 return true;
             default:
                 return false;
@@ -352,6 +359,13 @@ public static class OmniDeskWin32Input {
             case "insert": case "ins": return 0x2D;
             case "printscreen": case "prtsc": return 0x2C;
             case "capslock": return 0x14;
+            case "volumemute": case "volume_mute": case "audiomute": case "mute": return 0xAD;
+            case "volumedown": case "volume_down": case "audiovolumedown": case "vol_down": return 0xAE;
+            case "volumeup": case "volume_up": case "audiovolumeup": case "vol_up": return 0xAF;
+            case "medianexttrack": case "media_next": case "medianext": case "audionext": case "nexttrack": return 0xB0;
+            case "mediaprevioustrack": case "mediaprevtrack": case "media_previous": case "media_prev": case "mediaprevious": case "audioprev": case "prevtrack": return 0xB1;
+            case "mediastop": case "media_stop": case "audiostop": return 0xB2;
+            case "mediaplaypause": case "media_play_pause": case "media_play": case "media_pause": case "audioplay": case "audiopause": case "playpause": return 0xB3;
             case "plus": case "add": case "equal": case "equals": case "+": case "=": return 0xBB;
             case "minus": case "subtract": case "dash": case "-": return 0xBD;
             case "comma": case ",": return 0xBC;

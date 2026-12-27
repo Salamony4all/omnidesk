@@ -79,6 +79,7 @@ interface RemoteScreenStageProps {
   streamTransport: 'webrtc' | 'ws' | 'http';
   transportBadge?: RemoteTransportBadge;
   compactLandscape?: boolean;
+  compactSplit?: boolean;
   annotations: ScreenAnnotation[];
   aiCursor?: RemoteAiCursorState | null;
   touchBusy: boolean;
@@ -105,6 +106,7 @@ export function RemoteScreenStage({
   streamTransport,
   transportBadge,
   compactLandscape = false,
+  compactSplit = false,
   annotations,
   aiCursor,
   touchBusy,
@@ -685,7 +687,9 @@ export function RemoteScreenStage({
           ? 'flex-1 flex items-center justify-center min-h-0'
           : compactLandscape
             ? 'flex-1 min-h-[140px] w-full flex items-center justify-center'
-            : 'w-full aspect-video'
+            : compactSplit
+              ? 'w-full aspect-video max-h-[25dvh] mx-auto flex items-center justify-center'
+              : 'w-full aspect-video'
       }`}
     >
       <div
@@ -1105,8 +1109,8 @@ export function RemoteScreenStage({
       }`}
     >
       <div
-        className={`shrink-0 px-3 ${
-          compactLandscape ? 'py-1.5' : 'py-2'
+        className={`shrink-0 ${
+          compactSplit ? 'px-2.5 py-1.5' : `px-3 ${compactLandscape ? 'py-1.5' : 'py-2'}`
         } border-b border-zinc-200/70 dark:border-white/[0.06] flex items-center justify-between gap-2`}
       >
         <div className="flex items-center gap-2 min-w-0">
@@ -1154,7 +1158,9 @@ export function RemoteScreenStage({
         className={
           compactLandscape
             ? 'flex-1 min-h-0 flex flex-col p-2 gap-2'
-            : 'p-2.5 space-y-2.5'
+            : compactSplit
+              ? 'p-2 space-y-1.5'
+              : 'p-2.5 space-y-2.5'
         }
       >
         {stageViewport}

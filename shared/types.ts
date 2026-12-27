@@ -409,6 +409,17 @@ export interface RemoteLiveFrameMeta {
 
 export type ControlTarget = 'pc' | 'phone';
 
+export type MediaControlAction =
+  | 'play_pause'
+  | 'play'
+  | 'pause'
+  | 'next'
+  | 'previous'
+  | 'stop'
+  | 'volume_up'
+  | 'volume_down'
+  | 'volume_mute';
+
 export type AndroidPhoneKey =
   | 'HOME'
   | 'BACK'
@@ -423,6 +434,13 @@ export type AndroidPhoneKey =
   | 'DEL'
   | 'VOLUME_UP'
   | 'VOLUME_DOWN'
+  | 'VOLUME_MUTE'
+  | 'MEDIA_PLAY_PAUSE'
+  | 'MEDIA_PLAY'
+  | 'MEDIA_PAUSE'
+  | 'MEDIA_NEXT'
+  | 'MEDIA_PREVIOUS'
+  | 'MEDIA_STOP'
   | 'WAKEUP';
 
 export interface AndroidAdbDeviceInfo {
@@ -594,10 +612,12 @@ export type CustomAutomationStepKind =
   | 'phone_type'
   | 'phone_key'
   | 'phone_scroll'
+  | 'phone_media'
   | 'pc_launch_app'
   | 'pc_open_url'
   | 'pc_hotkey'
   | 'pc_command'
+  | 'pc_media'
   | 'wait';
 
 export interface CustomAutomationStep {
