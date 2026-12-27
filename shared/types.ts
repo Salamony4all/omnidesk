@@ -148,6 +148,9 @@ export interface ArbiterState {
   safetyPolicy: SafetyPolicy;
   activeTaskId: string | null;
   activeTaskGoal: string | null;
+  activePhoneController?: ControllerSource;
+  activePhoneTaskId?: string | null;
+  activePhoneTaskGoal?: string | null;
   pendingConfirmation: PendingConfirmation | null;
   pauseForUser: PauseForUserState | null;
   voiceSuspendedByMcp: boolean;
@@ -291,6 +294,7 @@ export interface LiveActionStep {
   toolName: string;
   label: string;
   status: 'running' | 'completed' | 'blocked' | 'aborted' | 'error' | 'deviation';
+  device?: 'pc' | 'phone';
   startedAt: string;
   durationMs?: number;
 }
@@ -408,7 +412,13 @@ export type ControlTarget = 'pc' | 'phone';
 export type AndroidPhoneKey =
   | 'HOME'
   | 'BACK'
+  | 'RECENTS'
   | 'APP_SWITCH'
+  | 'NOTIFICATIONS'
+  | 'QUICK_SETTINGS'
+  | 'POWER_DIALOG'
+  | 'LOCK_SCREEN'
+  | 'TAKE_SCREENSHOT'
   | 'ENTER'
   | 'DEL'
   | 'VOLUME_UP'
@@ -447,6 +457,9 @@ export interface PhoneControlStatus {
   accessibility: boolean;
   ready: boolean;
   activeApp: string | null;
+  screenOn?: boolean;
+  locked?: boolean;
+  wsConnected?: boolean;
   nextStep: PhoneControlNextStep;
   message: string;
 }
@@ -461,7 +474,19 @@ export interface ControlTargetState {
 }
 
 export interface AndroidPhoneActionInput {
-  action: 'tap' | 'long_press' | 'swipe' | 'type' | 'key' | 'launch_app';
+  action:
+    | 'tap'
+    | 'long_press'
+    | 'swipe'
+    | 'scroll'
+    | 'type'
+    | 'key'
+    | 'launch_app'
+    | 'open_url'
+    | 'wake'
+    | 'clipboard_read'
+    | 'clipboard_write'
+    | 'list_apps';
   /** Normalized 0..1000 horizontal coordinate */
   x?: number;
   /** Normalized 0..1000 vertical coordinate */
@@ -470,8 +495,12 @@ export interface AndroidPhoneActionInput {
   toX?: number;
   /** Normalized 0..1000 swipe end vertical coordinate */
   toY?: number;
+  direction?: 'up' | 'down' | 'left' | 'right';
   durationMs?: number;
   text?: string;
+  url?: string;
+  pressEnter?: boolean;
+  append?: boolean;
   key?: AndroidPhoneKey;
   packageName?: string;
 }
@@ -481,6 +510,7 @@ export interface AndroidPhoneActionResult {
   action: AndroidPhoneActionInput['action'];
   summary: string;
   serial?: string;
+  data?: Record<string, unknown>;
   error?: string;
 }
 

@@ -3,7 +3,13 @@ import type {
   AndroidPhoneActionResult,
 } from '../../shared/types.ts';
 import { resolveAndroidAppPackage } from './android-adb-driver.ts';
-import { getPhoneBridge, getPhoneBridgeRelay } from '../remote/phone-bridge-registry.ts';
+import {
+  clearPhoneBridgeDirectBackoff,
+  getPhoneBridge,
+  getPhoneBridgeRelay,
+  isPhoneBridgeDirectBackedOff,
+  markPhoneBridgeDirectUnreachable,
+} from '../remote/phone-bridge-registry.ts';
 
 interface BridgeStatus {
   ok: boolean;
@@ -11,6 +17,10 @@ interface BridgeStatus {
   width?: number;
   height?: number;
   activeApp?: string | null;
+  screenOn?: boolean;
+  locked?: boolean;
+  wsConnected?: boolean;
+  batteryOptimizationIgnored?: boolean;
 }
 
 interface BridgeUi {
@@ -19,6 +29,50 @@ interface BridgeUi {
   nodes?: unknown;
   activeApp?: string | null;
   error?: string;
+}
+
+interface BridgeScreenshot {
+  ok: boolean;
+  mimeType?: string;
+  width?: number;
+  height?: number;
+  data?: string;
+  error?: string;
+}
+
+const ALLOWED_BRIDGE_KEYS = new Set([
+  'HOME',
+  'BACK',
+  'RECENTS',
+  'APP_SWITCH',
+  'NOTIFICATIONS',
+  'QUICK_SETTINGS',
+  'POWER_DIALOG',
+  'LOCK_SCREEN',
+  'TAKE_SCREENSHOT',
+  'WAKEUP',
+  'ENTER',
+  'DEL',
+  'BACKSPACE',
+  'VOLUME_UP',
+  'VOLUME_DOWN',
+]);
+
+function combineSignals(caller: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timer = AbortSignal.timeout(timeoutMs);
+  if (!caller) return timer;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([caller, timer]);
+  }
+  const ctrl = new AbortController();
+  const onAbort = () => ctrl.abort(caller.reason);
+  if (caller.aborted) {
+    ctrl.abort(caller.reason);
+    return ctrl.signal;
+  }
+  caller.addEventListener('abort', onAbort, { once: true });
+  timer.addEventListener('abort', () => ctrl.abort(timer.reason), { once: true });
+  return ctrl.signal;
 }
 
 export class AndroidBridgeDriver {
@@ -31,51 +85,171 @@ export class AndroidBridgeDriver {
     return body as T;
   }
 
-  private async call<T>(path: string, init?: RequestInit): Promise<T> {
+  private async call<T>(
+    path: string,
+    init?: RequestInit & { timeoutMs?: number },
+  ): Promise<T> {
     const bridge = getPhoneBridge();
+    const relay = getPhoneBridgeRelay();
     const method = (init?.method || 'GET').toUpperCase();
     const payload = typeof init?.body === 'string' ? init.body : undefined;
-    if (bridge) {
+    const timeoutMs = init?.timeoutMs ?? 1500;
+    const callerSignal = init?.signal ?? undefined;
+
+    if (bridge && (!relay || !isPhoneBridgeDirectBackedOff())) {
       try {
         const response = await fetch(new URL(path, bridge.url), {
-          ...init,
-          signal: init?.signal ?? AbortSignal.timeout(1500),
+          method,
+          body: init?.body,
+          signal: combineSignals(callerSignal, timeoutMs),
           headers: {
             Authorization: `Bearer ${bridge.token}`,
             'Content-Type': 'application/json',
             ...(init?.headers || {}),
           },
         });
+        clearPhoneBridgeDirectBackoff();
         return this.parseBody<T>(await response.text(), response.status, response.ok);
       } catch (directError) {
-        const relay = getPhoneBridgeRelay();
-        if (!relay) throw directError;
+        if (callerSignal?.aborted || !relay) {
+          throw directError;
+        }
+        markPhoneBridgeDirectUnreachable(30_000);
         const relayed = await relay(path, method, payload);
         return this.parseBody<T>(relayed.body, relayed.status, relayed.status >= 200 && relayed.status < 300);
       }
     }
-    const relay = getPhoneBridgeRelay();
     if (!relay) throw new Error('No phone bridge registered.');
+    if (callerSignal?.aborted) throw new Error('Phone bridge request aborted.');
     const relayed = await relay(path, method, payload);
     return this.parseBody<T>(relayed.body, relayed.status, relayed.status >= 200 && relayed.status < 300);
   }
 
-  async status(): Promise<BridgeStatus> {
-    return this.call<BridgeStatus>('/status');
+  async status(signal?: AbortSignal): Promise<BridgeStatus> {
+    return this.call<BridgeStatus>('/status', { signal });
   }
 
-  async captureUi(): Promise<
+  async stop(): Promise<void> {
+    if (!getPhoneBridge() && !getPhoneBridgeRelay()) return;
+    try {
+      await this.call('/stop', { method: 'POST', body: '{}', timeoutMs: 1500 });
+    } catch {
+      // Best-effort abort; never block PC abort/hard-stop.
+    }
+  }
+
+  async captureScreenshot(
+    signal?: AbortSignal,
+  ): Promise<
+    | { ok: true; mimeType: string; data: string; width: number; height: number }
+    | { ok: false; error: string }
+  > {
+    if (!getPhoneBridge() && !getPhoneBridgeRelay()) {
+      return { ok: false, error: 'No phone bridge registered.' };
+    }
+    try {
+      const shot = await this.call<BridgeScreenshot>('/screenshot', { signal, timeoutMs: 10_000 });
+      if (!shot?.ok || !shot.data) {
+        return { ok: false, error: shot?.error || 'Phone screenshot unavailable.' };
+      }
+      return {
+        ok: true,
+        mimeType: shot.mimeType || 'image/jpeg',
+        data: shot.data,
+        width: shot.width ?? 1080,
+        height: shot.height ?? 2400,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to capture phone screenshot.',
+      };
+    }
+  }
+
+  async listApps(
+    signal?: AbortSignal,
+  ): Promise<{ ok: true; apps: Array<{ label: string; packageName: string }> } | { ok: false; error: string }> {
+    try {
+      const res = await this.call<{ ok?: boolean; apps?: Array<{ label: string; packageName: string }>; error?: string }>(
+        '/apps',
+        { signal, timeoutMs: 5000 },
+      );
+      if (res.ok === false || !Array.isArray(res.apps)) {
+        return { ok: false, error: res.error || 'Could not list installed phone apps.' };
+      }
+      return { ok: true, apps: res.apps };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async wake(signal?: AbortSignal): Promise<{ ok: boolean; result?: string; error?: string }> {
+    try {
+      const res = await this.call<{ ok?: boolean; result?: string; error?: string }>('/wake', {
+        method: 'POST',
+        body: '{}',
+        signal,
+        timeoutMs: 4000,
+      });
+      return { ok: res.ok !== false, result: res.result, error: res.error };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async openUrl(url: string, signal?: AbortSignal): Promise<{ ok: boolean; result?: string; error?: string }> {
+    try {
+      const res = await this.call<{ ok?: boolean; result?: string; error?: string }>('/open_url', {
+        method: 'POST',
+        body: JSON.stringify({ url }),
+        signal,
+        timeoutMs: 5000,
+      });
+      return { ok: res.ok !== false, result: res.result, error: res.error };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async readClipboard(signal?: AbortSignal): Promise<{ ok: boolean; text?: string; error?: string }> {
+    try {
+      const res = await this.call<{ ok?: boolean; text?: string; error?: string }>('/clipboard', {
+        signal,
+        timeoutMs: 3000,
+      });
+      if (res.ok === false) return { ok: false, error: res.error || 'Could not read phone clipboard.' };
+      return { ok: true, text: typeof res.text === 'string' ? res.text : '' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async writeClipboard(text: string, signal?: AbortSignal): Promise<{ ok: boolean; error?: string }> {
+    try {
+      const res = await this.call<{ ok?: boolean; error?: string }>('/clipboard', {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+        signal,
+        timeoutMs: 3000,
+      });
+      return { ok: res.ok !== false, error: res.error };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async captureUi(signal?: AbortSignal): Promise<
     | { ok: true; tree: string; nodes?: unknown; activeApp: string | null; width: number; height: number }
     | { ok: false; error: string }
   > {
-    const bridge = getPhoneBridge();
-    if (!bridge && !getPhoneBridgeRelay()) {
+    if (!getPhoneBridge() && !getPhoneBridgeRelay()) {
       return { ok: false, error: 'The OmniDesk phone bridge is not running yet. Open OmniDesk on the phone.' };
     }
 
     let status: BridgeStatus;
     try {
-      status = await this.status();
+      status = await this.status(signal);
     } catch (err) {
       return {
         ok: false,
@@ -90,7 +264,7 @@ export class AndroidBridgeDriver {
     }
 
     try {
-      const ui = await this.call<BridgeUi>('/ui');
+      const ui = await this.call<BridgeUi>('/ui', { signal, timeoutMs: 4000 });
       const tree = typeof ui.tree === 'string' ? ui.tree : '';
       const activeApp =
         (typeof ui.activeApp === 'string' && ui.activeApp) ||
@@ -113,13 +287,22 @@ export class AndroidBridgeDriver {
     }
   }
 
-  async executeAction(input: AndroidPhoneActionInput): Promise<AndroidPhoneActionResult> {
-    const bridge = getPhoneBridge();
-    if (!bridge && !getPhoneBridgeRelay()) return { ok: false, action: input.action, summary: 'No phone bridge registered', error: 'Start the phone bridge and register it with this PC first.' };
+  async executeAction(
+    input: AndroidPhoneActionInput,
+    signal?: AbortSignal,
+  ): Promise<AndroidPhoneActionResult> {
+    if (!getPhoneBridge() && !getPhoneBridgeRelay()) {
+      return {
+        ok: false,
+        action: input.action,
+        summary: 'No phone bridge registered',
+        error: 'Start the phone bridge and register it with this PC first.',
+      };
+    }
 
     let status: BridgeStatus;
     try {
-      status = await this.status();
+      status = await this.status(signal);
     } catch (err) {
       return {
         ok: false,
@@ -147,21 +330,38 @@ export class AndroidBridgeDriver {
         case 'tap': {
           const x = mapX(input.x, 500);
           const y = mapY(input.y, 500);
-          const tapped = await this.call<{ result?: string }>('/tap', { method: 'POST', body: JSON.stringify({ x, y }) });
-          if (tapped.result && tapped.result !== 'touched') {
-            return { ok: false, action: 'tap', summary: 'Phone tap did not complete', error: tapped.result };
+          const tapped = await this.call<{ ok?: boolean; result?: string; error?: string }>('/tap', {
+            method: 'POST',
+            body: JSON.stringify({ x, y }),
+            signal,
+            timeoutMs: 5000,
+          });
+          if (tapped.ok === false || (tapped.result && tapped.result !== 'touched')) {
+            return {
+              ok: false,
+              action: 'tap',
+              summary: 'Phone tap did not complete',
+              error: tapped.error || tapped.result,
+            };
           }
           return { ok: true, action: 'tap', summary: `Tapped phone at (${x}, ${y})` };
         }
         case 'long_press': {
           const x = mapX(input.x, 500);
           const y = mapY(input.y, 500);
-          const pressed = await this.call<{ result?: string }>('/long_press', {
+          const pressed = await this.call<{ ok?: boolean; result?: string; error?: string }>('/long_press', {
             method: 'POST',
             body: JSON.stringify({ x, y }),
+            signal,
+            timeoutMs: 5000,
           });
-          if (pressed.result && pressed.result !== 'touched') {
-            return { ok: false, action: 'long_press', summary: 'Phone long-press did not complete', error: pressed.result };
+          if (pressed.ok === false || (pressed.result && pressed.result !== 'touched')) {
+            return {
+              ok: false,
+              action: 'long_press',
+              summary: 'Phone long-press did not complete',
+              error: pressed.error || pressed.result,
+            };
           }
           return { ok: true, action: 'long_press', summary: `Long-pressed phone at (${x}, ${y})` };
         }
@@ -171,58 +371,194 @@ export class AndroidBridgeDriver {
           const x2 = mapX(input.toX, 500);
           const y2 = mapY(input.toY, 300);
           const durationMs = Math.max(80, Math.min(3000, Math.round(input.durationMs ?? 280)));
-          const swiped = await this.call<{ result?: string }>('/swipe', {
+          const swiped = await this.call<{ ok?: boolean; result?: string; error?: string }>('/swipe', {
             method: 'POST',
             body: JSON.stringify({ x: x1, y: y1, toX: x2, toY: y2, durationMs }),
+            signal,
+            timeoutMs: 6000,
           });
-          if (swiped.result && swiped.result !== 'touched') {
-            return { ok: false, action: 'swipe', summary: 'Phone swipe did not complete', error: swiped.result };
+          if (swiped.ok === false || (swiped.result && swiped.result !== 'touched')) {
+            return {
+              ok: false,
+              action: 'swipe',
+              summary: 'Phone swipe did not complete',
+              error: swiped.error || swiped.result,
+            };
           }
           return { ok: true, action: 'swipe', summary: `Swiped phone (${x1},${y1}) -> (${x2},${y2})` };
         }
+        case 'scroll': {
+          const direction = input.direction || 'down';
+          const x = mapX(input.x, 500);
+          const y = mapY(input.y, 500);
+          const scrolled = await this.call<{ ok?: boolean; result?: string; error?: string }>('/scroll', {
+            method: 'POST',
+            body: JSON.stringify({ direction, x, y }),
+            signal,
+            timeoutMs: 5000,
+          });
+          if (scrolled.ok === false || (scrolled.result && !['scrolled', 'touched'].includes(scrolled.result))) {
+            return {
+              ok: false,
+              action: 'scroll',
+              summary: `Phone scroll ${direction} did not complete`,
+              error: scrolled.error || scrolled.result,
+            };
+          }
+          return { ok: true, action: 'scroll', summary: `Scrolled phone ${direction}` };
+        }
         case 'type': {
           const text = input.text ?? '';
-          if (!text.trim()) return { ok: false, action: 'type', summary: 'Empty text', error: 'Text cannot be empty.' };
-          const typed = await this.call<{ result?: string }>('/type', { method: 'POST', body: JSON.stringify({ text }) });
-          if (typed.result && typed.result !== 'typed') {
-            return { ok: false, action: 'type', summary: 'Phone typing did not complete', error: typed.result };
+          if (!text && !input.pressEnter) {
+            return { ok: false, action: 'type', summary: 'Empty text', error: 'Text cannot be empty.' };
           }
-          return { ok: true, action: 'type', summary: `Typed ${text.length} characters on phone` };
+          const typed = await this.call<{ ok?: boolean; result?: string; error?: string }>('/type', {
+            method: 'POST',
+            body: JSON.stringify({
+              text,
+              press_enter: Boolean(input.pressEnter),
+              append: Boolean(input.append),
+            }),
+            signal,
+            timeoutMs: 5000,
+          });
+          if (typed.ok === false || (typed.result && typed.result !== 'typed')) {
+            return {
+              ok: false,
+              action: 'type',
+              summary: 'Phone typing did not complete',
+              error: typed.error || typed.result,
+            };
+          }
+          return {
+            ok: true,
+            action: 'type',
+            summary: `Typed ${text.length} characters on phone${input.pressEnter ? ' and submitted' : ''}`,
+          };
         }
         case 'launch_app': {
-          const pkg = resolveAndroidAppPackage(input.packageName ?? input.text ?? '');
-          if (!pkg.ok) return { ok: false, action: 'launch_app', summary: 'Invalid app or package name', error: pkg.error };
-          const launched = await this.call<{ ok?: boolean; result?: string; error?: string }>('/launch', {
-            method: 'POST',
-            body: JSON.stringify({ package: pkg.value }),
-          });
+          const rawTarget = (input.packageName ?? input.text ?? '').trim();
+          if (!rawTarget) {
+            return {
+              ok: false,
+              action: 'launch_app',
+              summary: 'Missing app name',
+              error: 'App name or package name is required.',
+            };
+          }
+          const resolved = resolveAndroidAppPackage(rawTarget);
+          // Let the phone fuzzy-match installed launcher apps when no hardcoded alias exists
+          const pkgOrName = resolved.ok ? resolved.value : rawTarget;
+          const launched = await this.call<{ ok?: boolean; result?: string; confirmed?: boolean; error?: string }>(
+            '/launch',
+            {
+              method: 'POST',
+              body: JSON.stringify({ package: pkgOrName }),
+              signal,
+              timeoutMs: 6000,
+            },
+          );
           if (launched.ok === false || (launched.result && launched.result.startsWith('launch_failed'))) {
             return {
               ok: false,
               action: 'launch_app',
-              summary: `Could not launch ${pkg.value} on phone`,
+              summary: `Could not launch ${pkgOrName} on phone`,
               error: launched.error || launched.result || 'App launch failed.',
             };
           }
-          return { ok: true, action: 'launch_app', summary: `Launched ${pkg.value} on phone` };
+          return {
+            ok: true,
+            action: 'launch_app',
+            summary:
+              launched.result === 'launched_unconfirmed'
+                ? `Launch sent for ${pkgOrName} on phone (foreground confirmation pending)`
+                : `Launched ${pkgOrName} on phone`,
+            data: launched.result ? { result: launched.result, confirmed: launched.confirmed !== false } : undefined,
+          };
+        }
+        case 'open_url': {
+          const url = (input.url ?? input.text ?? '').trim();
+          if (!url) {
+            return { ok: false, action: 'open_url', summary: 'Missing URL', error: 'URL is required.' };
+          }
+          const opened = await this.openUrl(url, signal);
+          if (!opened.ok) {
+            return {
+              ok: false,
+              action: 'open_url',
+              summary: `Could not open ${url} on phone`,
+              error: opened.error || opened.result,
+            };
+          }
+          return { ok: true, action: 'open_url', summary: `Opened ${url} on phone` };
+        }
+        case 'wake': {
+          const woke = await this.wake(signal);
+          if (!woke.ok) {
+            return { ok: false, action: 'wake', summary: 'Could not wake phone', error: woke.error };
+          }
+          return { ok: true, action: 'wake', summary: 'Woke phone screen' };
+        }
+        case 'list_apps': {
+          const listed = await this.listApps(signal);
+          if (!listed.ok) {
+            return { ok: false, action: 'list_apps', summary: 'Could not list apps', error: listed.error };
+          }
+          return {
+            ok: true,
+            action: 'list_apps',
+            summary: `Found ${listed.apps.length} launchable apps on phone`,
+            data: { apps: listed.apps },
+          };
+        }
+        case 'clipboard_read': {
+          const clip = await this.readClipboard(signal);
+          if (!clip.ok) {
+            return { ok: false, action: 'clipboard_read', summary: 'Could not read phone clipboard', error: clip.error };
+          }
+          return {
+            ok: true,
+            action: 'clipboard_read',
+            summary: `Read ${(clip.text ?? '').length} characters from phone clipboard`,
+            data: { text: clip.text ?? '' },
+          };
+        }
+        case 'clipboard_write': {
+          const text = input.text ?? '';
+          const wrote = await this.writeClipboard(text, signal);
+          if (!wrote.ok) {
+            return { ok: false, action: 'clipboard_write', summary: 'Could not write phone clipboard', error: wrote.error };
+          }
+          return {
+            ok: true,
+            action: 'clipboard_write',
+            summary: `Copied ${text.length} characters to phone clipboard`,
+          };
         }
         case 'key': {
           const keyName = String(input.key ?? '').toUpperCase().replace(/^KEYCODE_/, '');
-          if (!['HOME', 'BACK', 'RECENTS', 'APP_SWITCH', 'NOTIFICATIONS'].includes(keyName)) {
+          if (!ALLOWED_BRIDGE_KEYS.has(keyName)) {
             return {
               ok: false,
               action: 'key',
               summary: `Unsupported phone key "${input.key ?? ''}"`,
-              error: 'Supported keys: HOME, BACK, RECENTS, NOTIFICATIONS.',
+              error: `Supported keys: ${Array.from(ALLOWED_BRIDGE_KEYS).join(', ')}.`,
             };
           }
           try {
-            const sent = await this.call<{ result?: string }>('/key', {
+            const sent = await this.call<{ ok?: boolean; result?: string; error?: string }>('/key', {
               method: 'POST',
               body: JSON.stringify({ key: keyName }),
+              signal,
+              timeoutMs: 4000,
             });
-            if (sent.result && sent.result !== 'key_sent') {
-              return { ok: false, action: 'key', summary: 'Phone key press did not complete', error: sent.result };
+            if (sent.ok === false || (sent.result && sent.result !== 'key_sent')) {
+              return {
+                ok: false,
+                action: 'key',
+                summary: 'Phone key press did not complete',
+                error: sent.error || sent.result,
+              };
             }
             return { ok: true, action: 'key', summary: `Pressed ${keyName} on phone` };
           } catch (err) {
@@ -232,7 +568,7 @@ export class AndroidBridgeDriver {
               ok: false,
               action: 'key',
               summary: 'Phone key press failed',
-              error: oldApp ? 'Update the OmniDesk Phone app to the latest version to use HOME/BACK/RECENTS.' : message,
+              error: oldApp ? 'Update the OmniDesk Phone app to the latest version to use this key.' : message,
             };
           }
         }
@@ -249,14 +585,17 @@ export class AndroidBridgeDriver {
     }
   }
 
-  async performNodeAction(args: {
-    action: 'click' | 'long_press' | 'set_value';
-    name: string;
-    className: string;
-    x: number;
-    y: number;
-    text?: string;
-  }): Promise<{ ok: boolean; summary: string; unsupported?: boolean }> {
+  async performNodeAction(
+    args: {
+      action: 'click' | 'long_press' | 'set_value';
+      name: string;
+      className: string;
+      x: number;
+      y: number;
+      text?: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; summary: string; unsupported?: boolean }> {
     try {
       const result = await this.call<{ ok?: boolean; result?: string; error?: string }>('/node_action', {
         method: 'POST',
@@ -268,10 +607,12 @@ export class AndroidBridgeDriver {
           y: Math.round(args.y),
           text: args.text ?? '',
         }),
+        signal,
+        timeoutMs: 5000,
       });
       const detail = result.result || result.error || '';
       if (result.ok === false) return { ok: false, summary: detail || 'Phone node action failed' };
-      if (detail && !['clicked', 'long_clicked', 'typed'].includes(detail)) {
+      if (detail && !['clicked', 'long_clicked', 'typed', 'touched'].includes(detail)) {
         return { ok: false, summary: detail };
       }
       return { ok: true, summary: `Phone Accessibility ${args.action} on "${args.name}".` };

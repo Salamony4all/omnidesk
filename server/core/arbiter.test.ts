@@ -272,3 +272,41 @@ test('guide and dry_run safety policies allow observation and tag mutating tools
   assert.equal(dryShell.modeAction, 'dry_run');
 });
 
+test('dual-lane locking allows concurrent PC and Phone tasks and cross-lane parentTaskId re-entrancy', () => {
+  const arbiter = new PriorityArbiter('full', 'direct');
+  const pcLock = arbiter.acquire({ source: 'mcp_host', hostName: 'Codex', taskGoal: 'Build PC app', device: 'pc' });
+  const phoneLock = arbiter.acquire({ source: 'text_chat', taskGoal: 'Open Spotify on phone', device: 'phone' });
+
+  assert.equal(arbiter.getState().activeController, 'mcp_host');
+  assert.equal(arbiter.getState().activePhoneController, 'text_chat');
+  assert.notEqual(pcLock.taskId, phoneLock.taskId);
+
+  // Cross-lane child re-entrancy works from either parent
+  const childPhone = arbiter.acquire({
+    source: 'mcp_host',
+    taskGoal: 'Inspect phone screen',
+    parentTaskId: pcLock.taskId,
+    device: 'phone',
+  });
+  assert.equal(childPhone.signal, pcLock.signal);
+  childPhone.release();
+
+  // Emergency abort cancels BOTH lanes
+  arbiter.abortActive('Emergency stop');
+  assert.equal(pcLock.signal.aborted, true);
+  assert.equal(phoneLock.signal.aborted, true);
+  assert.equal(arbiter.getState().activeController, 'idle');
+  assert.equal(arbiter.getState().activePhoneController, 'idle');
+});
+
+test('triggerHardStop halts both PC and Phone lanes', () => {
+  const arbiter = new PriorityArbiter('full', 'direct');
+  const pcLock = arbiter.acquire({ source: 'text_chat', taskGoal: 'PC task', device: 'pc' });
+  const phoneLock = arbiter.acquire({ source: 'live_voice', taskGoal: 'Phone voice task', device: 'phone' });
+  arbiter.triggerHardStop('Phone Orb long-press');
+  assert.equal(pcLock.signal.aborted, true);
+  assert.equal(phoneLock.signal.aborted, true);
+  assert.equal(arbiter.getState().hardStopped, true);
+  assert.throws(() => arbiter.acquire({ source: 'text_chat', taskGoal: 'retry', device: 'phone' }), /HARD_STOPPED/);
+});
+

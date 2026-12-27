@@ -124,7 +124,7 @@ export interface DesktopUpdateHandlers {
   syncChannel?: () => void;
 }
 
-export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.15';
+export const OMNIDESK_VERSION = process.env.OMNIDESK_APP_VERSION || '2.0.16';
 export const OMNIDESK_REPO_OWNER = process.env.GH_OWNER || 'Salamony4all';
 export const OMNIDESK_REPO_NAME = process.env.GH_REPO || 'omnidesk';
 export const OMNIDESK_REPO_URL = `https://github.com/${OMNIDESK_REPO_OWNER}/${OMNIDESK_REPO_NAME}`;
@@ -244,7 +244,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.15 — Background Phone Live Voice survival when minimized, system-wide Android Floating Voice Orb capsule over other apps, NVIDIA GeForce Overlay & GPU HUD filtering, and Android 0.5.15.',
+        'OmniDesk MCP v2.0.16 — Persistent background phone bridge WebSocket (specialUse + wake locks), zero-ADB Android screenshots & full phone actions, dual-device concurrent PC/Phone execution, Live Voice auto-reconnect, unified PC Capsule & Android Execution Orb, and Android 0.5.16.',
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -263,6 +263,10 @@ export class OmniDeskRuntime extends EventEmitter {
     this.arbiter.on('aborted', ({ reason }) => {
       // Always release any potentially held OS modifier keys / mouse buttons on emergency abort
       void this.windowsDriver.releaseModifierKeys();
+      // Also notify paired Android phone bridge to cancel any active gesture immediately
+      if (getPhoneBridge() || getPhoneBridgeRelay()) {
+        void new AndroidBridgeDriver().stop();
+      }
       let changed = false;
       this.liveActions = this.liveActions.map((step) => {
         if (step.status === 'running') {
@@ -378,6 +382,9 @@ export class OmniDeskRuntime extends EventEmitter {
     let bridgeReachable = false;
     let accessibility = false;
     let activeApp: string | null = adb.deviceModel;
+    let screenOn: boolean | undefined;
+    let locked: boolean | undefined;
+    let wsConnected: boolean | undefined;
 
     if (bridge || (relay && this.pairedPhoneCount > 0)) {
       try {
@@ -387,13 +394,16 @@ export class OmniDeskRuntime extends EventEmitter {
         if (typeof status?.activeApp === 'string' && status.activeApp) {
           activeApp = status.activeApp;
         }
+        if (typeof status?.screenOn === 'boolean') screenOn = status.screenOn;
+        if (typeof status?.locked === 'boolean') locked = status.locked;
+        if (typeof status?.wsConnected === 'boolean') wsConnected = status.wsConnected;
       } catch {
         bridgeReachable = false;
         accessibility = false;
       }
     }
 
-    const paired = this.pairedPhoneCount > 0 || Boolean(bridge) || adb.connected;
+    const paired = this.pairedPhoneCount > 0 || Boolean(bridge) || Boolean(relay) || adb.connected;
     const ready = adb.connected || (bridgeReachable && accessibility);
     let nextStep: PhoneControlStatus['nextStep'] = null;
     let message = 'Phone control is ready.';
@@ -421,6 +431,9 @@ export class OmniDeskRuntime extends EventEmitter {
       accessibility,
       ready,
       activeApp,
+      ...(screenOn !== undefined ? { screenOn } : {}),
+      ...(locked !== undefined ? { locked } : {}),
+      ...(wsConnected !== undefined ? { wsConnected } : {}),
       nextStep,
       message,
     };
@@ -432,6 +445,8 @@ export class OmniDeskRuntime extends EventEmitter {
   async executeAndroidPhoneAction(
     input: AndroidPhoneActionInput,
     actorLabel = 'Desktop Console',
+    signal?: AbortSignal,
+    policyOverride?: SafetyPolicy,
   ): Promise<AndroidPhoneActionResult> {
     const arbiter = this.arbiter.getState();
     if (arbiter.hardStopped) {
@@ -442,19 +457,20 @@ export class OmniDeskRuntime extends EventEmitter {
         error: 'Automation is hard-stopped. Resume first before sending actions to your Android phone.',
       };
     }
-    if (arbiter.safetyPolicy === 'read_only' || arbiter.safetyPolicy === 'dry_run') {
+    const effectivePolicy = policyOverride ?? 'full';
+    if (effectivePolicy === 'read_only' || effectivePolicy === 'dry_run') {
       return {
         ok: false,
         action: input.action,
-        summary: `Blocked by ${arbiter.safetyPolicy} mode`,
-        error: `Safety policy "${arbiter.safetyPolicy}" blocks Android phone input actions.`,
+        summary: `Blocked by ${effectivePolicy} mode`,
+        error: `Safety policy "${effectivePolicy}" blocks Android phone input actions.`,
       };
     }
     const started = Date.now();
-        const bridge = getPhoneBridge();
-        const res = bridge
-          ? await new AndroidBridgeDriver().executeAction(input)
-          : await this.androidDriver.executeAction(input);
+    const useBridge = Boolean(getPhoneBridge() || getPhoneBridgeRelay());
+    const res = useBridge
+      ? await new AndroidBridgeDriver().executeAction(input, signal)
+      : await this.androidDriver.executeAction(input);
     this.auditLogger.record({
       source: 'text_chat',
       hostName: actorLabel,
@@ -848,6 +864,9 @@ export class OmniDeskRuntime extends EventEmitter {
   triggerHardStop(reason = 'Hard Stop activated via Floating Pill'): void {
     this.settingsStore.update({ hardStopped: true });
     this.arbiter.triggerHardStop(reason);
+    if (getPhoneBridge() || getPhoneBridgeRelay()) {
+      void new AndroidBridgeDriver().stop();
+    }
     this.syncLocalScreenBufferLoop();
     this.broadcast('settings', this.getSettings());
   }
@@ -1011,9 +1030,21 @@ export class OmniDeskRuntime extends EventEmitter {
     return this.lastAiCursor ? { ...this.lastAiCursor } : null;
   }
 
+  private isPhoneControlTool(toolName: string): boolean {
+    return (
+      toolName === 'android_phone_screen' ||
+      toolName === 'android_phone_action' ||
+      toolName === 'delegate_phone_task'
+    );
+  }
+
   private recordLiveAction(step: LiveActionStep): void {
-    this.liveActions = upsertLiveAction(this.liveActions, step, 12);
-    this.broadcast('action_event', step);
+    const enriched: LiveActionStep = {
+      ...step,
+      device: step.device ?? (this.isPhoneControlTool(step.toolName) ? 'phone' : 'pc'),
+    };
+    this.liveActions = upsertLiveAction(this.liveActions, enriched, 12);
+    this.broadcast('action_event', enriched);
   }
 
   private emitAiCursor(event: AiCursorEvent): void {
@@ -1416,12 +1447,14 @@ export class OmniDeskRuntime extends EventEmitter {
         typeof args.action === 'string' &&
         FOREGROUND_DESKTOP_ACTIONS.has(args.action));
 
+    const isPhoneTool = this.isPhoneControlTool(toolName);
     const lock = this.arbiter.acquire({
       source: ctx.source,
       hostName: ctx.hostName,
       taskGoal: `${toolName}(${JSON.stringify(args).slice(0, 90)})`,
-      requiresForeground,
+      requiresForeground: isPhoneTool ? false : requiresForeground,
       parentTaskId: ctx.parentTaskId,
+      device: isPhoneTool ? 'phone' : 'pc',
     });
 
     const startMs = Date.now();
@@ -1503,8 +1536,8 @@ export class OmniDeskRuntime extends EventEmitter {
       }
 
       await this.ensureAutoMinimizedForWorkflow(ctx, toolName, lock.signal);
-      // 1-second Human-Idle Yield for foreground mouse/keyboard input only
-      if (requiresForeground) {
+      // 1-second Human-Idle Yield for PC foreground mouse/keyboard input only
+      if (requiresForeground && !isPhoneTool) {
         await this.arbiter.waitForHumanIdle({
           getIdleMs: () => this.windowsDriver.getHumanIdleMs(),
           thresholdMs: 1000,
@@ -2147,7 +2180,21 @@ export class OmniDeskRuntime extends EventEmitter {
         }
         case 'android_phone_action': {
           const rawAction = String(args.action || '');
-          const allowedActions = new Set(['tap', 'long_press', 'swipe', 'key', 'type', 'launch_app', 'set_value']);
+          const allowedActions = new Set([
+            'tap',
+            'long_press',
+            'swipe',
+            'scroll',
+            'key',
+            'type',
+            'launch_app',
+            'open_url',
+            'wake',
+            'clipboard_read',
+            'clipboard_write',
+            'list_apps',
+            'set_value',
+          ]);
           if (!allowedActions.has(rawAction)) {
             result = { ok: false, error: `Unsupported Android action: ${rawAction}` };
             break;
@@ -2156,7 +2203,7 @@ export class OmniDeskRuntime extends EventEmitter {
           const actionName = rawAction === 'set_value' ? 'type' : rawAction;
           mutationStarted = true;
           this.interruptedActions.begin('android_phone_action', rawAction);
-          if (bound && getPhoneBridge()) {
+          if (bound && (getPhoneBridge() || getPhoneBridgeRelay())) {
             const nodeAction =
               rawAction === 'tap' && bound.actions.includes('click')
                 ? 'click'
@@ -2171,14 +2218,17 @@ export class OmniDeskRuntime extends EventEmitter {
                 mutationStarted = false;
                 throw new Error('set_value requires text.');
               }
-              const nodeRes = await new AndroidBridgeDriver().performNodeAction({
-                action: nodeAction,
-                name: bound.rawName,
-                className: bound.className,
-                x: bound.bounds.x,
-                y: bound.bounds.y,
-                text: typeof args.text === 'string' ? args.text : undefined,
-              });
+              const nodeRes = await new AndroidBridgeDriver().performNodeAction(
+                {
+                  action: nodeAction,
+                  name: bound.rawName,
+                  className: bound.className,
+                  x: bound.bounds.x,
+                  y: bound.bounds.y,
+                  text: typeof args.text === 'string' ? args.text : undefined,
+                },
+                lock.signal,
+              );
               if (nodeRes.ok) {
                 this.interruptedActions.clear();
                 result = {
@@ -2197,6 +2247,8 @@ export class OmniDeskRuntime extends EventEmitter {
             const focus = await this.executeAndroidPhoneAction(
               { action: 'tap', x: bound.x, y: bound.y },
               ctx.hostName || ctx.source,
+              lock.signal,
+              ctx.policyOverride,
             );
             if (!focus.ok) {
               this.interruptedActions.clear();
@@ -2206,7 +2258,7 @@ export class OmniDeskRuntime extends EventEmitter {
           }
           const actionResult = await this.executeAndroidPhoneAction(
             {
-              action: actionName as 'tap' | 'long_press' | 'swipe' | 'key' | 'type' | 'launch_app',
+              action: actionName as AndroidPhoneActionInput['action'],
               x: bound?.x ?? (typeof args.x === 'number' ? args.x : undefined),
               y: bound?.y ?? (typeof args.y === 'number' ? args.y : undefined),
               toX:
@@ -2221,6 +2273,16 @@ export class OmniDeskRuntime extends EventEmitter {
                   : typeof args.toY === 'number'
                     ? args.toY
                     : undefined,
+              direction:
+                args.direction === 'up' ||
+                args.direction === 'down' ||
+                args.direction === 'left' ||
+                args.direction === 'right'
+                  ? args.direction
+                  : undefined,
+              url: typeof args.url === 'string' ? args.url : undefined,
+              pressEnter: args.press_enter === true || args.pressEnter === true,
+              append: args.append === true,
               durationMs:
                 typeof args.duration_ms === 'number'
                   ? args.duration_ms
@@ -2239,6 +2301,8 @@ export class OmniDeskRuntime extends EventEmitter {
                       : undefined,
             },
             ctx.hostName || ctx.source,
+            lock.signal,
+            ctx.policyOverride,
           );
           if (!actionResult.ok) {
             // The bridge explicitly reported failure, so nothing was applied: do not block later actions.
@@ -2562,8 +2626,10 @@ export class OmniDeskRuntime extends EventEmitter {
 
     let compiled: PhoneCompiledSnapshot | null = null;
     let tree = '';
-    if (phoneControl.bridgeRegistered || getPhoneBridge()) {
-      const ui = await new AndroidBridgeDriver().captureUi();
+    const hasBridge = Boolean(phoneControl.bridgeRegistered || getPhoneBridge() || getPhoneBridgeRelay());
+    if (hasBridge) {
+      const bridgeDriver = new AndroidBridgeDriver();
+      const ui = await bridgeDriver.captureUi();
       if (ui.ok) {
         tree = ui.tree.slice(0, 8000);
         compiled = this.phoneSnapshots.remember(
@@ -2581,6 +2647,18 @@ export class OmniDeskRuntime extends EventEmitter {
           error: ui.error || phoneControl.message,
           nextStep: phoneControl.nextStep,
         };
+      }
+      // Zero-ADB visual screenshot via AccessibilityService.takeScreenshot() (API 30+)
+      if (!screenshot && !isVisionDisabled(this.getSettings().noVision)) {
+        const cap = await bridgeDriver.captureScreenshot();
+        if (cap.ok) {
+          screenshot = {
+            mimeType: cap.mimeType,
+            width: cap.width,
+            height: cap.height,
+            screenshotDataUrl: `data:${cap.mimeType};base64,${cap.data}`,
+          };
+        }
       }
     }
     if (!compiled && adb.connected) {
@@ -3332,7 +3410,8 @@ export class OmniDeskRuntime extends EventEmitter {
         text: 'Waiting for your response on the active prompt card before starting a new task.',
       });
     }
-    if (arbiterState.activeController === 'mcp_host') {
+    const chatLane: 'pc' | 'phone' = this.activeControlTarget === 'phone' ? 'phone' : 'pc';
+    if (chatLane === 'pc' && arbiterState.activeController === 'mcp_host') {
       return this.pushMessage({
         role: 'system',
         text: `Local chat paused while ${arbiterState.activeHostName} holds control. Pause the host or wait for its task to finish.`,
@@ -3344,6 +3423,7 @@ export class OmniDeskRuntime extends EventEmitter {
       taskGoal: prompt.slice(0, 80),
       requiresForeground: false,
       silentOverlay: true,
+      device: chatLane,
     });
     this.minimizedForActiveTask = false;
 

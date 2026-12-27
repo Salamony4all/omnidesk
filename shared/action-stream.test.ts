@@ -221,3 +221,34 @@ test('extractStepErrorDetail, isRecoverableFailureMessage, and findRetryPromptFo
   assert.match(transcript, /Error: python : The term 'python' is not recognized/);
   assert.match(transcript, /OmniDesk \(12:25:14\):/);
 });
+
+test('formatLiveActionLabel formats phone actions and upsertLiveAction preserves device tag', () => {
+  assert.equal(formatLiveActionLabel('android_phone_screen', {}), 'Inspecting phone screen');
+  assert.equal(
+    formatLiveActionLabel('android_phone_action', { action: 'launch_app', text: 'Spotify' }),
+    'Opening "Spotify"',
+  );
+  assert.equal(
+    formatLiveActionLabel('android_phone_action', { action: 'scroll', direction: 'down' }),
+    'Scrolling phone down',
+  );
+  assert.equal(
+    formatLiveActionLabel('android_phone_action', { action: 'key', key: 'home' }),
+    'Pressing HOME',
+  );
+  assert.equal(
+    formatLiveActionLabel('android_phone_action', { action: 'open_url', url: 'https://example.com' }),
+    'Opening example.com',
+  );
+  assert.equal(formatLiveActionLabel('switch_control_target', { target: 'phone' }), 'Switching to Phone');
+
+  const steps = upsertLiveAction([], {
+    id: 'ph_1',
+    toolName: 'android_phone_action',
+    label: 'Opening "Spotify"',
+    status: 'running',
+    device: 'phone',
+    startedAt: '2026-12-27T08:00:00.000Z',
+  });
+  assert.equal(steps[0].device, 'phone');
+});

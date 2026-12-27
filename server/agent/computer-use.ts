@@ -688,8 +688,22 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
       properties: {
         action: {
           type: 'string',
-          enum: ['tap', 'long_press', 'swipe', 'key', 'type', 'launch_app', 'set_value'],
-          description: 'The Android phone action to perform. set_value writes a compiled phone field.',
+          enum: [
+            'tap',
+            'long_press',
+            'swipe',
+            'scroll',
+            'key',
+            'type',
+            'launch_app',
+            'open_url',
+            'wake',
+            'clipboard_read',
+            'clipboard_write',
+            'list_apps',
+            'set_value',
+          ],
+          description: 'The Android phone action to perform. set_value writes a compiled phone field; scroll scrolls up/down/left/right; open_url opens links or settings:* shortcuts; wake turns on the screen.',
         },
         element_id: { type: 'string', description: 'Compiled phone element_id from android_phone_screen, e.g. ph_01.' },
         label: { type: 'string', description: 'Visible phone control label when element_id is omitted.' },
@@ -698,11 +712,30 @@ export const OMNIDESK_AGENT_TOOL_SPECS: AgentToolSpec[] = [
         y: { type: 'number', description: 'Normalized 0..1000 Y coordinate for tap, long_press, or swipe start.' },
         to_x: { type: 'number', description: 'Normalized 0..1000 swipe destination X.' },
         to_y: { type: 'number', description: 'Normalized 0..1000 swipe destination Y.' },
+        direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: 'Scroll direction for action="scroll".' },
+        url: { type: 'string', description: 'URL (https://, tel:, mailto:, geo:, or settings:wifi/bluetooth/accessibility/display/sound/apps) for action="open_url".' },
+        press_enter: { type: 'boolean', description: 'Submit/search after typing when action="type".' },
+        append: { type: 'boolean', description: 'Append to existing text instead of replacing when action="type".' },
         duration_ms: { type: 'number', description: 'Swipe or long-press duration in ms.' },
-        text: { type: 'string', description: 'Text to type or app name to launch.' },
+        text: { type: 'string', description: 'Text to type, clipboard text to write, or app name to launch.' },
         key: {
           type: 'string',
-          enum: ['HOME', 'BACK', 'APP_SWITCH', 'ENTER', 'DEL', 'VOLUME_UP', 'VOLUME_DOWN', 'WAKEUP'],
+          enum: [
+            'HOME',
+            'BACK',
+            'RECENTS',
+            'APP_SWITCH',
+            'NOTIFICATIONS',
+            'QUICK_SETTINGS',
+            'POWER_DIALOG',
+            'LOCK_SCREEN',
+            'TAKE_SCREENSHOT',
+            'ENTER',
+            'DEL',
+            'VOLUME_UP',
+            'VOLUME_DOWN',
+            'WAKEUP',
+          ],
           description: 'Android hardware/navigation key.',
         },
         idempotency_key: {
@@ -1085,7 +1118,7 @@ export function buildBackendSystemInstruction(options: {
   const phoneTargetNote =
     options.activeControlTarget === 'phone'
       ? phoneReady
-        ? 'ACTIVE TARGET IS PHONE (Phone Self-Control mode): the user switched control to their Android phone. Use `android_phone_screen` to inspect the phone screen and `android_phone_action` (tap/swipe/key/type/launch_app on the 0..1000 phone grid) to operate the phone itself seamlessly. Call `switch_control_target(target="pc")` whenever the user wants to switch back to the PC.'
+        ? 'ACTIVE TARGET IS PHONE (Phone Self-Control mode): the user switched control to their Android phone. Use `android_phone_screen` to inspect the phone screen (live screenshot + controls) and `android_phone_action` (tap/long_press/swipe/scroll/key/type/launch_app/open_url/wake/list_apps/clipboard_read/clipboard_write on the 0..1000 phone grid) to operate the phone itself seamlessly even when minimized. Call `switch_control_target(target="pc")` whenever the user wants to switch back to the PC.'
         : phonePaired
           ? `ACTIVE TARGET IS PHONE. The phone is already paired for Phone Remote, so do not say it is disconnected. Phone self-control is not ready yet. ${phoneStep} Tell the user that one remaining phone step. Do not tell them to pair Wireless Debugging unless they ask for the ADB fallback.`
           : `ACTIVE TARGET IS PHONE, but no phone is paired yet. ${phoneStep}`

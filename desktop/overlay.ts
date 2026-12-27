@@ -35,6 +35,7 @@ export interface OverlayActionStep {
   toolName: string;
   label: string;
   status: string;
+  device?: 'pc' | 'phone';
   startedAt: string;
   durationMs?: number;
 }
@@ -59,6 +60,9 @@ export interface OverlaySyncState {
   hostMode?: 'direct' | 'delegate';
   chatBusy?: boolean;
   isInAction?: boolean;
+  targetDevice?: 'pc' | 'phone';
+  phoneReady?: boolean;
+  phoneBusy?: boolean;
   coSupportCursor?: boolean;
   lastAiCursor?: OverlayAiCursorEvent | null;
   recentMessages?: OverlayChatMessage[];
@@ -139,6 +143,11 @@ function buildEdgeGlowHtml(): string {
     50% {
       box-shadow: inset 0 0 36px rgba(56, 189, 248, 0.24), inset 0 0 74px rgba(59, 130, 246, 0.11);
     }
+  }
+  #frame.phone {
+    opacity: 1;
+    border: 1.5px solid rgba(20, 184, 166, 0.34);
+    box-shadow: inset 0 0 22px rgba(20, 184, 166, 0.14), inset 0 0 46px rgba(13, 148, 136, 0.06);
   }
   #frame.hard_stopped {
     opacity: 1;
@@ -773,12 +782,19 @@ export function createDesktopOverlayController(
 
   const getEdgeClass = (state: OverlaySyncState): string => {
     if (state.hardStopped) return 'hard_stopped';
-    if (state.overlayState !== 'idle') return state.overlayState;
-    const hasRunning =
+    const hasRunningPc =
       Array.isArray(state.recentActions) &&
-      state.recentActions.some((a) => a.status === 'running');
-    if (hasRunning || state.isInAction) return 'foreground';
-    if (state.chatBusy) return 'background';
+      state.recentActions.some((a) => a.status === 'running' && a.device !== 'phone');
+    const hasRunningPhone =
+      Array.isArray(state.recentActions) &&
+      state.recentActions.some((a) => a.status === 'running' && a.device === 'phone');
+    const pcBusy =
+      state.overlayState !== 'idle' ||
+      hasRunningPc ||
+      (Boolean(state.chatBusy) && state.targetDevice !== 'phone') ||
+      (Boolean(state.isInAction) && !state.phoneBusy && !hasRunningPhone);
+    if (pcBusy) return state.overlayState !== 'idle' ? state.overlayState : 'foreground';
+    if (state.phoneBusy || hasRunningPhone) return 'phone';
     return '';
   };
 

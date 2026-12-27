@@ -36,7 +36,7 @@ function getLiveAiClient(runtime: OmniDeskRuntime): GoogleGenAI | null {
       apiVersion: 'v1beta',
       httpOptions: {
         headers: {
-          'User-Agent': 'OmniDesk-MCP/2.0.15',
+          'User-Agent': 'OmniDesk-MCP/2.0.16',
         },
       },
     });
@@ -312,13 +312,14 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
       name: 'android_phone_action',
       behavior: Behavior.NON_BLOCKING,
       description:
-        'Control the paired Android phone itself: tap, long_press, swipe (0..1000 coordinates), key (HOME/BACK/APP_SWITCH/ENTER/DEL/VOLUME_UP/VOLUME_DOWN/WAKEUP), type text, or launch_app by friendly app name (e.g. WhatsApp, YouTube, Chrome) or package ID.',
+        'Control the paired Android phone itself (even while minimized): tap, long_press, swipe, scroll, key (HOME/BACK/RECENTS/APP_SWITCH/NOTIFICATIONS/QUICK_SETTINGS/POWER_DIALOG/LOCK_SCREEN/TAKE_SCREENSHOT/ENTER/DEL/VOLUME_UP/VOLUME_DOWN/WAKEUP), type text (optional press_enter/append), launch_app by friendly app name or package ID, open_url (https://, tel:, mailto:, settings:wifi/bluetooth/accessibility), wake, list_apps, clipboard_read, or clipboard_write.',
       parameters: {
         type: Type.OBJECT,
         properties: {
           action: {
             type: Type.STRING,
-            description: 'One of: tap, long_press, swipe, key, type, launch_app, set_value.',
+            description:
+              'One of: tap, long_press, swipe, scroll, key, type, launch_app, open_url, wake, list_apps, clipboard_read, clipboard_write, set_value.',
           },
           element_id: { type: Type.STRING, description: 'Compiled phone element_id, e.g. ph_01.' },
           label: { type: Type.STRING, description: 'Visible phone control label.' },
@@ -327,8 +328,16 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
           y: { type: Type.NUMBER, description: 'Normalized 0..1000 Y coordinate.' },
           to_x: { type: Type.NUMBER, description: 'Normalized 0..1000 swipe destination X.' },
           to_y: { type: Type.NUMBER, description: 'Normalized 0..1000 swipe destination Y.' },
-          text: { type: Type.STRING, description: 'Text to type or app name to launch.' },
-          key: { type: Type.STRING, description: 'HOME, BACK, APP_SWITCH, ENTER, DEL, VOLUME_UP, VOLUME_DOWN, or WAKEUP.' },
+          direction: { type: Type.STRING, description: 'Scroll direction: up, down, left, or right.' },
+          url: { type: Type.STRING, description: 'URL or settings:* shortcut for open_url.' },
+          press_enter: { type: Type.BOOLEAN, description: 'Press Enter/Search after typing.' },
+          append: { type: Type.BOOLEAN, description: 'Append text instead of replacing.' },
+          text: { type: Type.STRING, description: 'Text to type, clipboard text, or app name to launch.' },
+          key: {
+            type: Type.STRING,
+            description:
+              'HOME, BACK, RECENTS, APP_SWITCH, NOTIFICATIONS, QUICK_SETTINGS, POWER_DIALOG, LOCK_SCREEN, TAKE_SCREENSHOT, ENTER, DEL, VOLUME_UP, VOLUME_DOWN, or WAKEUP.',
+          },
           package_name: { type: Type.STRING, description: 'App name or package ID for launch_app.' },
         },
         required: ['action'],
@@ -558,6 +567,10 @@ export async function attachLiveVoiceSession(
 
   const resetIdleTimer = () => {
     if (idleTimer) clearTimeout(idleTimer);
+    if (!settings.voice.idleTimeoutSec || settings.voice.idleTimeoutSec <= 0) {
+      idleTimer = null;
+      return;
+    }
     idleTimer = setTimeout(() => {
       if (clientWs.readyState === clientWs.OPEN) {
         safeSendClient({
@@ -879,14 +892,20 @@ export async function attachLiveVoiceSession(
   const executeLiveToolBatch = (calls: LiveFunctionCallItem[]): Promise<void> | null => {
     if (closed || !geminiSession || calls.length === 0) return null;
 
-    const isControlBlocked = () =>
+    const isPhoneTool = (name?: string) =>
+      name === 'android_phone_screen' ||
+      name === 'android_phone_action' ||
+      name === 'delegate_phone_task' ||
+      name === 'switch_control_target';
+
+    const isControlBlocked = (name?: string) =>
       !voiceEnabled ||
       !liveToolControl ||
       runtime.getSettings().voice.liveToolControl === false ||
       runtime.arbiter.getState().hardStopped ||
-      runtime.arbiter.getState().activeController === 'mcp_host';
+      (!isPhoneTool(name) && runtime.arbiter.getState().activeController === 'mcp_host');
 
-    if (isControlBlocked()) {
+    if (!calls.some((c) => !isControlBlocked(c.name))) {
       const blockedResponses = calls
         .filter((call) => Boolean(call.name))
         .map((call) => ({
@@ -941,7 +960,7 @@ export async function attachLiveVoiceSession(
           const callId = call.id || `live_${Date.now()}`;
           if (!toolName || closed || !geminiSession) continue;
 
-          if (isControlBlocked()) {
+          if (isControlBlocked(toolName)) {
             functionResponses.push({
               id: callId,
               name: toolName,

@@ -62,6 +62,7 @@ let embeddedServer: {
       getState: () => {
         activeController: string;
         activeHostName: string | null;
+        activePhoneController?: string;
         overlayState: 'idle' | 'background' | 'foreground' | 'waiting_for_user';
         safetyPolicy?: 'full' | 'confirm_risky' | 'guide' | 'dry_run' | 'read_only';
         hardStopped: boolean;
@@ -128,9 +129,20 @@ let embeddedServer: {
       toolName: string;
       label: string;
       status: string;
+      device?: 'pc' | 'phone';
       startedAt: string;
       durationMs?: number;
     }>;
+    getControlTargetState?: () => {
+      activeTarget: 'pc' | 'phone';
+      androidConnected: boolean;
+    };
+    getPhoneControlStatus?: () => {
+      paired: boolean;
+      ready: boolean;
+      accessibility: boolean;
+      wsConnected?: boolean;
+    };
     getLastAiCursor?: () => {
       x: number;
       y: number;
@@ -348,14 +360,22 @@ function createMainWindow(startMinimized = false): void {
     return { action: 'deny' };
   });
 
-  // The floating capsule is only shown while the full console is not on screen.
+  // Keep the floating capsule visible while any PC or Phone command is actively executing;
+  // otherwise show it only while the full console is not on screen.
   // Debounce briefly so rapid focus/minimize/hide sequences hand off cleanly without flicker.
   let capsuleSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  const isAnyTaskRunning = (): boolean => {
+    const st = embeddedServer?.runtime.arbiter.getState();
+    if (!st) return false;
+    if (st.activeController !== 'idle' || (st.activePhoneController ?? 'idle') !== 'idle') return true;
+    if (st.overlayState !== 'idle') return true;
+    return Boolean(embeddedServer?.runtime.getRecentActions?.(8)?.some((a) => a.status === 'running'));
+  };
   const syncCapsuleWithConsole = (consoleVisible: boolean) => {
     if (capsuleSyncTimer) clearTimeout(capsuleSyncTimer);
     capsuleSyncTimer = setTimeout(() => {
       capsuleSyncTimer = null;
-      overlayController?.setPillVisible(!consoleVisible);
+      overlayController?.setPillVisible(isAnyTaskRunning() || !consoleVisible);
     }, 45);
   };
   mainWindow.on('show', () => syncCapsuleWithConsole(true));
@@ -413,7 +433,7 @@ function buildTrayMenu(updateActions: TrayUpdateActions): Menu {
           };
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '2.0.15'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || '2.0.16'}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -499,7 +519,7 @@ function createTray(updateActions: TrayUpdateActions): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '2.0.15'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '2.0.16'} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(updateActions));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
@@ -951,6 +971,17 @@ app.whenReady().then(async () => {
     }
 
     if (state && overlayController) {
+      const controlTargetState = embeddedServer?.runtime.getControlTargetState?.();
+      const phoneControlState = embeddedServer?.runtime.getPhoneControlStatus?.();
+      const recentActs = embeddedServer?.runtime.getRecentActions?.(8) ?? [];
+      const runningPhoneAction = recentActs.some((a) => a.status === 'running' && a.device === 'phone');
+      const phoneBusy = (state.activePhoneController ?? 'idle') !== 'idle' || runningPhoneAction;
+      const pcBusy =
+        state.activeController !== 'idle' ||
+        state.overlayState !== 'idle' ||
+        recentActs.some((a) => a.status === 'running' && a.device !== 'phone');
+      const isInAction = pcBusy || phoneBusy;
+
       overlayController.update({
         overlayState: state.overlayState,
         hardStopped: state.hardStopped,
@@ -960,18 +991,14 @@ app.whenReady().then(async () => {
         safetyPolicy: state.safetyPolicy ?? settings?.safetyPolicy,
         hostMode: settings?.hostMode ?? 'direct',
         chatBusy: state.activeController === 'text_chat',
-        isInAction:
-          state.activeController !== 'idle' ||
-          state.overlayState !== 'idle' ||
-          Boolean(
-            embeddedServer?.runtime
-              .getRecentActions?.(8)
-              ?.some((a) => a.status === 'running'),
-          ),
+        isInAction,
+        targetDevice: controlTargetState?.activeTarget ?? 'pc',
+        phoneReady: Boolean(phoneControlState?.ready),
+        phoneBusy,
         coSupportCursor: settings?.coSupportCursor ?? true,
         lastAiCursor: embeddedServer?.runtime.getLastAiCursor?.() ?? null,
         recentMessages: embeddedServer?.runtime.getRecentMessages?.(8) ?? [],
-        recentActions: embeddedServer?.runtime.getRecentActions?.(8) ?? [],
+        recentActions: recentActs,
         providers: publicProviders
           ? {
               activeProvider: publicProviders.activeProvider,
@@ -1003,10 +1030,22 @@ app.whenReady().then(async () => {
             }
           : undefined,
       });
+      if (isInAction && !overlayController.isPillVisible()) {
+        overlayController.setPillVisible(true);
+      } else if (
+        !isInAction &&
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        mainWindow.isVisible() &&
+        !mainWindow.isMinimized() &&
+        overlayController.isPillVisible()
+      ) {
+        overlayController.setPillVisible(false);
+      }
     }
     if (tray) {
       const upd = embeddedServer?.runtime.getUpdateState?.();
-      const baseVer = app.getVersion() || '2.0.15';
+      const baseVer = app.getVersion() || '2.0.16';
       if (upd?.status === 'downloaded') {
         tray.setToolTip(
           `OmniDesk MCP v${baseVer} — Update v${upd.latestVersion || ''} ready to install`,
@@ -1051,6 +1090,8 @@ app.whenReady().then(async () => {
       ev?.type === 'message' ||
       ev?.type === 'action_event' ||
       ev?.type === 'actions' ||
+      ev?.type === 'control_target' ||
+      ev?.type === 'phone_control' ||
       ev?.type === 'update'
     ) {
       syncOverlayAndTray();

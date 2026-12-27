@@ -103,6 +103,9 @@ export function usePhoneLiveVoice({
   const vadGateRef = useRef(new VoiceActivityGate({ minThreshold: 0.09, onsetFrames: 2, hangoverMs: 1300 }));
   const preRollRef = useRef<string[]>([]);
   const startLiveRef = useRef<() => Promise<void>>(async () => {});
+  const intentionalStopRef = useRef(false);
+  const reconnectAttemptsRef = useRef(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const publishLevels = useCallback(() => {
     setUserLevel(userLevelRef.current);
@@ -347,6 +350,12 @@ export function usePhoneLiveVoice({
   const stop = useCallback(
     (quiet = false, keepHandsFree = false) => {
       generationRef.current += 1;
+      intentionalStopRef.current = !keepHandsFree;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      reconnectAttemptsRef.current = 0;
       activeRef.current = false;
       connectingRef.current = false;
       setActive(false);
@@ -395,6 +404,11 @@ export function usePhoneLiveVoice({
 
   const start = useCallback(async () => {
     if (!enabled || activeRef.current || connectingRef.current) return;
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    intentionalStopRef.current = false;
     const generation = ++generationRef.current;
     activeRef.current = true;
     connectingRef.current = true;
@@ -503,6 +517,7 @@ export function usePhoneLiveVoice({
             onError(msg.message || 'Voice session could not start.');
             stop(true, false);
           } else if (msg.type === 'idle_timeout' || msg.type === 'aborted' || msg.type === 'yielded') {
+            intentionalStopRef.current = true;
             onStatus(msg.reason || msg.message || (handsFreeRef.current ? 'Voice wake ready — just speak' : null));
             stop(true, handsFreeRef.current);
           }
@@ -511,17 +526,43 @@ export function usePhoneLiveVoice({
         }
       };
 
+      const scheduleAutoReconnect = (reason: string) => {
+        if (intentionalStopRef.current || !enabled) return false;
+        if (reconnectAttemptsRef.current >= 5) return false;
+        const attempt = reconnectAttemptsRef.current + 1;
+        reconnectAttemptsRef.current = attempt;
+        const delayMs = Math.min(12_000, 1000 * Math.pow(2, attempt - 1));
+        activeRef.current = false;
+        connectingRef.current = false;
+        setActive(false);
+        setConnecting(true);
+        stopPlayback();
+        closeSocketOnly();
+        onStatus(`Reconnecting voice (${attempt}/5)…`);
+        if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = setTimeout(() => {
+          reconnectTimerRef.current = null;
+          if (!intentionalStopRef.current && enabled) {
+            void startLiveRef.current();
+          }
+        }, delayMs);
+        void reason;
+        return true;
+      };
+
       socket.onerror = () => {
         if (wsRef.current !== socket) return;
+        if (scheduleAutoReconnect('error')) return;
         onStatus(handsFreeRef.current ? 'Voice wake ready — just speak' : null);
         onError('Voice connection dropped. Tap the orb to reconnect.');
         stop(true, handsFreeRef.current);
       };
 
-      socket.onclose = () => {
-        if (wsRef.current === socket) {
-          stop(false, handsFreeRef.current);
-        }
+      socket.onclose = (ev) => {
+        if (wsRef.current !== socket) return;
+        const normalClose = ev.code === 1000 || ev.code === 1008;
+        if (!normalClose && scheduleAutoReconnect(`close_${ev.code}`)) return;
+        stop(false, handsFreeRef.current);
       };
 
       ensureLevelTimer();

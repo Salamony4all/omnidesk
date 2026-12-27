@@ -215,6 +215,7 @@ export function createRemoteControlRouter(
       'arbiter',
       'message',
       'actions',
+      'action_event',
       'vision_stats',
       'sessions',
       'screen_annotations',
@@ -432,22 +433,35 @@ export function createRemoteControlRouter(
       });
       return;
     }
-    if (arbiter.activeController === 'mcp_host') {
-      res.status(409).json({
-        ok: false,
-        error: `PC is currently controlled by ${arbiter.activeHostName || 'an external MCP host'}.`,
-      });
-      return;
-    }
-    if (arbiter.activeController === 'text_chat') {
-      res.status(409).json({
-        ok: false,
-        error: 'A task is already running. Wait for it to finish or tap Stop first.',
-      });
-      return;
+    const phrase = parsePhoneControlPhrase(prompt);
+    const effectiveTarget =
+      phrase.switchTo ?? runtime.getControlTargetState().activeTarget;
+
+    if (effectiveTarget === 'phone') {
+      if ((arbiter.activePhoneController ?? 'idle') === 'text_chat') {
+        res.status(409).json({
+          ok: false,
+          error: 'A phone task is already running. Wait for it to finish or tap Stop first.',
+        });
+        return;
+      }
+    } else {
+      if (arbiter.activeController === 'mcp_host') {
+        res.status(409).json({
+          ok: false,
+          error: `PC is currently controlled by ${arbiter.activeHostName || 'an external MCP host'}.`,
+        });
+        return;
+      }
+      if (arbiter.activeController === 'text_chat') {
+        res.status(409).json({
+          ok: false,
+          error: 'A PC task is already running. Wait for it to finish or tap Stop first.',
+        });
+        return;
+      }
     }
 
-    const phrase = parsePhoneControlPhrase(prompt);
     if (phrase.switchTo === 'pc') {
       const controlTarget = runtime.setControlTarget('pc', 'phone');
       if (!phrase.remainder) {
@@ -553,8 +567,8 @@ export function createRemoteControlRouter(
       args.delta = Math.min(Math.max(Math.round(delta), -10), 10);
     } else if (action === 'type') {
       const text = typeof req.body?.text === 'string' ? req.body.text : '';
-      if (!text || text.length > 500) {
-        res.status(400).json({ ok: false, error: 'Text must be between 1 and 500 characters.' });
+      if (!text || text.length > 4000) {
+        res.status(400).json({ ok: false, error: 'Text must be between 1 and 4,000 characters.' });
         return;
       }
       args.text = text;
@@ -565,6 +579,54 @@ export function createRemoteControlRouter(
         return;
       }
       args.keys = keys;
+    }
+
+    if (req.body?.target === 'phone') {
+      try {
+        const phoneAction =
+          action === 'click' || action === 'double_click'
+            ? 'tap'
+            : action === 'right_click'
+              ? 'long_press'
+              : action === 'drag'
+                ? 'swipe'
+                : action === 'hotkey'
+                  ? 'key'
+                  : action === 'scroll'
+                    ? 'scroll'
+                    : action === 'type'
+                      ? 'type'
+                      : null;
+        if (!phoneAction) {
+          res.status(400).json({ ok: false, error: `Action "${action}" is not supported on phone target.` });
+          return;
+        }
+        const phoneResult = await runtime.executeAndroidPhoneAction(
+          {
+            action: phoneAction,
+            x: typeof args.x === 'number' ? args.x : undefined,
+            y: typeof args.y === 'number' ? args.y : undefined,
+            toX: typeof args.to_x === 'number' ? args.to_x : undefined,
+            toY: typeof args.to_y === 'number' ? args.to_y : undefined,
+            text: typeof args.text === 'string' ? args.text : undefined,
+            key: typeof args.keys === 'string' ? (args.keys.toUpperCase() as any) : undefined,
+            direction:
+              phoneAction === 'scroll'
+                ? Number(args.delta ?? -3) > 0
+                  ? 'up'
+                  : 'down'
+                : undefined,
+          },
+          `Phone Remote (${req.remoteDevice!.label})`,
+        );
+        res.status(phoneResult.ok ? 200 : 409).json({ ok: phoneResult.ok, result: phoneResult, error: phoneResult.error });
+      } catch (err) {
+        res.status(409).json({
+          ok: false,
+          error: err instanceof Error ? err.message : 'Phone remote action failed.',
+        });
+      }
+      return;
     }
 
     try {
@@ -770,10 +832,14 @@ export function createRemoteControlRouter(
       }
     }
 
-    if (arbiter.activeController === 'mcp_host' || arbiter.activeController === 'text_chat') {
+    const busyOnLane =
+      targetState.activeTarget === 'phone'
+        ? (arbiter.activePhoneController ?? 'idle') === 'text_chat'
+        : arbiter.activeController === 'mcp_host' || arbiter.activeController === 'text_chat';
+    if (busyOnLane) {
       res.status(409).json({
         ok: false,
-        error: 'A task is already running. Wait for it to finish or tap Stop first.',
+        error: `A ${targetState.activeTarget === 'phone' ? 'phone' : 'PC'} task is already running. Wait for it to finish or tap Stop first.`,
       });
       return;
     }

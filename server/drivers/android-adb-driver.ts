@@ -24,7 +24,13 @@ export type AdbExecFn = (
 const ALLOWED_ANDROID_KEYS: Record<AndroidPhoneKey, string> = {
   HOME: 'KEYCODE_HOME',
   BACK: 'KEYCODE_BACK',
+  RECENTS: 'KEYCODE_APP_SWITCH',
   APP_SWITCH: 'KEYCODE_APP_SWITCH',
+  NOTIFICATIONS: 'KEYCODE_NOTIFICATION',
+  QUICK_SETTINGS: 'KEYCODE_SETTINGS',
+  POWER_DIALOG: 'KEYCODE_POWER',
+  LOCK_SCREEN: 'KEYCODE_SLEEP',
+  TAKE_SCREENSHOT: 'KEYCODE_SYSRQ',
   ENTER: 'KEYCODE_ENTER',
   DEL: 'KEYCODE_DEL',
   VOLUME_UP: 'KEYCODE_VOLUME_UP',
@@ -611,6 +617,55 @@ export class AndroidAdbDriver {
           );
           return { ok: true, action: 'launch_app', serial, summary: `Launched ${pkg.value} on Android` };
         }
+        case 'scroll': {
+          const dir = input.direction || 'down';
+          const coords =
+            dir === 'up'
+              ? { x: 500, y: 300, toX: 500, toY: 750 }
+              : dir === 'left'
+                ? { x: 200, y: 500, toX: 800, toY: 500 }
+                : dir === 'right'
+                  ? { x: 800, y: 500, toX: 200, toY: 500 }
+                  : { x: 500, y: 750, toX: 500, toY: 300 };
+          const start = mapNormalizedToAndroidPixels(coords.x, coords.y, res.width, res.height);
+          const end = mapNormalizedToAndroidPixels(coords.toX, coords.toY, res.width, res.height);
+          await this.execFn(
+            status.adbPath,
+            ['-s', serial, 'shell', 'input', 'swipe', String(start.x), String(start.y), String(end.x), String(end.y), '280'],
+            6000,
+          );
+          return { ok: true, action: 'scroll', serial, summary: `Scrolled Android ${dir}` };
+        }
+        case 'wake': {
+          await this.execFn(status.adbPath, ['-s', serial, 'shell', 'input', 'keyevent', 'KEYCODE_WAKEUP'], 5000);
+          return { ok: true, action: 'wake', serial, summary: 'Woke Android screen' };
+        }
+        case 'open_url': {
+          const rawUrl = (input.url ?? input.text ?? '').trim();
+          if (!rawUrl || !/^(https?|tel|mailto|geo):/i.test(rawUrl)) {
+            return {
+              ok: false,
+              action: 'open_url',
+              summary: 'Invalid URL',
+              error: 'URL must start with http://, https://, tel:, mailto:, or geo:.',
+            };
+          }
+          await this.execFn(
+            status.adbPath,
+            ['-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', rawUrl],
+            6000,
+          );
+          return { ok: true, action: 'open_url', serial, summary: `Opened ${rawUrl} on Android` };
+        }
+        case 'clipboard_read':
+        case 'clipboard_write':
+        case 'list_apps':
+          return {
+            ok: false,
+            action: input.action,
+            summary: `${input.action} requires the OmniDesk Phone bridge`,
+            error: 'Open OmniDesk Phone to use clipboard sync and installed-app discovery.',
+          };
         default:
           return { ok: false, action: input.action, summary: 'Unsupported action', error: 'Unsupported Android action.' };
       }

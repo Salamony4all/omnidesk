@@ -37,7 +37,7 @@ public final class FloatingVoiceOrbOverlay {
     public interface Callbacks {
         void onOpenApp();
         void onToggleAiMute();
-        void onStopSession();
+        void onStopSession(boolean hardStop);
     }
 
     private final Context context;
@@ -63,12 +63,82 @@ public final class FloatingVoiceOrbOverlay {
     private String currentCaption = "Listening · Phone";
     private boolean currentConnecting;
     private boolean currentAiMuted;
+    private boolean currentExecMode;
+    private boolean currentRunning;
     private float currentUserLevel;
     private float currentAiLevel;
+    private Runnable autoHideRunnable;
 
     public FloatingVoiceOrbOverlay(Context context) {
         this.context = context;
         this.windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+    }
+
+    public void showExecution(
+            final Callbacks nextCallbacks,
+            final String target,
+            final String caption,
+            final boolean running) {
+        mainHandler.post(() -> {
+            if (autoHideRunnable != null) {
+                mainHandler.removeCallbacks(autoHideRunnable);
+                autoHideRunnable = null;
+            }
+            this.currentExecMode = true;
+            this.currentRunning = running;
+            showOnMain(nextCallbacks, target, caption, false, currentAiMuted);
+            if (!running) {
+                autoHideRunnable = () -> {
+                    autoHideRunnable = null;
+                    if (currentExecMode && !currentRunning) {
+                        hideOnMain();
+                    }
+                };
+                mainHandler.postDelayed(autoHideRunnable, 2500L);
+            }
+        });
+    }
+
+    public boolean isVoiceModeShowing() {
+        return attached && !currentExecMode;
+    }
+
+    public boolean isAttached() {
+        return attached;
+    }
+
+    /**
+     * Temporarily makes the overlay ignore touch events during automated gestures
+     * so taps landing behind the floating capsule hit the underlying app cleanly.
+     */
+    public void setPassThrough(final boolean enabled) {
+        if (!attached) return;
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        Runnable task = () -> {
+            try {
+                if (attached && rootPill != null && layoutParams != null && windowManager != null) {
+                    if (enabled) {
+                        layoutParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    } else {
+                        layoutParams.flags &= ~WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    }
+                    windowManager.updateViewLayout(rootPill, layoutParams);
+                }
+            } catch (Exception ignored) {
+            } finally {
+                latch.countDown();
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            mainHandler.post(task);
+            try {
+                latch.await(150, java.util.concurrent.TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
     }
 
     public void show(
@@ -77,7 +147,27 @@ public final class FloatingVoiceOrbOverlay {
             final String caption,
             final boolean connecting,
             final boolean aiMuted) {
-        mainHandler.post(() -> showOnMain(nextCallbacks, target, caption, connecting, aiMuted));
+        mainHandler.post(() -> {
+            if (autoHideRunnable != null) {
+                mainHandler.removeCallbacks(autoHideRunnable);
+                autoHideRunnable = null;
+            }
+            this.currentExecMode = false;
+            this.currentRunning = false;
+            showOnMain(nextCallbacks, target, caption, connecting, aiMuted);
+        });
+    }
+
+    public void updateCaptionAndTarget(final String target, final String caption) {
+        mainHandler.post(() -> {
+            this.currentTarget = "pc".equalsIgnoreCase(target) ? "pc" : "phone";
+            if (caption != null && !caption.trim().isEmpty()) {
+                this.currentCaption = caption.trim();
+            }
+            if (attached) {
+                renderState();
+            }
+        });
     }
 
     public void updateState(
@@ -153,6 +243,12 @@ public final class FloatingVoiceOrbOverlay {
     }
 
     private void hideOnMain() {
+        if (autoHideRunnable != null) {
+            mainHandler.removeCallbacks(autoHideRunnable);
+            autoHideRunnable = null;
+        }
+        currentExecMode = false;
+        currentRunning = false;
         if (!attached || rootPill == null || windowManager == null) {
             attached = false;
             return;
@@ -255,13 +351,19 @@ public final class FloatingVoiceOrbOverlay {
         });
         rootPill.addView(muteButton, muteLp);
 
-        // 4. Stop live conversation button
+        // 4. Stop button: short tap aborts active task/voice; long press triggers full Hard Stop
         stopButton = new ActionIconButton(context, ActionIconButton.KIND_STOP);
         LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(dp(34), dp(34));
         stopButton.setOnClickListener(v -> {
             hideOnMain();
             Callbacks cb = callbacks;
-            if (cb != null) cb.onStopSession();
+            if (cb != null) cb.onStopSession(false);
+        });
+        stopButton.setOnLongClickListener(v -> {
+            hideOnMain();
+            Callbacks cb = callbacks;
+            if (cb != null) cb.onStopSession(true);
+            return true;
         });
         rootPill.addView(stopButton, stopLp);
     }
@@ -270,15 +372,30 @@ public final class FloatingVoiceOrbOverlay {
         if (rootPill == null) return;
         boolean phoneTarget = "phone".equals(currentTarget);
         pillBg.setStroke(Math.max(2, dp(1)), phoneTarget ? 0x8814B8A6 : 0x55E4E4E7);
-        targetLabel.setText(currentConnecting
-                ? "CONNECTING"
-                : (phoneTarget ? "LIVE · PHONE" : "LIVE · PC"));
-        targetLabel.setTextColor(currentConnecting
-                ? 0xFFFBBF24
-                : (phoneTarget ? 0xFF2DD4BF : 0xFFE4E4E7));
+        if (currentExecMode) {
+            targetLabel.setText(currentRunning
+                    ? (phoneTarget ? "EXEC · PHONE" : "EXEC · PC")
+                    : (phoneTarget ? "DONE · PHONE" : "DONE · PC"));
+            targetLabel.setTextColor(currentRunning
+                    ? (phoneTarget ? 0xFF2DD4BF : 0xFF60A5FA)
+                    : 0xFFA1A1AA);
+        } else {
+            targetLabel.setText(currentConnecting
+                    ? "CONNECTING"
+                    : (phoneTarget ? "LIVE · PHONE" : "LIVE · PC"));
+            targetLabel.setTextColor(currentConnecting
+                    ? 0xFFFBBF24
+                    : (phoneTarget ? 0xFF2DD4BF : 0xFFE4E4E7));
+        }
         captionLabel.setText(currentCaption);
         orbView.setTargetPhone(phoneTarget);
-        orbView.setLevels(currentUserLevel, currentAiLevel, currentAiMuted, currentConnecting);
+        float execPulse = (currentExecMode && currentRunning) ? 0.65f : 0f;
+        orbView.setLevels(
+                currentExecMode ? execPulse : currentUserLevel,
+                currentExecMode ? execPulse * 0.4f : currentAiLevel,
+                currentAiMuted,
+                currentConnecting);
+        muteButton.setVisibility(currentExecMode ? View.GONE : View.VISIBLE);
         muteButton.setMuted(currentAiMuted);
     }
 

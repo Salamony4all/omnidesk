@@ -20,6 +20,7 @@ export interface LockAcquireRequest {
   silentOverlay?: boolean;
   allowDuringPauseForUser?: boolean;
   parentTaskId?: string;
+  device?: 'pc' | 'phone';
 }
 
 export interface LockHandle {
@@ -76,6 +77,7 @@ const RISKY_HOTKEY_PATTERN = /\b(alt\+f4|shift\+delete)\b/i;
 export class PriorityArbiter extends EventEmitter {
   private state: ArbiterState;
   private activeAbortController: AbortController | null = null;
+  private phoneAbortController: AbortController | null = null;
   private pendingConfirmResolver: ((approved: boolean) => void) | null = null;
   private pauseForUserResolver: ((res: PauseForUserResponse) => void) | null = null;
   private pauseDoneWhenTimer: ReturnType<typeof setInterval> | null = null;
@@ -98,6 +100,9 @@ export class PriorityArbiter extends EventEmitter {
       safetyPolicy: initialPolicy,
       activeTaskId: null,
       activeTaskGoal: null,
+      activePhoneController: 'idle',
+      activePhoneTaskId: null,
+      activePhoneTaskGoal: null,
       pendingConfirmation: null,
       pauseForUser: null,
       voiceSuspendedByMcp: false,
@@ -208,42 +213,103 @@ export class PriorityArbiter extends EventEmitter {
       );
     }
 
-    if (req.source === 'mcp_host' && this.state.hostPausedByUser) {
+    const lane: 'pc' | 'phone' = req.device === 'phone' ? 'phone' : 'pc';
+
+    if (req.source === 'mcp_host' && lane === 'pc' && this.state.hostPausedByUser) {
       throw new Error(
         'External MCP host execution is currently paused by the user ("Force Pause Host"). Resume host access in the OmniDesk Console to continue.',
       );
     }
 
-    // Allow re-entrant child tool execution within the currently active parent task
-    if (
-      req.parentTaskId &&
-      this.state.activeTaskId === req.parentTaskId &&
-      this.state.activeController === req.source &&
-      this.activeAbortController
-    ) {
-      const previousOverlay = this.state.overlayState;
-      if (!this.state.pauseForUser) {
-        this.state.overlayState = req.requiresForeground ? 'foreground' : 'background';
-        this.touch();
+    // Allow re-entrant child tool execution within the currently active parent task on EITHER lane
+    // so a PC task can smoothly invoke phone tools and a phone task can smoothly invoke PC tools.
+    if (req.parentTaskId) {
+      const pcParentMatch =
+        this.state.activeTaskId === req.parentTaskId &&
+        this.state.activeController === req.source &&
+        this.activeAbortController;
+      const phoneParentMatch =
+        this.state.activePhoneTaskId === req.parentTaskId &&
+        (this.state.activePhoneController ?? 'idle') === req.source &&
+        this.phoneAbortController;
+      const matchedController = pcParentMatch
+        ? this.activeAbortController!
+        : phoneParentMatch
+          ? this.phoneAbortController!
+          : null;
+      if (matchedController) {
+        const previousOverlay = this.state.overlayState;
+        if (lane === 'pc' && !this.state.pauseForUser) {
+          this.state.overlayState = req.requiresForeground ? 'foreground' : 'background';
+          this.touch();
+        }
+        let released = false;
+        return {
+          taskId: req.parentTaskId,
+          signal: matchedController.signal,
+          release: () => {
+            if (released) return;
+            released = true;
+            if (lane === 'pc' && this.state.activeTaskId === req.parentTaskId && !this.state.pauseForUser) {
+              this.state.overlayState = previousOverlay;
+              this.state.humanIdleYielding = false;
+              this.touch();
+            }
+          },
+        };
       }
+      throw new Error('Parent task is no longer active. The requested step was cancelled.');
+    }
+
+    if (lane === 'phone') {
+      const currentPhone = this.state.activePhoneController ?? 'idle';
+      const incomingRank = PRIORITY_RANK[req.source];
+      const currentRank = PRIORITY_RANK[currentPhone];
+
+      if (currentPhone !== 'idle') {
+        if (incomingRank < currentRank) {
+          throw new Error(
+            `Phone control lock held by higher-priority controller (${currentPhone}).`,
+          );
+        }
+        if (incomingRank === currentRank) {
+          throw new Error(
+            `Another ${req.source === 'mcp_host' ? 'MCP host' : req.source === 'text_chat' ? 'chat' : 'voice'} phone task is already running. Wait for completion or abort it first.`,
+          );
+        }
+        if (incomingRank > currentRank && this.phoneAbortController) {
+          this.phoneAbortController.abort(new Error(`Preempted by ${req.source}`));
+          this.phoneAbortController = null;
+        }
+      }
+
+      const taskId = `ptask_${crypto.randomUUID().slice(0, 8)}`;
+      const controller = new AbortController();
+      this.phoneAbortController = controller;
+      this.state.activePhoneController = req.source;
+      this.state.activePhoneTaskId = taskId;
+      this.state.activePhoneTaskGoal = req.taskGoal;
+      this.touch();
+
       let released = false;
       return {
-        taskId: req.parentTaskId,
-        signal: this.activeAbortController.signal,
+        taskId,
+        signal: controller.signal,
         release: () => {
           if (released) return;
           released = true;
-          if (this.state.activeTaskId === req.parentTaskId && !this.state.pauseForUser) {
-            this.state.overlayState = previousOverlay;
-            this.state.humanIdleYielding = false;
+          if (this.state.activePhoneTaskId === taskId) {
+            this.phoneAbortController = null;
+            this.state.activePhoneController = 'idle';
+            this.state.activePhoneTaskId = null;
+            this.state.activePhoneTaskGoal = null;
             this.touch();
+            if (this.state.activeController === 'idle') {
+              this.emit('idle');
+            }
           }
         },
       };
-    }
-
-    if (req.parentTaskId) {
-      throw new Error('Parent task is no longer active. The requested step was cancelled.');
     }
 
     const incomingRank = PRIORITY_RANK[req.source];
@@ -705,10 +771,17 @@ export class PriorityArbiter extends EventEmitter {
       this.activeAbortController.abort(new Error(reason));
       this.activeAbortController = null;
     }
+    if (this.phoneAbortController) {
+      this.phoneAbortController.abort(new Error(reason));
+      this.phoneAbortController = null;
+    }
     this.state.activeController = 'idle';
     this.state.activeHostName = null;
     this.state.activeTaskId = null;
     this.state.activeTaskGoal = null;
+    this.state.activePhoneController = 'idle';
+    this.state.activePhoneTaskId = null;
+    this.state.activePhoneTaskGoal = null;
     this.state.pendingConfirmation = null;
     this.state.pauseForUser = null;
     this.state.humanIdleYielding = false;

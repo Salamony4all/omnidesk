@@ -735,7 +735,30 @@ export function buildFloatingPillHtml(): string {
   }
   .dot.amber { background: #F59E0B; }
   .dot.blue { background: #3B82F6; }
+  .dot.teal { background: #14B8A6; }
   .dot.red { background: #EF4444; }
+  .target-chip {
+    -webkit-app-region: no-drag;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 9999px;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text-muted);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .target-chip.phone {
+    border-color: rgba(20, 184, 166, 0.55);
+    background: rgba(20, 184, 166, 0.14);
+    color: #0F766E;
+  }
+  html.dark .target-chip.phone {
+    color: #5EEAD4;
+  }
   .throbber {
     display: none;
     width: 12px;
@@ -1021,6 +1044,7 @@ export function buildFloatingPillHtml(): string {
         <span id="actionTickerStep" class="action-ticker-step"></span>
       </div>
       <span class="divider"></span>
+      <button id="targetChip" type="button" class="target-chip" title="Toggle active device (PC / Phone)">PC</button>
       <button id="modelChip" type="button" class="model-chip" title="Switch provider or model">
         <span id="chipBadge" class="chip-badge">AI</span>
         <span id="chipModel" class="chip-model">Model</span>
@@ -1576,6 +1600,16 @@ export function buildFloatingPillHtml(): string {
       dot.className = 'dot';
       pauseBtn.className = 'ctrl';
 
+      var targetChipEl = document.getElementById('targetChip');
+      var targetDev = current.targetDevice === 'phone' ? 'phone' : 'pc';
+      if (targetChipEl) {
+        targetChipEl.textContent = targetDev === 'phone' ? 'PHONE' : 'PC';
+        targetChipEl.classList.toggle('phone', targetDev === 'phone');
+        targetChipEl.title = targetDev === 'phone'
+          ? (current.phoneReady ? 'Active: Android Phone (tap to switch to PC)' : 'Active: Phone (open OmniDesk Phone / enable Accessibility)')
+          : 'Active: Windows PC (tap to switch to Phone)';
+      }
+
       if (current.hardStopped) {
         pill.classList.add('hard-stopped');
         dot.classList.add('red');
@@ -1591,12 +1625,16 @@ export function buildFloatingPillHtml(): string {
         label.textContent = 'Yielding';
       } else if (current.overlayState === 'foreground') {
         pill.classList.add('foreground');
-        dot.classList.add('blue');
-        label.textContent = 'Active';
+        dot.classList.add(targetDev === 'phone' && current.phoneBusy ? 'teal' : 'blue');
+        label.textContent = current.phoneBusy && targetDev === 'phone' ? 'Phone' : 'Active';
+      } else if (current.phoneBusy && current.overlayState === 'idle' && !current.chatBusy) {
+        pill.classList.add('background');
+        dot.classList.add('teal');
+        label.textContent = 'Phone';
       } else if (current.overlayState === 'background' || current.chatBusy || current.isInAction) {
         pill.classList.add('background');
-        dot.classList.add('blue');
-        label.textContent = 'Working';
+        dot.classList.add(current.phoneBusy && !current.chatBusy ? 'teal' : 'blue');
+        label.textContent = current.phoneBusy && !current.chatBusy ? 'Phone' : 'Working';
       } else if (current.hostPausedByUser) {
         pill.classList.add('background');
         dot.classList.add('amber');
@@ -1658,9 +1696,11 @@ export function buildFloatingPillHtml(): string {
         } else if (current.overlayState === 'waiting_for_user') {
           nextTickerText = current.waitingMessage || 'Waiting for you…';
         } else if (latestAct && (latestAct.label || latestAct.toolName)) {
-          nextTickerText = latestAct.label || latestAct.toolName;
+          var rawTick = latestAct.label || latestAct.toolName;
+          var devPrefix = latestAct.device === 'phone' ? 'Phone · ' : (targetDev === 'phone' ? 'PC · ' : '');
+          nextTickerText = devPrefix + rawTick;
         } else if (isExecuting) {
-          nextTickerText = 'Working…';
+          nextTickerText = current.phoneBusy ? 'Phone working…' : 'Working…';
         }
         if (tickerEl.textContent !== nextTickerText) {
           tickerEl.textContent = nextTickerText;
@@ -2112,6 +2152,17 @@ export function buildFloatingPillHtml(): string {
         }).catch(function() {});
       }
     });
+
+    var targetChipBtn = document.getElementById('targetChip');
+    if (targetChipBtn) {
+      targetChipBtn.addEventListener('click', function() {
+        fetch(API + '/api/remote-admin/target', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ toggle: true }),
+        }).catch(function() {});
+      });
+    }
 
     document.getElementById('stopBtn').addEventListener('click', function() {
       fetch(API + '/api/arbiter/abort', { method: 'POST' }).catch(function() {});

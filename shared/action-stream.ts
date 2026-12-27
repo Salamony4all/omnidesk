@@ -149,6 +149,50 @@ export function formatLiveActionLabel(
       return 'Delegating browser task';
     case 'delegate_phone_task':
       return 'Delegating phone task';
+    case 'android_phone_screen':
+      return 'Inspecting phone screen';
+    case 'android_phone_action': {
+      const act = String(args.action || '');
+      switch (act) {
+        case 'launch_app': {
+          const app = String(args.package_name || args.packageName || args.text || '').trim();
+          return app ? `Opening "${truncate(app, 24)}"` : 'Opening phone app';
+        }
+        case 'tap':
+          return typeof args.label === 'string' && args.label.trim()
+            ? `Tapping "${truncate(args.label.trim(), 24)}"`
+            : 'Tapping phone screen';
+        case 'long_press':
+          return 'Long-pressing phone screen';
+        case 'swipe':
+          return 'Swiping phone screen';
+        case 'scroll':
+          return `Scrolling phone ${String(args.direction || 'down')}`;
+        case 'type':
+        case 'set_value': {
+          const txt = typeof args.text === 'string' ? args.text : '';
+          return txt ? `Typing "${truncate(txt, 22)}"` : 'Typing on phone';
+        }
+        case 'key':
+          return args.key ? `Pressing ${String(args.key).toUpperCase()}` : 'Pressing phone key';
+        case 'open_url':
+          return typeof args.url === 'string' && args.url.trim()
+            ? `Opening ${truncate(args.url.trim().replace(/^https?:\/\//i, ''), 26)}`
+            : 'Opening URL on phone';
+        case 'wake':
+          return 'Waking phone screen';
+        case 'list_apps':
+          return 'Listing phone apps';
+        case 'clipboard_read':
+          return 'Reading phone clipboard';
+        case 'clipboard_write':
+          return 'Writing phone clipboard';
+        default:
+          return act ? `Phone ${act}` : 'Phone action';
+      }
+    }
+    case 'switch_control_target':
+      return args.target === 'phone' ? 'Switching to Phone' : 'Switching to PC';
     case 'model_fallback': {
       const toModel = typeof args.toModel === 'string' ? args.toModel.trim() : '';
       return toModel ? `Switching to ${truncate(toModel, 26)}` : 'Switching fallback model';

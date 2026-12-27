@@ -69,6 +69,7 @@ import {
 } from './RemoteScreenStage.tsx';
 import { PhoneVoiceOrb } from './PhoneVoiceOrb.tsx';
 import { usePhoneLiveVoice, type NativePhoneHost } from '../hooks/usePhoneLiveVoice.ts';
+import { upsertLiveAction } from '../../shared/action-stream.ts';
 
 interface RemoteBootstrapPayload {
   ok: boolean;
@@ -695,6 +696,11 @@ export function PhoneRemoteView() {
     } else if (eventName === 'actions') {
       const recentActions = data as LiveActionStep[];
       setBoot((prev) => (prev ? { ...prev, recentActions } : prev));
+    } else if (eventName === 'action_event' && data && typeof data === 'object') {
+      const step = data as LiveActionStep;
+      setBoot((prev) =>
+        prev ? { ...prev, recentActions: upsertLiveAction(prev.recentActions ?? [], step, 12) } : prev,
+      );
     } else if (eventName === 'vision_stats') {
       const visionStats = data as VisionSavingsStats;
       setBoot((prev) => (prev ? { ...prev, visionStats } : prev));

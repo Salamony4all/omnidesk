@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-    android:accessibilityEventTypes="typeViewClicked|typeViewFocused|typeViewLongClicked|typeViewSelected|typeViewTextChanged|typeWindowContentChanged|typeWindowStateChanged|typeTouchInteractionStart|typeTouchInteractionEnd|typeViewAccessibilityFocused|typeViewAccessibilityFocusCleared"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews|flagDefault"
     android:canPerformGestures="true"
     android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
     android:canRequestFilterKeyEvents="false"
     android:canRequestTouchExplorationMode="false"
+    android:notificationTimeout="100"
     android:settingsActivity="io.github.kisara115522.diverelay.BridgeActivity" />

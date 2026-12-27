@@ -67,6 +67,33 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private static final String TAG = "OmniActivity";
     static final String EXTRA_LISTEN_ONCE = "io.github.kisara115522.diverelay.LISTEN_ONCE";
     private static java.lang.ref.WeakReference<OmniActivity> activeInstance = new java.lang.ref.WeakReference<>(null);
+    private static volatile boolean sActivityResumed = false;
+
+    static boolean isActivityResumed() {
+        return sActivityResumed;
+    }
+
+    static void requestToggleAiMuteFromOverlay() {
+        OmniActivity act = activeInstance.get();
+        if (act != null) {
+            act.runOnUiThread(() -> {
+                act.webLiveAiMuted = !act.webLiveAiMuted;
+                act.evalWebLive("window.OmniPhoneLive && window.OmniPhoneLive.toggleAiMute()");
+            });
+        }
+    }
+
+    static boolean requestStopFromOverlay(boolean hardStop) {
+        OmniActivity act = activeInstance.get();
+        if (act != null) {
+            act.runOnUiThread(() -> act.stopLiveVoiceFromOverlay(hardStop));
+            return true;
+        } else {
+            AutoControlService.cancelActiveGesture();
+            AutoControlService.hideVoiceOverlay();
+            return false;
+        }
+    }
     private static final int REQ_MIC = 100;
     private static final int REQ_CAMERA = 101;
     private static final int REQ_NOTIFY = 102;
@@ -228,8 +255,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         }
 
         @Override
-        public void onStopSession() {
-            handler.post(OmniActivity.this::stopLiveVoiceFromOverlay);
+        public void onStopSession(boolean hardStop) {
+            handler.post(() -> stopLiveVoiceFromOverlay(hardStop));
         }
     };
 
@@ -1730,14 +1757,20 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     }
 
     private void stopLiveVoiceFromOverlay() {
+        stopLiveVoiceFromOverlay(false);
+    }
+
+    private void stopLiveVoiceFromOverlay(boolean hardStop) {
         pttActive = false;
         liveMic = false;
         webLiveSessionActive = false;
         webLiveConnecting = false;
         resumeHandsFreeMic = false;
+        AutoControlService.cancelActiveGesture();
         AutoControlService.hideVoiceOverlay();
         stopNativeMicCapture();
         evalWebLive("window.OmniPhoneLive && window.OmniPhoneLive.stop()");
+        PhoneBridgeService.requestRemoteAbortStatic(getApplicationContext(), hardStop);
         if (bridgeLiveVoiceActive) {
             updatePhoneBridgeLiveVoice(false, "");
         }
@@ -2153,8 +2186,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     protected void onResume() {
         super.onResume();
         activityResumed = true;
+        sActivityResumed = true;
         AutoControlService.hideVoiceOverlay();
         ensurePhoneControl();
+        maybeRequestBatteryOptimizationExemption();
         if (webLiveSessionActive || webLiveConnecting) {
             updatePhoneBridgeLiveVoice(true, webLiveCaption);
         } else if (resumeHandsFreeMic && chatMode && hasMicPermission() && !nativeMicRunning) {
@@ -2174,6 +2209,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     @Override
     protected void onPause() {
         activityResumed = false;
+        sActivityResumed = false;
         onceListenStartedForSession = false;
         skipOnceListen = false;
         explicitListenLaunch = false;
@@ -2220,6 +2256,23 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             boolean quiet = message == null || message.toLowerCase().contains("up to date");
             phoneUpdateStatus.setVisibility(quiet ? View.GONE : View.VISIBLE);
         });
+    }
+
+    private void maybeRequestBatteryOptimizationExemption() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        if (token == null || token.isEmpty()) return;
+        try {
+            android.content.SharedPreferences prefs = getSharedPreferences("omni_bridge", MODE_PRIVATE);
+            if (prefs.getBoolean("battery_opt_prompted", false)) return;
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null && pm.isIgnoringBatteryOptimizations(getPackageName())) return;
+            prefs.edit().putBoolean("battery_opt_prompted", true).apply();
+            Intent req = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+            req.setData(android.net.Uri.parse("package:" + getPackageName()));
+            startActivity(req);
+        } catch (Exception e) {
+            Log.w(TAG, "battery optimization exemption prompt skipped", e);
+        }
     }
 
     private void ensurePhoneControl() {

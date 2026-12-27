@@ -1,4 +1,4 @@
-# OmniDesk MCP (v2.0.15)
+# OmniDesk MCP (v2.0.16)
 
 OmniDesk runs a local MCP server and desktop console for Windows. Control desktop apps and browsers from your PC or from the installable Phone Remote app (via one-scan QR code over Wi-Fi, Phone Hotspot, or 4G/5G on Android/iPhone); toggle live between controlling your PC from your phone and autonomous Phone Self-Control; run hybrid Gemini Live voice commands (sub-second direct actions plus multi-step background delegation to your picked reasoning model across PC, browser, and phone, with a system-wide Android Floating Voice Orb while minimized); and stream your live desktop in 30–60 FPS WebRTC video over Wi-Fi, Tailscale, or Cloudflare HTTPS Tunnel.
 
@@ -6,9 +6,9 @@ OmniDesk runs a local MCP server and desktop console for Windows. Control deskto
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and automatic updates | [**`OmniDesk-MCP-Setup-2.0.15.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.15/OmniDesk-MCP-Setup-2.0.15.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-2.0.15.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.15/OmniDesk-MCP-Portable-2.0.15.exe) |
-| **Checksums** | SHA-256 verification for Windows executables and Android APKs | [**`SHA256SUMS.txt`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.15/SHA256SUMS.txt) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and automatic updates | [**`OmniDesk-MCP-Setup-2.0.16.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.16/OmniDesk-MCP-Setup-2.0.16.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-2.0.16.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.16/OmniDesk-MCP-Portable-2.0.16.exe) |
+| **Checksums** | SHA-256 verification for Windows executables and Android APKs | [**`SHA256SUMS.txt`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.16/SHA256SUMS.txt) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -29,14 +29,22 @@ Use this when you want a fresh PC app and a fresh phone app.
 
 1. Close OmniDesk on the PC. Uninstall **OmniDesk MCP** from Windows Settings → Apps.
 2. To clear saved settings, pairing, and provider keys, delete `%APPDATA%\OmniDesk MCP\` after the uninstall. Skip this step if you want the new installer to keep those files.
-3. Install [**`OmniDesk-MCP-Setup-2.0.15.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.15/OmniDesk-MCP-Setup-2.0.15.exe). On the SmartScreen prompt, click **More info → Run anyway**.
-4. On the phone, uninstall **OmniDesk Phone**, then install [**`OmniDeskPhone-0.5.15-omni-release.apk`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.15/OmniDeskPhone-0.5.15-omni-release.apk). Allow installs from the file manager if Android asks.
+3. Install [**`OmniDesk-MCP-Setup-2.0.16.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.16/OmniDesk-MCP-Setup-2.0.16.exe). On the SmartScreen prompt, click **More info → Run anyway**.
+4. On the phone, uninstall **OmniDesk Phone**, then install [**`OmniDeskPhone-0.5.16-omni-release.apk`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.16/OmniDeskPhone-0.5.16-omni-release.apk). Allow installs from the file manager if Android asks.
 5. Open OmniDesk on the PC, turn on **Connect → Phone Remote** (the Hotspot / 5G HTTPS tunnel starts automatically on Windows), and scan the QR code on your phone. Enable **Accessibility → OmniDesk** when asked. Developer options and wireless debugging are not required.
 6. Tap the target switch so it says **Phone**, or say **Hey Omni** or **switch to phone**. Commands then control the phone itself. Say **switch to PC** to control the computer again.
 7. Enable hands-free voice wake or tap the floating Voice Orb. Gemini Live starts with spoken replies on, stays connected even when OmniDesk Phone is minimized to Home or another app (showing a draggable floating Voice Orb capsule on screen), executes quick actions in under a second, and delegates complex multi-step workflows to your picked reasoning model.
 8. Open the phone Controls drawer to pick a **Live API** model such as `gemini-4-live`, copy your session code, or reconnect.
 
 An in-place update keeps settings. A clean reinstall after deleting the app data folder starts unpaired, with no saved keys.
+
+## What's New in v2.0.16
+
+- **Persistent background phone relay & survival (`OmniDesk Phone 0.5.16`).** Moves the PC ⇄ Phone WebSocket relay (`role=phone_bridge`) directly into `PhoneBridgeService` with `specialUse` foreground service type on Android 14+ (avoiding the 6-hour `dataSync` limit), `PARTIAL_WAKE_LOCK` + `WifiLock`, `ConnectivityManager.NetworkCallback`, `BootReceiver` auto-restart, direct-LAN unreachable backoff, and relay fallback fixes across both chat and voice.
+- **Zero-ADB phone screenshots & full phone controls.** Enables `flagReportViewIds`, `flagRetrieveInteractiveWindows`, `flagIncludeNotImportantViews`, and `canTakeScreenshot` on Android 11+ (API 30+) for live visual phone screenshots over Wi-Fi / 5G without ADB. Adds `scroll`, `open_url` (including `settings:*` shortcuts), `wake`, `list_apps` with fuzzy label launch verification, clipboard sync (`clipboard_read` / `clipboard_write`), IME Enter (`press_enter`), `append`, expanded hardware/navigation keys, and hardened typing & node-click fallbacks.
+- **Dual-device concurrent execution & Live Voice auto-reconnect.** Splits `PriorityArbiter` locking into independent `pc` and `phone` lanes with cross-lane re-entrancy so PC and Phone tasks execute simultaneously without 409 conflicts, adds optional always-on Live Voice (`idleTimeoutSec <= 0`), and automatically reconnects Phone Live Voice across transient Wi-Fi ↔ 5G handoffs.
+- **Unified active PC Capsule & Android Floating Execution Orb.** Tags live action steps with `device: 'pc' | 'phone'`, keeps the PC Capsule visible during active runs with a clickable `PC` / `PHONE` target chip and teal phone edge glow, and upgrades the Android overlay to auto-appear in `EXEC · PHONE` / `EXEC · PC` mode even without Live Voice—complete with gesture touch-through and bidirectional Stop / long-press Hard-Stop.
+- **Android 0.5.16 APKs.** Built and signed automatically in CI alongside Windows installers (`OmniDeskPhone-0.5.16-omni-release.apk` and `OmniDeskPhone-0.5.16-omni-debug.apk`).
 
 ## What's New in v2.0.15
 
@@ -147,10 +155,10 @@ An in-place update keeps settings. A clean reinstall after deleting the app data
 
 | Artifact | Install | Notes |
 | --- | --- | --- |
-| **Release APK** | [`OmniDeskPhone-0.5.15-omni-release.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.15/OmniDeskPhone-0.5.15-omni-release.apk) | Signed release key; background Live Voice, floating Voice Orb capsule & Wi-Fi/Hotspot/5G pairing |
-| **Debug APK** | [`OmniDeskPhone-0.5.15-omni-debug.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.15/OmniDeskPhone-0.5.15-omni-debug.apk) | Allows cleartext LAN HTTP for trusted-LAN testing |
+| **Release APK** | [`OmniDeskPhone-0.5.16-omni-release.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.16/OmniDeskPhone-0.5.16-omni-release.apk) | Signed release key; background Live Voice, floating Voice Orb capsule & Wi-Fi/Hotspot/5G pairing |
+| **Debug APK** | [`OmniDeskPhone-0.5.16-omni-debug.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.16/OmniDeskPhone-0.5.16-omni-debug.apk) | Allows cleartext LAN HTTP for trusted-LAN testing |
 
-Install with a file manager (allow unknown sources) or `adb install -r <apk>`. For a clean phone reinstall, uninstall the old OmniDesk Phone first, then install the 0.5.15 release APK and pair again. Enable **Accessibility → OmniDesk** only when the phone asks. Developer options and wireless debugging are not required. Pair with the PC under **Connect → Phone Remote**. **Scan QR Code** opens the phone camera. The pairing QR carries the PC LAN addresses, HTTPS tunnel URL, pairing token, and 6-digit code. On Wi-Fi, the phone tries LAN first (2.5s fast timeout) then HTTPS tunnel; on Phone Hotspot or 4G/5G mobile data, it connects over the HTTPS tunnel immediately. After pairing, the phone keeps the session code and does not ask for it again. Tap **PC | Phone**, or say *"switch to phone"* / *"switch to PC"*, to control either device smoothly. Enable hands-free voice wake or tap the floating Voice Orb to run fast Gemini Live voice commands and multi-step delegated workflows across screens—when OmniDesk Phone is minimized during an active conversation, the session stays live and a draggable Floating Voice Orb capsule appears over other apps. The APK is attached to the v2.0.15 GitHub release, and Connect → Phone Remote offers the same release APK with a download button and QR code.
+Install with a file manager (allow unknown sources) or `adb install -r <apk>`. For a clean phone reinstall, uninstall the old OmniDesk Phone first, then install the 0.5.16 release APK and pair again. Enable **Accessibility → OmniDesk** only when the phone asks. Developer options and wireless debugging are not required. Pair with the PC under **Connect → Phone Remote**. **Scan QR Code** opens the phone camera. The pairing QR carries the PC LAN addresses, HTTPS tunnel URL, pairing token, and 6-digit code. On Wi-Fi, the phone tries LAN first (2.5s fast timeout) then HTTPS tunnel; on Phone Hotspot or 4G/5G mobile data, it connects over the HTTPS tunnel immediately. After pairing, the phone keeps the session code and does not ask for it again. Tap **PC | Phone**, or say *"switch to phone"* / *"switch to PC"*, to control either device smoothly. Enable hands-free voice wake or tap the floating Voice Orb to run fast Gemini Live voice commands and multi-step delegated workflows across screens—when OmniDesk Phone is minimized during an active conversation, the session stays live and a draggable Floating Voice Orb capsule appears over other apps. The APK is attached to the v2.0.16 GitHub release, and Connect → Phone Remote offers the same release APK with a download button and QR code.
 
 ## What's New in v1.8.0
 
@@ -208,4 +216,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v2.0.15` (or trigger **Release Windows (.exe) & Android (.apk)** via GitHub Actions). The release workflow automatically builds and signs both Windows executables (`latest.yml` + blockmap) and both Android APKs, generates `SHA256SUMS.txt`, and publishes everything to GitHub Releases so existing Windows and Android installs auto-detect the update.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v2.0.16` (or trigger **Release Windows (.exe) & Android (.apk)** via GitHub Actions). The release workflow automatically builds and signs both Windows executables (`latest.yml` + blockmap) and both Android APKs, generates `SHA256SUMS.txt`, and publishes everything to GitHub Releases so existing Windows and Android installs auto-detect the update.

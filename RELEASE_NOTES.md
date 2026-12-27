@@ -1,3 +1,14 @@
+## OmniDesk MCP v2.0.16
+
+### Seamless Cross-Device Control, Background Phone Relay, Zero-ADB Screenshots & Android 0.5.16
+
+- **Persistent background phone bridge WebSocket (`OmniDesk Phone 0.5.16`):** Moves the PC ⇄ Phone relay (`role=phone_bridge`) directly into `PhoneBridgeService` using `specialUse` foreground service type on Android 14+ (no 6-hour `dataSync` cap), `PARTIAL_WAKE_LOCK` + `WifiLock`, `ConnectivityManager.NetworkCallback`, `BootReceiver` auto-start, and a 30s direct-LAN backoff so minimized/backgrounded phone control stays fast across Wi-Fi, Hotspot, and 4G/5G.
+- **Zero-ADB phone screenshots & expanded phone controls:** Enables `flagReportViewIds`, `flagRetrieveInteractiveWindows`, `flagIncludeNotImportantViews`, and `canTakeScreenshot` for live JPEG screenshots over the bridge (Android 11+ / API 30+) without ADB. Adds `scroll`, `open_url` (including `settings:*` shortcuts), `wake`, `list_apps` with fuzzy app launching and foreground check, clipboard sync (`clipboard_read` / `clipboard_write`), IME Enter (`press_enter`), `append`, expanded keys (`RECENTS`, `NOTIFICATIONS`, `QUICK_SETTINGS`, `POWER_DIALOG`, `LOCK_SCREEN`, `TAKE_SCREENSHOT`, `ENTER`, `DEL`, `VOLUME_UP`, `VOLUME_DOWN`, `WAKEUP`), and hardened typing & node-action fallbacks.
+- **Dual-device concurrency & Live Voice auto-reconnect:** Splits `PriorityArbiter` locking into independent `pc` and `phone` lanes with cross-lane `parentTaskId` re-entrancy so PC and Phone tasks run simultaneously without 409 conflicts. Adds phone target routing and 4,000-char typing on `/touch`, optional always-on Live Voice (`idleTimeoutSec <= 0`), and automatic Phone Live Voice reconnect (up to 5 attempts with exponential backoff) on transient network drops.
+- **Unified PC Capsule & Android Floating Execution Orb:** Adds `device: 'pc' | 'phone'` on live action steps, forwards `action_event` to phones, keeps the PC Capsule visible during active execution with a clickable `PC` / `PHONE` toggle chip and teal phone edge glow, upgrades the Android overlay to auto-show in `EXEC · PHONE` / `EXEC · PC` mode even without voice (with gesture touch-through and bidirectional Stop / long-press Hard-Stop), and wires PC abort/hard-stop to `POST /stop`.
+- **Updater feed & Android 0.5.16 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.16.exe`, and the release attaches `OmniDeskPhone-0.5.16-omni-release.apk` and `OmniDeskPhone-0.5.16-omni-debug.apk`.
+
+### Included from v2.0.15
 ## OmniDesk MCP v2.0.15
 
 ### Background Phone Live Voice, System-Wide Android Floating Voice Orb Capsule, GeForce Overlay Suppression & Android 0.5.15

@@ -33,6 +33,7 @@ import { setPhoneBridgeRelay } from './phone-bridge-registry.ts';
 interface LiveRemoteClient {
   ws: WebSocket;
   device: PairedRemoteDevice;
+  role: 'ui' | 'phone_bridge';
   mode: RemoteStreamMode;
   paused: boolean;
   webrtcActive: boolean;
@@ -48,18 +49,27 @@ interface LiveRemoteClient {
   pointerGuard: RemotePointerGuard;
 }
 
-const MAX_WS_PAYLOAD_BYTES = 512_000;
+const MAX_WS_PAYLOAD_BYTES = 4 * 1024 * 1024;
 const MAX_BUFFERED_BYTES_PER_CLIENT = 512_000;
 const MAX_INPUT_EVENTS_PER_SEC = 28;
 const PHONE_BRIDGE_PATHS = new Set([
   '/status',
+  '/health',
   '/ui',
+  '/screenshot',
+  '/apps',
   '/tap',
   '/long_press',
   '/swipe',
+  '/scroll',
   '/type',
-  '/launch',
   '/node_action',
+  '/key',
+  '/launch',
+  '/open_url',
+  '/wake',
+  '/clipboard',
+  '/stop',
 ]);
 
 /**
@@ -145,6 +155,7 @@ export class RemoteLiveStreamHub {
       'arbiter',
       'message',
       'actions',
+      'action_event',
       'vision_stats',
       'screen_annotations',
       'ai_cursor',
@@ -263,7 +274,9 @@ export class RemoteLiveStreamHub {
     }
 
     const ticket = parsedUrl.searchParams.get('ticket') || '';
-    const startPaused = parsedUrl.searchParams.get('paused') === '1';
+    const role: 'ui' | 'phone_bridge' =
+      parsedUrl.searchParams.get('role') === 'phone_bridge' ? 'phone_bridge' : 'ui';
+    const startPaused = role === 'phone_bridge' || parsedUrl.searchParams.get('paused') === '1';
     const device = this.pairing.consumeSseTicket(ticket);
     if (!device) {
       socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
@@ -272,7 +285,7 @@ export class RemoteLiveStreamHub {
     }
 
     this.wss.handleUpgrade(request, socket, head, (ws) => {
-      this.attachClient(ws, device, startPaused);
+      this.attachClient(ws, device, startPaused, role);
     });
     return true;
   }
@@ -310,19 +323,25 @@ export class RemoteLiveStreamHub {
     });
   }
 
-  private attachClient(ws: WebSocket, device: PairedRemoteDevice, startPaused = false): void {
+  private attachClient(
+    ws: WebSocket,
+    device: PairedRemoteDevice,
+    startPaused = false,
+    role: 'ui' | 'phone_bridge' = 'ui',
+  ): void {
     const client: LiveRemoteClient = {
       ws,
       device,
+      role,
       mode: 'fluid',
-      paused: startPaused,
+      paused: role === 'phone_bridge' ? true : startPaused,
       webrtcActive: false,
       rtcPeerId: null,
       fullscreen: false,
       zoom: 1,
       rttMs: 0,
       lastSentHash: null,
-      forceNextFrame: !startPaused,
+      forceNextFrame: role !== 'phone_bridge' && !startPaused,
       inputTimestamps: [],
       pendingMove: null,
       moveRunning: false,
@@ -330,14 +349,17 @@ export class RemoteLiveStreamHub {
     };
 
     this.clients.add(client);
-    if (!startPaused) {
+    if (role === 'phone_bridge') {
+      void this.runtime.refreshPhoneControlStatus();
+    } else if (!startPaused) {
       this.boostImpulse();
     }
 
     this.sendJson(ws, {
       type: 'stream_hello',
       transport: 'ws',
-      webrtcSupported: true,
+      role,
+      webrtcSupported: role !== 'phone_bridge',
       mode: client.mode,
       paused: client.paused,
       environment: this.runtime.windowsDriver.getRuntimeMode(),
@@ -357,6 +379,9 @@ export class RemoteLiveStreamHub {
       }
       this.stopClientRtcPeer(client, reason);
       this.clients.delete(client);
+      if (role === 'phone_bridge') {
+        void this.runtime.refreshPhoneControlStatus();
+      }
       this.syncLoopState();
     };
 
@@ -887,7 +912,10 @@ export class RemoteLiveStreamHub {
         body: JSON.stringify({ ok: false, error: 'Unsupported phone bridge path.' }),
       });
     }
-    const client = Array.from(this.clients).find((entry) => entry.ws.readyState === WebSocket.OPEN);
+    const openClients = Array.from(this.clients).filter((entry) => entry.ws.readyState === WebSocket.OPEN);
+    // Prefer the persistent native background bridge WebSocket over the Activity WebView socket
+    const client =
+      openClients.find((entry) => entry.role === 'phone_bridge') ?? openClients[0];
     if (!client) {
       return Promise.resolve({
         status: 503,
@@ -898,6 +926,7 @@ export class RemoteLiveStreamHub {
       });
     }
     const id = crypto.randomUUID();
+    const timeoutMs = path === '/screenshot' ? 12_000 : 8_000;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pendingBridge.delete(id);
@@ -908,7 +937,7 @@ export class RemoteLiveStreamHub {
             error: 'The phone did not answer the control request. Keep OmniDesk open on the phone.',
           }),
         });
-      }, 8000);
+      }, timeoutMs);
       this.pendingBridge.set(id, { resolve, timer });
       this.sendJson(client.ws, {
         type: 'phone_bridge_request',

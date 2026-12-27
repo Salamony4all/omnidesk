@@ -4,34 +4,88 @@ import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.os.Bundle;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.ColorSpace;
 import android.graphics.Path;
 import android.graphics.Rect;
+import android.hardware.HardwareBuffer;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.util.Base64;
+import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.lang.reflect.Method;
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Phone-side actuator for the no-ADB bridge.
  *
- * The user enables this as an accessibility service once (Settings > Accessibility).
- * The bridge service asks it to tap/type/launch; it never needs USB debugging or
- * wireless debugging.
+ * Supports multi-window Accessibility UI scanning, API 30+ screenshots with zero ADB,
+ * screen wake, gesture pass-through around the floating orb overlay, fuzzy app launching,
+ * deep-links/settings intents, clipboard sync, IME enter, and cross-device execution overlay.
  */
 public class AutoControlService extends AccessibilityService {
+    private static final String TAG = "AutoControl";
+    private static final int MAX_UI_NODES = 400;
+    private static final int MAX_UI_DEPTH = 28;
+
     private static AutoControlService instance;
     private FloatingVoiceOrbOverlay voiceOverlay;
+    private volatile CountDownLatch activeGestureLatch;
+    private volatile boolean activeGestureCancelled;
+
+    private final FloatingVoiceOrbOverlay.Callbacks fallbackOverlayCallbacks =
+            new FloatingVoiceOrbOverlay.Callbacks() {
+                @Override
+                public void onOpenApp() {
+                    try {
+                        Intent intent = new Intent(getApplicationContext(), OmniActivity.class);
+                        intent.setAction(Intent.ACTION_MAIN);
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+                        startActivity(intent);
+                    } catch (Exception e) {
+                        Log.w(TAG, "Unable to open OmniActivity from overlay", e);
+                    }
+                }
+
+                @Override
+                public void onToggleAiMute() {
+                    OmniActivity.requestToggleAiMuteFromOverlay();
+                }
+
+                @Override
+                public void onStopSession(boolean hardStop) {
+                    cancelActiveGesture();
+                    boolean handled = OmniActivity.requestStopFromOverlay(hardStop);
+                    if (!handled) {
+                        PhoneBridgeService.requestRemoteAbortStatic(getApplicationContext(), hardStop);
+                    }
+                }
+            };
 
     public static AutoControlService get() {
         return instance;
@@ -39,6 +93,16 @@ public class AutoControlService extends AccessibilityService {
 
     public static boolean isEnabled() {
         return instance != null;
+    }
+
+    public static void cancelActiveGesture() {
+        AutoControlService service = instance;
+        if (service == null) return;
+        service.activeGestureCancelled = true;
+        CountDownLatch latch = service.activeGestureLatch;
+        if (latch != null) {
+            latch.countDown();
+        }
     }
 
     public static boolean showVoiceOverlay(
@@ -75,6 +139,23 @@ public class AutoControlService extends AccessibilityService {
         }
     }
 
+    public static void updateExecutionOverlay(
+            String device,
+            String caption,
+            boolean running,
+            boolean activityResumed) {
+        AutoControlService service = instance;
+        if (service == null) return;
+        FloatingVoiceOrbOverlay overlay = service.ensureVoiceOverlay();
+        if (overlay.isVoiceModeShowing()) {
+            // Keep active Live Voice controls & AI mute state intact; just refresh target & caption
+            overlay.updateCaptionAndTarget(device, caption);
+            return;
+        }
+        if (activityResumed) return;
+        overlay.showExecution(service.fallbackOverlayCallbacks, device, caption, running);
+    }
+
     public static void hideVoiceOverlay() {
         AutoControlService service = instance;
         if (service == null) return;
@@ -91,10 +172,17 @@ public class AutoControlService extends AccessibilityService {
         return voiceOverlay;
     }
 
+    private void setOverlayPassThrough(boolean enabled) {
+        FloatingVoiceOrbOverlay overlay = voiceOverlay;
+        if (overlay != null && overlay.isAttached()) {
+            overlay.setPassThrough(enabled);
+        }
+    }
+
     public static String activePackage() {
         AutoControlService service = instance;
         if (service == null) return null;
-        AccessibilityNodeInfo root = service.rootNode();
+        AccessibilityNodeInfo root = service.getRootInActiveWindow();
         if (root == null) return null;
         CharSequence pkg = root.getPackageName();
         root.recycle();
@@ -105,10 +193,25 @@ public class AutoControlService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
+        // AccessibilityService is FGS-start-exempt; revive bridge automatically if paired and down.
+        try {
+            String token = OmniPairing.token(this);
+            if (token != null && !token.trim().isEmpty() && !BridgePrefs.running(this)) {
+                Intent bridgeIntent = new Intent(this, PhoneBridgeService.class);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(bridgeIntent);
+                } else {
+                    startService(bridgeIntent);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "Unable to auto-start PhoneBridgeService from accessibility service", e);
+        }
     }
 
     @Override
     public void onDestroy() {
+        cancelActiveGesture();
         if (voiceOverlay != null) {
             voiceOverlay.hide();
             voiceOverlay = null;
@@ -119,66 +222,208 @@ public class AutoControlService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        // The bridge reads the current tree on demand; no event buffering is needed.
+        // On-demand tree reading; no event buffering required.
     }
 
     @Override
     public void onInterrupt() {
+        cancelActiveGesture();
+    }
+
+    private List<AccessibilityNodeInfo> collectWindowRoots() {
+        List<AccessibilityNodeInfo> roots = new ArrayList<>();
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null && !windows.isEmpty()) {
+                for (AccessibilityWindowInfo win : windows) {
+                    if (win == null) continue;
+                    if (win.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) continue;
+                    AccessibilityNodeInfo root = win.getRoot();
+                    if (root != null) {
+                        if (!isVoiceOverlayNode(root)) {
+                            roots.add(root);
+                        } else {
+                            root.recycle();
+                        }
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "getWindows() fallback to active root", e);
+        }
+        if (roots.isEmpty()) {
+            AccessibilityNodeInfo active = getRootInActiveWindow();
+            if (active != null && !isVoiceOverlayNode(active)) {
+                roots.add(active);
+            } else if (active != null) {
+                active.recycle();
+            }
+        }
+        return roots;
     }
 
     public String uiTree() {
-        AccessibilityNodeInfo root = rootNode();
-        if (root == null) return "";
+        List<AccessibilityNodeInfo> roots = collectWindowRoots();
+        if (roots.isEmpty()) return "";
         StringBuilder sb = new StringBuilder();
-        append(root, sb, 0);
-        root.recycle();
+        for (AccessibilityNodeInfo root : roots) {
+            append(root, sb, 0);
+            root.recycle();
+        }
         return sb.toString();
     }
 
     public JSONArray uiNodes() {
         JSONArray nodes = new JSONArray();
-        AccessibilityNodeInfo root = rootNode();
-        if (root == null) return nodes;
-        collect(root, nodes, 0);
-        root.recycle();
+        List<AccessibilityNodeInfo> roots = collectWindowRoots();
+        if (roots.isEmpty()) return nodes;
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int screenW = Math.max(1, dm.widthPixels);
+        int screenH = Math.max(1, dm.heightPixels);
+        for (AccessibilityNodeInfo root : roots) {
+            collect(root, nodes, 0, screenW, screenH);
+            root.recycle();
+        }
         return nodes;
     }
 
-    private AccessibilityNodeInfo rootNode() {
+    public JSONObject captureScreenshotJson() {
+        JSONObject out = new JSONObject();
         try {
-            Method m = AccessibilityService.class.getMethod("getRootInActiveWindow");
-            return (AccessibilityNodeInfo) m.invoke(this);
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                out.put("ok", false);
+                out.put("status", 501);
+                out.put("error", "Zero-ADB screenshot requires Android 11+ (API 30).");
+                return out;
+            }
+            final CountDownLatch latch = new CountDownLatch(1);
+            final JSONObject holder = new JSONObject();
+            takeScreenshot(
+                    Display.DEFAULT_DISPLAY,
+                    getMainExecutor(),
+                    new TakeScreenshotCallback() {
+                        @Override
+                        public void onSuccess(ScreenshotResult result) {
+                            HardwareBuffer hw = null;
+                            Bitmap hwBmp = null;
+                            Bitmap swBmp = null;
+                            Bitmap scaled = null;
+                            try {
+                                hw = result.getHardwareBuffer();
+                                ColorSpace cs = result.getColorSpace();
+                                hwBmp = Bitmap.wrapHardwareBuffer(hw, cs);
+                                if (hwBmp == null) {
+                                    holder.put("ok", false);
+                                    holder.put("error", "wrapHardwareBuffer returned null");
+                                    return;
+                                }
+                                swBmp = hwBmp.copy(Bitmap.Config.ARGB_8888, false);
+                                if (swBmp == null) {
+                                    holder.put("ok", false);
+                                    holder.put("error", "Unable to copy screenshot bitmap");
+                                    return;
+                                }
+                                int w = swBmp.getWidth();
+                                int h = swBmp.getHeight();
+                                int maxDim = Math.max(w, h);
+                                Bitmap target = swBmp;
+                                if (maxDim > 1080) {
+                                    float ratio = 1080f / maxDim;
+                                    int nw = Math.max(1, Math.round(w * ratio));
+                                    int nh = Math.max(1, Math.round(h * ratio));
+                                    scaled = Bitmap.createScaledBitmap(swBmp, nw, nh, true);
+                                    target = scaled;
+                                }
+                                ByteArrayOutputStream baos = new ByteArrayOutputStream(64 * 1024);
+                                target.compress(Bitmap.CompressFormat.JPEG, 72, baos);
+                                String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                                holder.put("ok", true);
+                                holder.put("mimeType", "image/jpeg");
+                                holder.put("width", target.getWidth());
+                                holder.put("height", target.getHeight());
+                                holder.put("data", b64);
+                            } catch (Exception e) {
+                                try {
+                                    holder.put("ok", false);
+                                    holder.put("error", String.valueOf(e.getMessage()));
+                                } catch (Exception ignored) {
+                                }
+                            } finally {
+                                if (scaled != null && !scaled.isRecycled()) scaled.recycle();
+                                if (swBmp != null && !swBmp.isRecycled()) swBmp.recycle();
+                                if (hwBmp != null && !hwBmp.isRecycled()) hwBmp.recycle();
+                                if (hw != null) hw.close();
+                                latch.countDown();
+                            }
+                        }
+
+                        @Override
+                        public void onFailure(int errorCode) {
+                            try {
+                                holder.put("ok", false);
+                                holder.put("error", "takeScreenshot failed with error code " + errorCode);
+                            } catch (Exception ignored) {
+                            } finally {
+                                latch.countDown();
+                            }
+                        }
+                    });
+            if (!latch.await(8, TimeUnit.SECONDS)) {
+                out.put("ok", false);
+                out.put("status", 504);
+                out.put("error", "Screenshot capture timed out.");
+                return out;
+            }
+            return holder;
         } catch (Exception e) {
-            Log.w("AutoControl", "root unavailable", e);
-            return null;
+            try {
+                out.put("ok", false);
+                out.put("error", String.valueOf(e.getMessage()));
+            } catch (Exception ignored) {
+            }
+            return out;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    public String wakeScreen() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm == null) return "no_power_manager";
+            if (pm.isInteractive()) return "already_awake";
+            PowerManager.WakeLock wl = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK
+                            | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                            | PowerManager.ON_AFTER_RELEASE,
+                    "OmniDesk:ScreenWake");
+            wl.setReferenceCounted(false);
+            wl.acquire(2500L);
+            return "woke";
+        } catch (Exception e) {
+            Log.w(TAG, "wakeScreen failed", e);
+            return "wake_failed";
+        }
+    }
+
+    private void ensureScreenAwake() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null && !pm.isInteractive()) {
+                wakeScreen();
+                Thread.sleep(220);
+            }
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } catch (Exception ignored) {
         }
     }
 
     private Rect boundsOf(AccessibilityNodeInfo node) {
-        try {
-            Rect r = (Rect) node.getClass().getMethod("getBoundsInScreen").invoke(node);
-            if (r.width() > 0 || r.height() > 0) return r;
-        } catch (Exception ignored) {
+        Rect r = new Rect();
+        if (node != null) {
+            node.getBoundsInScreen(r);
         }
-        try {
-            Rect r = (Rect) node.getClass().getMethod("getBoundsInWindow").invoke(node);
-            if (r.width() > 0 || r.height() > 0) return r;
-        } catch (Exception ignored) {
-        }
-        try {
-            Rect r = new Rect();
-            Method m = node.getClass().getMethod("getBounds", Rect.class);
-            m.invoke(node, r);
-            if (r.width() > 0 || r.height() > 0) return r;
-        } catch (Exception ignored) {
-        }
-        try {
-            Method m = node.getClass().getMethod("getBounds");
-            Rect r = (Rect) m.invoke(node);
-            if (r.width() > 0 || r.height() > 0) return r;
-        } catch (Exception ignored) {
-        }
-        return new Rect();
+        return r;
     }
 
     private static boolean isVoiceOverlayNode(AccessibilityNodeInfo node) {
@@ -188,7 +433,8 @@ public class AutoControlService extends AccessibilityService {
     }
 
     private void append(AccessibilityNodeInfo node, StringBuilder sb, int depth) {
-        if (node == null || depth > 24 || isVoiceOverlayNode(node)) return;
+        if (node == null || depth > MAX_UI_DEPTH || isVoiceOverlayNode(node)) return;
+        if (!node.isVisibleToUser()) return;
         Rect bounds = boundsOf(node);
         sb.append("node").append(depth)
                 .append(" pkg=").append(node.getPackageName())
@@ -213,14 +459,17 @@ public class AutoControlService extends AccessibilityService {
         }
     }
 
-    private void collect(AccessibilityNodeInfo node, JSONArray nodes, int depth) {
-        if (node == null || depth > 24 || nodes.length() >= 200 || isVoiceOverlayNode(node)) return;
-        Rect bounds = boundsOf(node);
+    private void collect(AccessibilityNodeInfo node, JSONArray nodes, int depth, int screenW, int screenH) {
+        if (node == null || depth > MAX_UI_DEPTH || nodes.length() >= MAX_UI_NODES || isVoiceOverlayNode(node)) return;
+        if (!node.isVisibleToUser()) return;
+        Rect rawBounds = boundsOf(node);
+        Rect clipped = new Rect(rawBounds);
+        boolean onScreen = clipped.intersect(0, 0, screenW, screenH);
         boolean password = node.isPassword();
         String text = password ? "" : String.valueOf(node.getText() == null ? "" : node.getText());
         String desc = node.getContentDescription() == null ? "" : node.getContentDescription().toString();
         String viewId = node.getViewIdResourceName() == null ? "" : node.getViewIdResourceName();
-        boolean useful = bounds.width() > 0 && bounds.height() > 0 && (
+        boolean useful = onScreen && clipped.width() > 0 && clipped.height() > 0 && (
                 text.length() > 0 || desc.length() > 0 || viewId.length() > 0
                         || node.isClickable() || node.isEditable() || node.isLongClickable());
         if (useful) {
@@ -231,10 +480,10 @@ public class AutoControlService extends AccessibilityService {
                 item.put("viewId", viewId);
                 item.put("className", node.getClassName() == null ? "" : node.getClassName().toString());
                 JSONObject box = new JSONObject();
-                box.put("x", bounds.left);
-                box.put("y", bounds.top);
-                box.put("width", bounds.width());
-                box.put("height", bounds.height());
+                box.put("x", clipped.left);
+                box.put("y", clipped.top);
+                box.put("width", clipped.width());
+                box.put("height", clipped.height());
                 item.put("bounds", box);
                 item.put("clickable", node.isClickable());
                 item.put("longClickable", node.isLongClickable());
@@ -249,42 +498,113 @@ public class AutoControlService extends AccessibilityService {
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                collect(child, nodes, depth + 1);
+                collect(child, nodes, depth + 1, screenW, screenH);
                 child.recycle();
             }
         }
     }
 
     public String nodeAction(String action, String name, String className, int x, int y, String text) {
-        AccessibilityNodeInfo root = rootNode();
-        if (root == null) return "no_window";
-        List<AccessibilityNodeInfo> matches = new ArrayList<AccessibilityNodeInfo>();
-        findMatches(root, name, className, x, y, matches);
-        root.recycle();
-        if (matches.size() != 1) {
-            for (AccessibilityNodeInfo match : matches) match.recycle();
-            return "match_not_unique";
+        ensureScreenAwake();
+        List<AccessibilityNodeInfo> roots = collectWindowRoots();
+        if (roots.isEmpty()) return "no_window";
+        List<AccessibilityNodeInfo> matches = new ArrayList<>();
+        boolean ignoreBounds = (x <= 0 && y <= 0);
+        for (AccessibilityNodeInfo root : roots) {
+            findMatches(root, name, className, x, y, ignoreBounds, matches, 0);
+            root.recycle();
         }
-        AccessibilityNodeInfo target = matches.get(0);
+        if (matches.isEmpty()) {
+            return "node_not_found";
+        }
+        AccessibilityNodeInfo target = pickBestMatch(matches, x, y, ignoreBounds);
+        for (AccessibilityNodeInfo m : matches) {
+            if (m != target) m.recycle();
+        }
         try {
+            Rect bounds = boundsOf(target);
             if ("set_value".equals(action)) {
                 Bundle args = new Bundle();
-                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text == null ? "" : text);
+                args.putCharSequence(
+                        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        text == null ? "" : text);
                 boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
-                return ok ? "typed" : "set_text_failed";
+                if (ok) return "typed";
+                return type(text, false, false);
             }
             if ("long_press".equals(action)) {
-                boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK);
-                return ok ? "long_clicked" : "long_click_failed";
+                if (target.isLongClickable() && target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+                    return "long_clicked";
+                }
+                AccessibilityNodeInfo parent = target.getParent();
+                for (int hop = 0; hop < 5 && parent != null; hop++) {
+                    if (parent.isLongClickable() && parent.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+                        parent.recycle();
+                        return "long_clicked";
+                    }
+                    AccessibilityNodeInfo next = parent.getParent();
+                    parent.recycle();
+                    parent = next;
+                }
+                if (bounds.width() > 0 && bounds.height() > 0) {
+                    return "touched".equals(longPress(bounds.exactCenterX(), bounds.exactCenterY()))
+                            ? "long_clicked"
+                            : "long_click_failed";
+                }
+                return "long_click_failed";
             }
             if ("click".equals(action)) {
-                boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                return ok ? "clicked" : "click_failed";
+                if (target.isClickable() && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return "clicked";
+                }
+                AccessibilityNodeInfo parent = target.getParent();
+                for (int hop = 0; hop < 5 && parent != null; hop++) {
+                    if (parent.isClickable() && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        parent.recycle();
+                        return "clicked";
+                    }
+                    AccessibilityNodeInfo next = parent.getParent();
+                    parent.recycle();
+                    parent = next;
+                }
+                // Coordinate tap fallback for Compose/WebView/custom-drawn controls
+                if (bounds.width() > 0 && bounds.height() > 0) {
+                    return "touched".equals(tap(bounds.exactCenterX(), bounds.exactCenterY()))
+                            ? "clicked"
+                            : "click_failed";
+                }
+                return "click_failed";
             }
             return "unsupported_action";
         } finally {
             target.recycle();
         }
+    }
+
+    private AccessibilityNodeInfo pickBestMatch(
+            List<AccessibilityNodeInfo> matches,
+            int x,
+            int y,
+            boolean ignoreBounds) {
+        if (matches.size() == 1 || ignoreBounds) {
+            for (AccessibilityNodeInfo m : matches) {
+                if (m.isVisibleToUser() && (m.isClickable() || m.isEditable())) return m;
+            }
+            return matches.get(0);
+        }
+        AccessibilityNodeInfo best = matches.get(0);
+        long bestDist = Long.MAX_VALUE;
+        for (AccessibilityNodeInfo m : matches) {
+            Rect b = boundsOf(m);
+            long dx = b.left - x;
+            long dy = b.top - y;
+            long dist = dx * dx + dy * dy;
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = m;
+            }
+        }
+        return best;
     }
 
     private void findMatches(
@@ -293,26 +613,31 @@ public class AutoControlService extends AccessibilityService {
             String className,
             int x,
             int y,
-            List<AccessibilityNodeInfo> matches
-    ) {
-        if (node == null) return;
+            boolean ignoreBounds,
+            List<AccessibilityNodeInfo> matches,
+            int depth) {
+        if (node == null || depth > MAX_UI_DEPTH || isVoiceOverlayNode(node)) return;
         String text = node.getText() == null ? "" : node.getText().toString();
         String desc = node.getContentDescription() == null ? "" : node.getContentDescription().toString();
         String viewId = node.getViewIdResourceName() == null ? "" : node.getViewIdResourceName();
         String label = text.length() > 0 ? text : (desc.length() > 0 ? desc : viewId);
         String cls = node.getClassName() == null ? "" : node.getClassName().toString();
         Rect bounds = boundsOf(node);
-        boolean nameMatches = name == null || name.length() == 0 || name.equals(label)
+        boolean nameMatches = name == null || name.length() == 0
+                || name.equals(label)
+                || name.equalsIgnoreCase(text)
+                || name.equalsIgnoreCase(desc)
                 || (node.isPassword() && "[password]".equals(name));
         boolean classMatches = className == null || className.length() == 0 || className.equals(cls);
-        boolean boundsMatch = Math.abs(bounds.left - x) <= 24 && Math.abs(bounds.top - y) <= 24;
+        boolean boundsMatch = ignoreBounds
+                || (Math.abs(bounds.left - x) <= 36 && Math.abs(bounds.top - y) <= 36);
         if (nameMatches && classMatches && boundsMatch) {
             matches.add(AccessibilityNodeInfo.obtain(node));
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                findMatches(child, name, className, x, y, matches);
+                findMatches(child, name, className, x, y, ignoreBounds, matches, depth + 1);
                 child.recycle();
             }
         }
@@ -331,21 +656,86 @@ public class AutoControlService extends AccessibilityService {
         return gesture(x1, y1, x2, y2, Math.max(80L, Math.min(3000L, durationMs)));
     }
 
+    public String scroll(String direction, float x, float y) {
+        ensureScreenAwake();
+        String dir = direction == null ? "down" : direction.trim().toLowerCase(Locale.ROOT);
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        float w = Math.max(1f, dm.widthPixels);
+        float h = Math.max(1f, dm.heightPixels);
+        float cx = x > 0 ? x : w * 0.5f;
+        float cy = y > 0 ? y : h * 0.5f;
+
+        // First try native Accessibility scroll on a matching scrollable container
+        if ("down".equals(dir) || "up".equals(dir)) {
+            int action = "down".equals(dir)
+                    ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD;
+            List<AccessibilityNodeInfo> roots = collectWindowRoots();
+            for (AccessibilityNodeInfo root : roots) {
+                boolean scrolled = tryScrollNode(root, action);
+                root.recycle();
+                if (scrolled) {
+                    return "scrolled";
+                }
+            }
+        }
+
+        // Smooth swipe fallback
+        switch (dir) {
+            case "up":
+                return swipe(cx, h * 0.30f, cx, h * 0.78f, 300);
+            case "left":
+                return swipe(w * 0.80f, cy, w * 0.20f, cy, 280);
+            case "right":
+                return swipe(w * 0.20f, cy, w * 0.80f, cy, 280);
+            default:
+                return swipe(cx, h * 0.76f, cx, h * 0.26f, 300);
+        }
+    }
+
+    private boolean tryScrollNode(AccessibilityNodeInfo node, int action) {
+        if (node == null || isVoiceOverlayNode(node)) return false;
+        if (node.isVisibleToUser() && node.isScrollable()) {
+            if (node.performAction(action)) return true;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo child = node.getChild(i);
+            if (child != null) {
+                boolean ok = tryScrollNode(child, action);
+                child.recycle();
+                if (ok) return true;
+            }
+        }
+        return false;
+    }
+
     private String gesture(float startX, float startY, float endX, float endY, long durationMs) {
+        ensureScreenAwake();
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        float maxX = Math.max(1f, dm.widthPixels - 1f);
+        float maxY = Math.max(1f, dm.heightPixels - 1f);
+        float sx = Math.max(0f, Math.min(maxX, startX));
+        float sy = Math.max(0f, Math.min(maxY, startY));
+        float ex = Math.max(0f, Math.min(maxX, endX));
+        float ey = Math.max(0f, Math.min(maxY, endY));
+
         final CountDownLatch done = new CountDownLatch(1);
         final boolean[] result = {false};
+        activeGestureCancelled = false;
+        activeGestureLatch = done;
+
         final Handler handler = new Handler(Looper.getMainLooper());
         Path path = new Path();
-        path.moveTo(startX, startY);
-        path.lineTo(endX, endY);
+        path.moveTo(sx, sy);
+        path.lineTo(ex, ey);
         GestureDescription.StrokeDescription stroke =
                 new GestureDescription.StrokeDescription(path, 0L, durationMs);
-        GestureDescription gesture;
+        GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(stroke)
+                .build();
+
+        setOverlayPassThrough(true);
         try {
-            GestureDescription.Builder builder = new GestureDescription.Builder();
-            Method add = builder.getClass().getMethod("addStroke", GestureDescription.StrokeDescription.class);
-            add.invoke(builder, stroke);
-            gesture = builder.build();
             boolean started = dispatchGesture(gesture, new GestureResultCallback() {
                 @Override
                 public void onCompleted(GestureDescription gesture) {
@@ -359,121 +749,401 @@ public class AutoControlService extends AccessibilityService {
                 }
             }, handler);
             if (!started) return "gesture_not_started";
-        } catch (Exception e) {
-            Log.w("AutoControl", "gesture launch failed", e);
-            return "gesture_unavailable";
-        }
-        try {
-            if (!done.await(4, TimeUnit.SECONDS)) return "gesture_timeout";
+            if (!done.await(Math.max(4000L, durationMs + 2500L), TimeUnit.MILLISECONDS)) {
+                return "gesture_timeout";
+            }
+            if (activeGestureCancelled) return "gesture_cancelled";
+            return result[0] ? "touched" : "gesture_cancelled";
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return "gesture_interrupted";
+        } catch (Exception e) {
+            Log.w(TAG, "gesture launch failed", e);
+            return "gesture_unavailable";
+        } finally {
+            activeGestureLatch = null;
+            setOverlayPassThrough(false);
         }
-        return result[0] ? "touched" : "gesture_cancelled";
     }
 
-    /** Type into the first entry/focusable text field found in the active window. */
     public String type(String text) {
-        AccessibilityNodeInfo root = rootNode();
-        if (root == null) return "no_window";
-        AccessibilityNodeInfo input = findEntry(root);
+        return type(text, false, false);
+    }
+
+    /** Type into focused input, or first visible editable field; supports append & IME Enter. */
+    public String type(String text, boolean pressEnter, boolean append) {
+        ensureScreenAwake();
+        AccessibilityNodeInfo input = findActiveOrEditableInput();
         if (input == null) {
-            root.recycle();
             return "no_input_field";
         }
         try {
+            String payload = text == null ? "" : text;
+            if (payload.isEmpty() && pressEnter) {
+                return sendImeEnter(input) ? "typed" : "ime_enter_failed";
+            }
             input.performAction(AccessibilityNodeInfo.ACTION_CLICK);
             input.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
             input.refresh();
 
-            // Prefer direct ACTION_SET_TEXT with the proper Android constant (doesn't clobber clipboard)
+            String finalValue = payload;
+            if (append) {
+                CharSequence existing = input.getText();
+                if (existing != null && existing.length() > 0 && !input.isPassword()) {
+                    finalValue = existing.toString() + payload;
+                }
+            }
+
             Bundle args = new Bundle();
             args.putCharSequence(
                     AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                    text == null ? "" : text
-            );
+                    finalValue);
             boolean setOk = input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
             input.refresh();
             CharSequence after = input.getText();
-            if (setOk && (text == null || text.isEmpty() || (after != null && after.toString().contains(text)))) {
-                return "typed";
-            }
+            boolean verified = setOk && (finalValue.isEmpty() || (after != null && after.toString().contains(payload)));
 
-            // Clipboard fallback for apps that reject ACTION_SET_TEXT
-            ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-            if (clipboard != null) {
-                clipboard.setPrimaryClip(ClipData.newPlainText("OmniDesk", text == null ? "" : text));
-                boolean pastedOk = input.performAction(AccessibilityNodeInfo.ACTION_PASTE);
-                input.refresh();
-                CharSequence pasted = input.getText();
-                if (pastedOk || (pasted != null && text != null && pasted.toString().contains(text))) {
-                    return "typed";
+            if (!verified) {
+                // Clipboard fallback preserving the user's previous clipboard contents
+                ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (clipboard != null) {
+                    ClipData previous = null;
+                    try {
+                        previous = clipboard.getPrimaryClip();
+                    } catch (Exception ignored) {
+                    }
+                    clipboard.setPrimaryClip(ClipData.newPlainText("OmniDesk", finalValue));
+                    boolean pastedOk = input.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+                    input.refresh();
+                    CharSequence pasted = input.getText();
+                    verified = pastedOk && (finalValue.isEmpty() || (pasted != null && pasted.toString().contains(payload)));
+                    if (previous != null) {
+                        final ClipData restore = previous;
+                        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                            try {
+                                clipboard.setPrimaryClip(restore);
+                            } catch (Exception ignored) {
+                            }
+                        }, 300L);
+                    }
                 }
             }
-            return setOk ? "typed" : "set_text_failed";
-        } finally {
-            if (input != root) {
-                input.recycle();
+            if (pressEnter) {
+                sendImeEnter(input);
             }
-            root.recycle();
+            return (verified || setOk) ? "typed" : "set_text_failed";
+        } finally {
+            input.recycle();
         }
     }
 
-    private AccessibilityNodeInfo findEntry(AccessibilityNodeInfo node) {
-        if (node == null) return null;
-        String cls = node.getClassName() == null ? "" : node.getClassName().toString();
-        if (node.isFocusable() && ("android.widget.EditText".equals(cls)
-                || "android.widget.AutoCompleteTextView".equals(cls)
-                || "android.widget.MultiAutoCompleteTextView".equals(cls))) {
-            return node;
+    private boolean sendImeEnter(AccessibilityNodeInfo input) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && input != null) {
+            return input.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.getId());
+        }
+        return false;
+    }
+
+    private AccessibilityNodeInfo findActiveOrEditableInput() {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root != null) {
+            AccessibilityNodeInfo focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (focused != null && !isVoiceOverlayNode(focused) && focused.isVisibleToUser()) {
+                root.recycle();
+                return focused;
+            }
+            if (focused != null) focused.recycle();
+            root.recycle();
+        }
+        List<AccessibilityNodeInfo> roots = collectWindowRoots();
+        for (AccessibilityNodeInfo r : roots) {
+            AccessibilityNodeInfo editable = findEditableNode(r, 0);
+            if (editable != null) {
+                if (editable != r) r.recycle();
+                for (AccessibilityNodeInfo other : roots) {
+                    if (other != r) other.recycle();
+                }
+                return editable;
+            }
+            r.recycle();
+        }
+        return null;
+    }
+
+    private AccessibilityNodeInfo findEditableNode(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > MAX_UI_DEPTH || isVoiceOverlayNode(node)) return null;
+        if (node.isVisibleToUser()) {
+            String cls = node.getClassName() == null ? "" : node.getClassName().toString();
+            if (node.isEditable()
+                    || (node.isFocusable() && (cls.contains("EditText")
+                            || "android.widget.AutoCompleteTextView".equals(cls)
+                            || "android.widget.MultiAutoCompleteTextView".equals(cls)))) {
+                return AccessibilityNodeInfo.obtain(node);
+            }
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                AccessibilityNodeInfo found = findEntry(child);
-                if (found != null) return found;
+                AccessibilityNodeInfo found = findEditableNode(child, depth + 1);
                 child.recycle();
+                if (found != null) return found;
             }
         }
         return null;
     }
 
-    /** System navigation keys via accessibility global actions (HOME, BACK, RECENTS, NOTIFICATIONS). */
+    /** System navigation, power, media, and input keys via accessibility & Android system APIs. */
     public String globalKey(String key) {
-        String k = key == null ? "" : key.trim().toUpperCase(java.util.Locale.ROOT).replace("KEYCODE_", "");
-        int action;
+        String k = key == null ? "" : key.trim().toUpperCase(Locale.ROOT).replace("KEYCODE_", "");
         switch (k) {
             case "HOME":
-                action = GLOBAL_ACTION_HOME;
-                break;
+                return performGlobalAction(GLOBAL_ACTION_HOME) ? "key_sent" : "key_failed";
             case "BACK":
-                action = GLOBAL_ACTION_BACK;
-                break;
+                return performGlobalAction(GLOBAL_ACTION_BACK) ? "key_sent" : "key_failed";
             case "RECENTS":
             case "APP_SWITCH":
-                action = GLOBAL_ACTION_RECENTS;
-                break;
+                return performGlobalAction(GLOBAL_ACTION_RECENTS) ? "key_sent" : "key_failed";
             case "NOTIFICATIONS":
-                action = GLOBAL_ACTION_NOTIFICATIONS;
-                break;
+                return performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) ? "key_sent" : "key_failed";
+            case "QUICK_SETTINGS":
+                return performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS) ? "key_sent" : "key_failed";
+            case "POWER_DIALOG":
+                return performGlobalAction(GLOBAL_ACTION_POWER_DIALOG) ? "key_sent" : "key_failed";
+            case "LOCK_SCREEN":
+                return performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) ? "key_sent" : "key_failed";
+            case "TAKE_SCREENSHOT":
+                return performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) ? "key_sent" : "key_failed";
+            case "WAKEUP": {
+                String woke = wakeScreen();
+                return ("woke".equals(woke) || "already_awake".equals(woke)) ? "key_sent" : "key_failed";
+            }
+            case "ENTER": {
+                AccessibilityNodeInfo input = findActiveOrEditableInput();
+                if (input == null) return "no_input_field";
+                try {
+                    return sendImeEnter(input) ? "key_sent" : "key_failed";
+                } finally {
+                    input.recycle();
+                }
+            }
+            case "DEL":
+            case "BACKSPACE": {
+                AccessibilityNodeInfo input = findActiveOrEditableInput();
+                if (input == null) return "no_input_field";
+                try {
+                    CharSequence cur = input.getText();
+                    if (cur == null || cur.length() == 0) return "key_sent";
+                    Bundle args = new Bundle();
+                    args.putCharSequence(
+                            AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                            cur.subSequence(0, cur.length() - 1));
+                    return input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                            ? "key_sent"
+                            : "key_failed";
+                } finally {
+                    input.recycle();
+                }
+            }
+            case "VOLUME_UP":
+            case "VOLUME_DOWN": {
+                AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+                if (am == null) return "key_failed";
+                int dir = "VOLUME_UP".equals(k)
+                        ? AudioManager.ADJUST_RAISE
+                        : AudioManager.ADJUST_LOWER;
+                am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI);
+                return "key_sent";
+            }
             default:
                 return "unsupported_key";
         }
-        return performGlobalAction(action) ? "key_sent" : "key_failed";
     }
 
-    /** Launch an app by package name. */
-    public String launch(String packageName) {
-        if (packageName == null || packageName.isEmpty()) return "empty_package";
+    public JSONArray listInstalledApps() {
+        JSONArray out = new JSONArray();
         try {
-            android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_MAIN)
-                    .addCategory(android.content.Intent.CATEGORY_LAUNCHER)
-                    .setPackage(packageName)
-                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-            return "launched";
+            PackageManager pm = getPackageManager();
+            Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            List<ResolveInfo> resolved = pm.queryIntentActivities(q, 0);
+            for (ResolveInfo info : resolved) {
+                if (info == null || info.activityInfo == null) continue;
+                String pkg = info.activityInfo.packageName;
+                CharSequence labelCs = info.loadLabel(pm);
+                String label = labelCs == null ? pkg : labelCs.toString();
+                JSONObject item = new JSONObject();
+                item.put("label", label);
+                item.put("packageName", pkg);
+                out.put(item);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "listInstalledApps failed", e);
+        }
+        return out;
+    }
+
+    /** Launch an app by package name or friendly app label, with foreground verification. */
+    public String launch(String packageOrLabel) {
+        if (packageOrLabel == null || packageOrLabel.trim().isEmpty()) return "empty_package";
+        ensureScreenAwake();
+        String query = packageOrLabel.trim();
+        try {
+            PackageManager pm = getPackageManager();
+            Intent launchIntent = pm.getLaunchIntentForPackage(query);
+            String resolvedPkg = launchIntent != null ? query : null;
+
+            if (launchIntent == null) {
+                String lower = query.toLowerCase(Locale.ROOT);
+                Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> apps = pm.queryIntentActivities(q, 0);
+                String exactPkg = null;
+                String prefixPkg = null;
+                String containsPkg = null;
+                for (ResolveInfo info : apps) {
+                    if (info == null || info.activityInfo == null) continue;
+                    String pkg = info.activityInfo.packageName;
+                    String label = String.valueOf(info.loadLabel(pm)).trim().toLowerCase(Locale.ROOT);
+                    if (label.equals(lower) || pkg.equalsIgnoreCase(lower)) {
+                        exactPkg = pkg;
+                        break;
+                    }
+                    if (prefixPkg == null && label.startsWith(lower)) prefixPkg = pkg;
+                    if (containsPkg == null && label.contains(lower)) containsPkg = pkg;
+                }
+                resolvedPkg = exactPkg != null ? exactPkg : (prefixPkg != null ? prefixPkg : containsPkg);
+                if (resolvedPkg != null) {
+                    launchIntent = pm.getLaunchIntentForPackage(resolvedPkg);
+                }
+            }
+
+            if (launchIntent == null) {
+                return "package_missing";
+            }
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            startActivity(launchIntent);
+
+            // Verify foreground transition (catches silent Android 10+ BAL drops)
+            long deadline = System.currentTimeMillis() + 900L;
+            while (System.currentTimeMillis() < deadline) {
+                String fg = activePackage();
+                if (fg != null && fg.equalsIgnoreCase(resolvedPkg)) {
+                    return "launched";
+                }
+                try {
+                    Thread.sleep(150L);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            return "launched_unconfirmed";
         } catch (Exception e) {
             return "launch_failed: " + e.getMessage();
         }
+    }
+
+    public String openUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return "empty_url";
+        ensureScreenAwake();
+        String url = rawUrl.trim();
+        String lower = url.toLowerCase(Locale.ROOT);
+        try {
+            Intent intent;
+            if (lower.startsWith("settings:")) {
+                String page = lower.substring("settings:".length()).trim();
+                switch (page) {
+                    case "wifi":
+                        intent = new Intent(Settings.ACTION_WIFI_SETTINGS);
+                        break;
+                    case "bluetooth":
+                        intent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
+                        break;
+                    case "accessibility":
+                        intent = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+                        break;
+                    case "display":
+                        intent = new Intent(Settings.ACTION_DISPLAY_SETTINGS);
+                        break;
+                    case "sound":
+                        intent = new Intent(Settings.ACTION_SOUND_SETTINGS);
+                        break;
+                    case "apps":
+                        intent = new Intent(Settings.ACTION_APPLICATION_SETTINGS);
+                        break;
+                    default:
+                        intent = new Intent(Settings.ACTION_SETTINGS);
+                        break;
+                }
+            } else if (lower.startsWith("http://") || lower.startsWith("https://")
+                    || lower.startsWith("tel:") || lower.startsWith("mailto:")
+                    || lower.startsWith("geo:")) {
+                intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            } else {
+                return "unsupported_url_scheme";
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+            return "opened";
+        } catch (Exception e) {
+            return "open_failed: " + e.getMessage();
+        }
+    }
+
+    public String readClipboard() {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final String[] holder = {""};
+        Handler h = new Handler(Looper.getMainLooper());
+        Runnable task = () -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null
+                        && cm.getPrimaryClip().getItemCount() > 0) {
+                    CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                    if (cs != null) holder[0] = cs.toString();
+                }
+            } catch (Exception ignored) {
+            } finally {
+                latch.countDown();
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            h.post(task);
+            try {
+                latch.await(1500, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        return holder[0];
+    }
+
+    public boolean writeClipboard(String text) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicBoolean ok = new AtomicBoolean(false);
+        Handler h = new Handler(Looper.getMainLooper());
+        Runnable task = () -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("OmniDesk", text == null ? "" : text));
+                    ok.set(true);
+                }
+            } catch (Exception ignored) {
+            } finally {
+                latch.countDown();
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            h.post(task);
+            try {
+                latch.await(1500, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        return ok.get();
     }
 }
