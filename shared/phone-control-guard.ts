@@ -88,15 +88,28 @@ export function parsePhoneControlPhrase(raw: string): PhoneControlPhrase {
   }
 
   // Trailing device targeting: "open YouTube on my phone" or "open Chrome on my PC"
+  // Questions about the device itself keep the full text: stripping the
+  // trailing phrase from "What on my phone?" would leave only "What", and
+  // from "What is on my phone?" only "What is".
+  const isDeviceQuestion = (remainder: string) =>
+    /^(?:what|what's|whats|which|who|where|when|why|how|is|are|do|does|did)\b/i.test(text) ||
+    /\b(?:tell me|show me|describe|check|see|inspect)\b[^.!?]*\b(?:what|what's|whats|which|who|where|how)\b/i.test(
+      remainder,
+    ) ||
+    /\b(?:is|are|was|were)$/i.test(remainder);
   const trailingPhone = /\s+on\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)[.!?]*$/i.exec(text);
   if (trailingPhone) {
     const remainder = text.slice(0, trailingPhone.index).trim();
-    if (remainder) return { switchTo: 'phone', remainder };
+    if (remainder) {
+      return { switchTo: 'phone', remainder: isDeviceQuestion(remainder) ? text : remainder };
+    }
   }
   const trailingPc = /\s+on\s+(?:the\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)[.!?]*$/i.exec(text);
   if (trailingPc) {
     const remainder = text.slice(0, trailingPc.index).trim();
-    if (remainder) return { switchTo: 'pc', remainder };
+    if (remainder) {
+      return { switchTo: 'pc', remainder: isDeviceQuestion(remainder) ? text : remainder };
+    }
   }
 
   // Natural in-sentence targeting: "what is on my desktop right now?" / "check my phone screen right now"

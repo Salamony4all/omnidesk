@@ -60,6 +60,28 @@ test('phone wake and switch phrases select phone control and keep the rest of th
     switchTo: 'phone',
     remainder: 'What is on my phone screen right now?',
   });
+  // Questions about the device keep the full text instead of being
+  // truncated to the fragment before "on my …" (e.g. just "What").
+  assert.deepEqual(parsePhoneControlPhrase('What on my phone?'), {
+    switchTo: 'phone',
+    remainder: 'What on my phone?',
+  });
+  assert.deepEqual(parsePhoneControlPhrase('What on my PC?'), {
+    switchTo: 'pc',
+    remainder: 'What on my PC?',
+  });
+  assert.deepEqual(parsePhoneControlPhrase('What is on my phone?'), {
+    switchTo: 'phone',
+    remainder: 'What is on my phone?',
+  });
+  assert.deepEqual(parsePhoneControlPhrase("What's on my desktop?"), {
+    switchTo: 'pc',
+    remainder: "What's on my desktop?",
+  });
+  assert.deepEqual(parsePhoneControlPhrase('Tell me what is on my phone'), {
+    switchTo: 'phone',
+    remainder: 'Tell me what is on my phone',
+  });
   assert.deepEqual(parsePhoneControlPhrase('open YouTube'), { switchTo: null, remainder: 'open YouTube' });
   assert.equal(isPcControlTool('desktop_action'), true);
   assert.equal(isPcControlTool('inspect_element'), true);
