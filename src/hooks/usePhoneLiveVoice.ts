@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ControlTarget, ControlTargetState } from '../../shared/types.ts';
+import type { ControlTarget, ControlTargetState, CustomAutomation } from '../../shared/types.ts';
 import {
   computeSpeechRms,
   downsampleFloat32ToPcm16,
@@ -8,6 +8,16 @@ import {
   VoiceActivityGate,
 } from '../../shared/voice-audio.ts';
 import { formatPhoneVoiceOrbCaption } from '../../shared/remote-ui-utils.ts';
+import { StandaloneGeminiLiveSession } from '../lib/standalone-gemini-live.ts';
+
+export interface StandaloneLiveVoiceOptions {
+  enabled: boolean;
+  apiKey: string;
+  liveModel: string;
+  customAutomations: CustomAutomation[];
+  onTranscriptMessage?: (role: 'user' | 'assistant', text: string) => void;
+  onToolMessage?: (name: string, status: 'completed' | 'error', text: string) => void;
+}
 
 interface UsePhoneLiveVoiceOptions {
   remoteFetch: (url: string, init?: RequestInit) => Promise<Response>;
@@ -16,6 +26,7 @@ interface UsePhoneLiveVoiceOptions {
   onStatus: (text: string | null) => void;
   onError: (text: string) => void;
   onControlTarget?: (target: ControlTargetState) => void;
+  standalone?: StandaloneLiveVoiceOptions;
 }
 
 function pcm16Base64ToFloat32(base64Audio: string): Float32Array {
@@ -38,6 +49,12 @@ export interface NativePhoneHost {
   openAccessibilitySettings?: () => void;
   openNativeScreen?: () => void;
   openPairing?: () => void;
+  getStandaloneApiKey?: () => string;
+  saveStandaloneApiKey?: (key: string) => void;
+  getStandaloneSettingsJson?: () => string;
+  saveStandaloneSettingsJson?: (json: string) => void;
+  isPcPaired?: () => boolean;
+  openStandaloneMode?: () => void;
   onSessionUpdated?: (token: string, sessionCode: string) => void;
   reconnectSession?: () => void;
   clearSavedSession?: () => void;
@@ -71,6 +88,7 @@ export function usePhoneLiveVoice({
   onStatus,
   onError,
   onControlTarget,
+  standalone,
 }: UsePhoneLiveVoiceOptions) {
   const [active, setActive] = useState(false);
   const [connecting, setConnecting] = useState(false);
@@ -83,6 +101,9 @@ export function usePhoneLiveVoice({
   const [speechDetected, setSpeechDetected] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const standaloneSessionRef = useRef<StandaloneGeminiLiveSession | null>(null);
+  const standaloneRef = useRef<StandaloneLiveVoiceOptions | undefined>(standalone);
+  standaloneRef.current = standalone;
   const generationRef = useRef(0);
   const activeRef = useRef(false);
   const connectingRef = useRef(false);
@@ -219,6 +240,9 @@ export function usePhoneLiveVoice({
   }, []);
 
   const closeSocketOnly = useCallback(() => {
+    const sa = standaloneSessionRef.current;
+    standaloneSessionRef.current = null;
+    if (sa) sa.close();
     const socket = wsRef.current;
     wsRef.current = null;
     if (socket && socket.readyState <= WebSocket.OPEN) {
@@ -243,6 +267,12 @@ export function usePhoneLiveVoice({
       }
     } else if (vad.justEnded) {
       setSpeechDetected(false);
+    }
+
+    const sa = standaloneSessionRef.current;
+    if (activeRef.current && sa) {
+      sa.sendAudio(encoded);
+      return;
     }
 
     const socket = wsRef.current;
@@ -438,6 +468,74 @@ export function usePhoneLiveVoice({
     }
 
     try {
+      const saOpts = standaloneRef.current;
+      if (saOpts?.enabled) {
+        if (!saOpts.apiKey.trim()) {
+          throw new Error('Add your Gemini API key in Settings → AI to start Live Voice.');
+        }
+        await ensureMicPipeline();
+        if (generation !== generationRef.current) return;
+
+        const session = new StandaloneGeminiLiveSession({
+          apiKey: saOpts.apiKey,
+          model: saOpts.liveModel || 'gemini-4-live',
+          customAutomations: saOpts.customAutomations,
+          callbacks: {
+            onReady: () => {
+              if (standaloneSessionRef.current !== session) return;
+              connectingRef.current = false;
+              setConnecting(false);
+              onStatus('Listening · Phone standalone');
+              const buffered = preRollRef.current.splice(0, preRollRef.current.length);
+              for (const chunk of buffered) {
+                session.sendAudio(chunk);
+              }
+            },
+            onAudio: (base64Pcm24) => {
+              if (standaloneSessionRef.current !== session) return;
+              playAiAudio(base64Pcm24);
+            },
+            onInputTranscript: (text) => {
+              if (standaloneSessionRef.current !== session) return;
+              setTranscript(text);
+              standaloneRef.current?.onTranscriptMessage?.('user', text);
+            },
+            onOutputTranscript: (text) => {
+              if (standaloneSessionRef.current !== session) return;
+              setTranscript(text);
+              standaloneRef.current?.onTranscriptMessage?.('assistant', text);
+            },
+            onInterrupted: () => {
+              if (standaloneSessionRef.current !== session) return;
+              stopPlayback();
+            },
+            onToolStatus: (name, status, label) => {
+              if (standaloneSessionRef.current !== session) return;
+              if (status === 'running') {
+                setToolHint(label);
+                onStatus(label);
+              } else {
+                setToolHint(null);
+                onStatus('Listening · Phone standalone');
+                standaloneRef.current?.onToolMessage?.(name, status, label);
+              }
+            },
+            onError: (message) => {
+              if (standaloneSessionRef.current !== session) return;
+              onError(message);
+            },
+            onClose: () => {
+              if (standaloneSessionRef.current !== session) return;
+              standaloneSessionRef.current = null;
+              stop(false, handsFreeRef.current);
+            },
+          },
+        });
+        standaloneSessionRef.current = session;
+        ensureLevelTimer();
+        return;
+      }
+
       await ensureMicPipeline();
       if (generation !== generationRef.current) return;
 

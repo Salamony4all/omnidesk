@@ -65,6 +65,8 @@ import java.util.concurrent.atomic.AtomicReference;
 /** OmniDesk phone controller: pair, stream the PC/phone, touch/type/voice, swap target. */
 public class OmniActivity extends AppCompatActivity implements OmniLink.Listener, SurfaceHolder.Callback, RecognitionListener {
     private static final String TAG = "OmniActivity";
+    private static final String STANDALONE_HOST = "omnidesk.local";
+    private static final String STANDALONE_URL = "https://omnidesk.local/remote?standalone=1";
     static final String EXTRA_LISTEN_ONCE = "io.github.kisara115522.diverelay.LISTEN_ONCE";
     private static java.lang.ref.WeakReference<OmniActivity> activeInstance = new java.lang.ref.WeakReference<>(null);
     private static volatile boolean sActivityResumed = false;
@@ -145,6 +147,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private boolean chatMenuOpen;
     private Button btnPairConnect;
     private Button btnScan;
+    private Button btnUseStandalone;
     private Button btnPairShow;
     private boolean pendingScan = false;
     private Button btnTarget;
@@ -183,8 +186,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private View videoContainer;
     private View controls;
     private boolean chatMode = true;
+    private boolean standaloneMode = false;
     private boolean nativeMode = false;
     private boolean chatWebLoaded = false;
+    private boolean webInterfacesAttached = false;
     private volatile boolean nativeReconnecting = false;
 
     private final AtomicReference<Bitmap> latestBitmap = new AtomicReference<>();
@@ -300,6 +305,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             showChatMode();
             startTaskPoll();
             ensurePhoneControl();
+        } else if (hasBundledStandaloneWeb()) {
+            showStandaloneChatMode();
         } else {
             showPairingBar();
             statusText.setText("Ready to pair with your PC.");
@@ -340,6 +347,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         btnChatMenu = findViewById(R.id.btnChatMenu);
         btnPairConnect = findViewById(R.id.btnPairConnect);
         btnScan = findViewById(R.id.btnScan);
+        btnUseStandalone = findViewById(R.id.btnUseStandalone);
         btnPairShow = findViewById(R.id.btnPairShow);
         btnTarget = findViewById(R.id.btnTarget);
         btnBridge = findViewById(R.id.btnBridge);
@@ -383,6 +391,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
         btnPairConnect.setOnClickListener(v -> attemptConnect());
         btnScan.setOnClickListener(v -> startQrScan());
+        if (btnUseStandalone != null) {
+            btnUseStandalone.setOnClickListener(v -> showStandaloneChatMode());
+            btnUseStandalone.setVisibility(hasBundledStandaloneWeb() ? View.VISIBLE : View.GONE);
+        }
         if (btnPastePair != null) {
             btnPastePair.setOnClickListener(v -> {
                 if (clipboardPairUrl != null && !clipboardPairUrl.isEmpty()) {
@@ -713,9 +725,13 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         stopVoice();
         stopTaskPoll();
         chatWebLoaded = false;
-        showPairingBar();
-        statusText.setText("Disconnected.");
-        overlayText.setText("Pair to begin");
+        if (hasBundledStandaloneWeb()) {
+            showStandaloneChatMode();
+        } else {
+            showPairingBar();
+            statusText.setText("Disconnected.");
+            overlayText.setText("Pair to begin");
+        }
     }
 
     private void forcePair(String reason) {
@@ -830,7 +846,146 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         }
     }
 
+    private boolean hasBundledStandaloneWeb() {
+        java.io.InputStream in = null;
+        try {
+            in = getAssets().open("www/index.html");
+            return true;
+        } catch (IOException ignored) {
+            return false;
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (IOException ignored) { }
+            }
+        }
+    }
+
+    private android.webkit.WebResourceResponse serveStandaloneAsset(String rawPath) {
+        String clean = rawPath == null ? "" : rawPath.trim();
+        while (clean.startsWith("/")) clean = clean.substring(1);
+        if (clean.contains("..")) return null;
+
+        boolean looksLikeFile = false;
+        int lastSlash = clean.lastIndexOf('/');
+        String lastSeg = lastSlash >= 0 ? clean.substring(lastSlash + 1) : clean;
+        if (lastSeg.contains(".")) looksLikeFile = true;
+
+        String assetPath = (clean.isEmpty() || !looksLikeFile || clean.equals("remote") || clean.startsWith("remote/"))
+                ? "www/index.html"
+                : "www/" + clean;
+
+        String mime = guessMimeType(assetPath);
+        String encoding = (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json") || mime.contains("svg"))
+                ? "UTF-8"
+                : null;
+        try {
+            java.io.InputStream stream = getAssets().open(assetPath);
+            return new android.webkit.WebResourceResponse(mime, encoding, stream);
+        } catch (IOException e) {
+            if (looksLikeFile) return null;
+            try {
+                java.io.InputStream fallback = getAssets().open("www/index.html");
+                return new android.webkit.WebResourceResponse("text/html", "UTF-8", fallback);
+            } catch (IOException ignored) {
+                return null;
+            }
+        }
+    }
+
+    private static String guessMimeType(String path) {
+        String lower = path.toLowerCase(java.util.Locale.US);
+        if (lower.endsWith(".html") || lower.endsWith(".htm")) return "text/html";
+        if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript";
+        if (lower.endsWith(".css")) return "text/css";
+        if (lower.endsWith(".json") || lower.endsWith(".webmanifest")) return "application/json";
+        if (lower.endsWith(".svg")) return "image/svg+xml";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".ico")) return "image/x-icon";
+        if (lower.endsWith(".woff2")) return "font/woff2";
+        if (lower.endsWith(".woff")) return "font/woff";
+        if (lower.endsWith(".wasm")) return "application/wasm";
+        return "application/octet-stream";
+    }
+
+    private void showStandaloneChatMode() {
+        standaloneMode = true;
+        chatMode = true;
+        nativeMode = false;
+        chatMenuOpen = false;
+        if (onceListen) finishOnceListen(null);
+        stopListening();
+        if (link != null) {
+            link.close();
+            link = null;
+        }
+        startPhoneBridge();
+        pairingBar.setVisibility(View.GONE);
+        videoContainer.setVisibility(View.GONE);
+        controls.setVisibility(View.GONE);
+        chatWebView.setVisibility(View.VISIBLE);
+        showNativeChrome(false);
+        updatePhoneControlBar();
+        if (chatToolsBar != null) chatToolsBar.setVisibility(View.GONE);
+        updateLocalVoiceBar();
+        if (topBar != null) topBar.setVisibility(View.GONE);
+        btnMode.setEnabled(false);
+        btnMode.setText("Standalone Phone");
+        if (modeBar != null) modeBar.setVisibility(View.GONE);
+        updateModePill("Phone");
+        statusText.setText("Standalone Phone");
+        applyRootPadding();
+        loadStandaloneWeb();
+        maybeRequestBatteryOptimizationExemption();
+    }
+
+    private void attachWebInterfacesOnce() {
+        if (chatWebView == null || webInterfacesAttached) return;
+        webInterfacesAttached = true;
+        chatWebView.addJavascriptInterface(new PhoneBridgeJs(), "OmniPhoneBridge");
+        chatWebView.addJavascriptInterface(new PhoneLiveNativeJs(), "OmniPhoneLiveNative");
+    }
+
+    private void loadStandaloneWeb() {
+        if (chatWebView == null) return;
+        configureChatWebView(chatWebView);
+        attachWebInterfacesOnce();
+        chatWebView.setWebViewClient(new WebViewClient() {
+            @Override
+            public android.webkit.WebResourceResponse shouldInterceptRequest(
+                    WebView view,
+                    android.webkit.WebResourceRequest request) {
+                android.net.Uri uri = request != null ? request.getUrl() : null;
+                if (uri != null && STANDALONE_HOST.equalsIgnoreCase(uri.getHost())) {
+                    return serveStandaloneAsset(uri.getPath());
+                }
+                return null;
+            }
+
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, android.webkit.WebResourceRequest request) {
+                android.net.Uri uri = request != null ? request.getUrl() : null;
+                if (uri != null && STANDALONE_HOST.equalsIgnoreCase(uri.getHost())) return false;
+                String url = uri != null ? uri.toString() : null;
+                if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    try {
+                        startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, uri));
+                    } catch (Exception ignored) {
+                    }
+                }
+                return true;
+            }
+        });
+        String currentUrl = chatWebView.getUrl();
+        if (currentUrl == null || !currentUrl.startsWith("https://" + STANDALONE_HOST)) {
+            chatWebView.loadUrl(STANDALONE_URL);
+        }
+        chatWebLoaded = true;
+    }
+
     private void showChatMode() {
+        standaloneMode = false;
         chatMode = true;
         nativeMode = false;
         chatMenuOpen = false;
@@ -893,8 +1048,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private void loadChatWeb() {
         if (baseUrl == null || token == null || chatWebView == null) return;
         configureChatWebView(chatWebView);
-        chatWebView.addJavascriptInterface(new PhoneBridgeJs(), "OmniPhoneBridge");
-        chatWebView.addJavascriptInterface(new PhoneLiveNativeJs(), "OmniPhoneLiveNative");
+        attachWebInterfacesOnce();
         chatWebView.setWebViewClient(new WebViewClient() {
             private boolean isTrustedHost(String url) {
                 if (url == null) return false;
@@ -903,6 +1057,17 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                     if (candidate != null && url.startsWith(candidate)) return true;
                 }
                 return false;
+            }
+
+            @Override
+            public android.webkit.WebResourceResponse shouldInterceptRequest(
+                    WebView view,
+                    android.webkit.WebResourceRequest request) {
+                android.net.Uri uri = request != null ? request.getUrl() : null;
+                if (uri != null && STANDALONE_HOST.equalsIgnoreCase(uri.getHost())) {
+                    return serveStandaloneAsset(uri.getPath());
+                }
+                return null;
             }
 
             @Override
@@ -1001,6 +1166,38 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         }
 
         @android.webkit.JavascriptInterface
+        public boolean isPcPaired() {
+            return token != null && !token.isEmpty() && baseUrl != null && !baseUrl.isEmpty();
+        }
+
+        @android.webkit.JavascriptInterface
+        public void openStandaloneMode() {
+            runOnUiThread(OmniActivity.this::showStandaloneChatMode);
+        }
+
+        @android.webkit.JavascriptInterface
+        public String getStandaloneApiKey() {
+            String key = OmniPairing.standaloneApiKey(OmniActivity.this);
+            return key == null ? "" : key;
+        }
+
+        @android.webkit.JavascriptInterface
+        public void saveStandaloneApiKey(final String key) {
+            OmniPairing.saveStandaloneApiKey(OmniActivity.this, key == null ? "" : key.trim());
+        }
+
+        @android.webkit.JavascriptInterface
+        public String getStandaloneSettingsJson() {
+            String json = OmniPairing.standaloneSettings(OmniActivity.this);
+            return json == null ? "" : json;
+        }
+
+        @android.webkit.JavascriptInterface
+        public void saveStandaloneSettingsJson(final String json) {
+            OmniPairing.saveStandaloneSettings(OmniActivity.this, json == null ? "" : json);
+        }
+
+        @android.webkit.JavascriptInterface
         public void onSessionUpdated(final String newToken, final String newSessionCode) {
             if (newToken == null || newToken.trim().isEmpty()) return;
             runOnUiThread(() -> {
@@ -1028,6 +1225,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                 OmniPairing.clear(OmniActivity.this);
                 sessionCode = "";
                 token = null;
+                baseUrl = null;
                 disconnect();
             });
         }
@@ -1298,6 +1496,9 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                 + "<p>" + safeMsg + "</p>"
                 + "<button class='primary' onclick='window.OmniPhoneLiveNative&&window.OmniPhoneLiveNative.reconnectSession()'>"
                 + (busy ? "Refreshing…" : "Retry Connection") + "</button>"
+                + (hasBundledStandaloneWeb()
+                    ? "<button class='sec' onclick='window.OmniPhoneLiveNative&&window.OmniPhoneLiveNative.openStandaloneMode()'>Use Phone Without PC</button>"
+                    : "")
                 + "<button class='sec' onclick='window.OmniPhoneLiveNative&&window.OmniPhoneLiveNative.openPairing()'>"
                 + "Pair / Scan QR</button></div></body></html>";
         chatWebView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null);
@@ -1693,7 +1894,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     // ---- voice ----
 
     private boolean useWebLiveVoice() {
-        return chatWebLoaded && chatWebView != null && token != null;
+        return chatWebLoaded && chatWebView != null && (standaloneMode || token != null);
     }
 
     private void evalWebLive(String script) {
@@ -1945,8 +2146,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     }
 
     private void requestOnceListen() {
-        // When paired in chatMode, the unified WebView Voice Orb owns the microphone via native AudioRecord.
-        if (chatMode && token != null && !token.isEmpty()) return;
+        // When paired or standalone in chatMode, the unified WebView Voice Orb owns the microphone via native AudioRecord.
+        if (chatMode && (standaloneMode || (token != null && !token.isEmpty()))) return;
         // While unpaired, never hijack the mic on app launch unless explicitly launched via the Speak shortcut.
         if ((token == null || token.isEmpty()) && !explicitListenLaunch) return;
         if (!activityResumed || skipOnceListen || onceListen || liveMic || pttActive) return;
@@ -2403,7 +2604,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     private void maybeRequestBatteryOptimizationExemption() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
-        if (token == null || token.isEmpty()) return;
+        if (!standaloneMode && (token == null || token.isEmpty())) return;
         try {
             android.content.SharedPreferences prefs = getSharedPreferences("omni_bridge", MODE_PRIVATE);
             if (prefs.getBoolean("battery_opt_prompted", false)) return;
@@ -2419,7 +2620,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     }
 
     private void ensurePhoneControl() {
-        if (token == null || token.isEmpty()) {
+        if (!standaloneMode && (token == null || token.isEmpty())) {
             updatePhoneControlBar();
             updateLocalVoiceBar();
             return;
@@ -2454,7 +2655,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     }
 
     private void updatePhoneBridgeLiveVoice(boolean active, String caption) {
-        if (token == null || token.isEmpty()) {
+        if (!standaloneMode && (token == null || token.isEmpty())) {
             bridgeLiveVoiceActive = false;
             return;
         }

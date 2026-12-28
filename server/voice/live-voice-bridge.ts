@@ -18,6 +18,7 @@ import {
 } from '../../shared/custom-automations.ts';
 import { parsePhoneControlPhrase } from '../../shared/phone-control-guard.ts';
 import type { OmniDeskRuntime } from '../core/runtime.ts';
+import { OMNIDESK_APP_DEFAULT_VERSION } from '../../shared/version.ts';
 import { isVisionDisabled } from '../core/safety.ts';
 import { AdaptiveFrameGate } from './frame-diff-gate.ts';
 
@@ -40,7 +41,7 @@ function getLiveAiClient(runtime: OmniDeskRuntime): GoogleGenAI | null {
       apiVersion: 'v1beta',
       httpOptions: {
         headers: {
-          'User-Agent': `OmniDesk-MCP/${process.env.OMNIDESK_APP_VERSION || '2.0.21'}`,
+          'User-Agent': `OmniDesk-MCP/${process.env.OMNIDESK_APP_VERSION || OMNIDESK_APP_DEFAULT_VERSION}`,
         },
       },
     });

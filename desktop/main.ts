@@ -26,6 +26,18 @@ import {
   type BgraBitmapTile,
 } from './desktop-helpers.js';
 
+const DESKTOP_APP_VERSION = (() => {
+  try {
+    const pkgPath = path.join(__dirname, '..', 'package.json');
+    const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    return typeof parsed.version === 'string' && parsed.version.trim()
+      ? parsed.version.trim()
+      : '2.0.21';
+  } catch {
+    return '2.0.21';
+  }
+})();
+
 function applyUpdateProofSidecar(): void {
   if (!app.isPackaged) return;
   const candidates = [
@@ -433,7 +445,7 @@ function buildTrayMenu(updateActions: TrayUpdateActions): Menu {
           };
 
   return Menu.buildFromTemplate([
-    { label: `OmniDesk MCP v${app.getVersion() || '2.0.21'}`, enabled: false },
+    { label: `OmniDesk MCP v${app.getVersion() || DESKTOP_APP_VERSION}`, enabled: false },
     { label: statusLabel, enabled: false },
     { type: 'separator' },
     {
@@ -519,7 +531,7 @@ function createTray(updateActions: TrayUpdateActions): void {
   const { trayIconPath } = resolveEmbeddedPaths();
   const trayIcon = loadAppIcon(trayIconPath).resize({ width: 16, height: 16 });
   tray = new Tray(trayIcon);
-  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || '2.0.21'} — Click to open Console`);
+  tray.setToolTip(`OmniDesk MCP v${app.getVersion() || DESKTOP_APP_VERSION} — Click to open Console`);
   tray.setContextMenu(buildTrayMenu(updateActions));
   tray.on('click', () => showMainConsole());
   tray.on('double-click', () => showMainConsole());
@@ -1045,7 +1057,7 @@ app.whenReady().then(async () => {
     }
     if (tray) {
       const upd = embeddedServer?.runtime.getUpdateState?.();
-      const baseVer = app.getVersion() || '2.0.21';
+      const baseVer = app.getVersion() || DESKTOP_APP_VERSION;
       if (upd?.status === 'downloaded') {
         tray.setToolTip(
           `OmniDesk MCP v${baseVer} — Update v${upd.latestVersion || ''} ready to install`,

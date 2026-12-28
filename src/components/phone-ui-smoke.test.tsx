@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { PhonePairingCard } from './phone/PhonePairingCard.tsx';
+import { PhoneControlsDrawer } from './phone/PhoneControlsDrawer.tsx';
+
+test('PhonePairingCard renders saved session recovery, refresh throbber, and standalone option', () => {
+  const html = renderToStaticMarkup(
+    <PhonePairingCard
+      theme="dark"
+      onToggleTheme={() => {}}
+      remoteEnabledOnHost={true}
+      pairingError="Temporary network timeout."
+      lastSessionCode="ABCD-EFGH"
+      pairingCodeInput=""
+      onPairingCodeChange={() => {}}
+      deviceLabelInput="My Phone"
+      onDeviceLabelChange={() => {}}
+      reviving={false}
+      pairingBusy={false}
+      refreshingConnection={false}
+      isNativePhoneApp={true}
+      onRefreshConnection={() => {}}
+      onForgetSavedSession={() => {}}
+      onOpenNativePairing={() => {}}
+      onUseStandalone={() => {}}
+      onSubmitCode={() => {}}
+    />,
+  );
+
+  assert.match(html, /unpaired-refresh-btn/);
+  assert.match(html, /ABCD-EFGH/);
+  assert.match(html, /Revoke Saved Session/);
+  assert.match(html, /Scan QR \/ Switch PC/);
+  assert.match(html, /Use Phone Standalone \(No PC\)/);
+  assert.doesNotMatch(html, /Install on Phone/);
+});
+
+test('PhoneControlsDrawer renders standalone AI key input and optional Connect PC button', () => {
+  const html = renderToStaticMarkup(
+    <PhoneControlsDrawer
+      controlsTab="session"
+      onSelectTab={() => {}}
+      activeControlTarget="phone"
+      activeModel="gemini-2.5-flash"
+      hasBoot={true}
+      activeLiveModel="gemini-4-live"
+      liveOnly={false}
+      onToggleLiveOnly={() => {}}
+      mediaBusy={false}
+      hardStopped={false}
+      mediaFeedback={null}
+      onSendMediaAction={() => {}}
+      onQuickPhoneKey={() => {}}
+      savedAutomations={[]}
+      enabledAutomations={[]}
+      onSaveAutomations={async () => {}}
+      onRunAutomation={async () => ({ ok: true, message: 'ok' })}
+      onFetchBrowsers={async () => ({ phoneBrowsers: [], pcBrowsers: [] })}
+      modelMenuOpen={false}
+      onToggleModelMenu={() => {}}
+      onOpenModelsFromQuick={() => {}}
+      remoteModels={[]}
+      remoteLiveModels={[{ id: 'gemini-4-live', label: 'Gemini 4 Live', tags: ['Live'] }]}
+      modelLoading={false}
+      modelBusy={false}
+      modelError={null}
+      onSelectRemoteModel={() => {}}
+      onSelectRemoteLiveModel={() => {}}
+      activeSessionCode={null}
+      copiedSessionCode={false}
+      onCopySessionCode={() => {}}
+      transportLabel="Standalone"
+      isNativePhoneApp={true}
+      reviving={false}
+      reviveFeedback={null}
+      onRevive={() => {}}
+      theme="dark"
+      onToggleTheme={() => {}}
+      onDisconnect={() => {}}
+      standaloneMode={true}
+      standaloneApiKey="AIzaSyTestKey12345"
+      standaloneKeyBusy={false}
+      standaloneKeyFeedback="Saved"
+      onSaveStandaloneApiKey={async () => {}}
+      onConnectPc={() => {}}
+    />,
+  );
+
+  assert.match(html, /standalone-api-key-input/);
+  assert.match(html, /standalone-connect-pc-btn/);
+  assert.match(html, /Connect PC/);
+  assert.match(html, /gemini-4-live/);
+  assert.match(html, /AIza…2345/);
+  assert.doesNotMatch(html, /Gemini Live Only/);
+});
+
+test('PhoneControlsDrawer renders paired Quick tab with Live Only switch and media controls', () => {
+  const html = renderToStaticMarkup(
+    <PhoneControlsDrawer
+      controlsTab="quick"
+      onSelectTab={() => {}}
+      activeControlTarget="phone"
+      activeModel="gemini-2.5-flash"
+      hasBoot={true}
+      activeLiveModel="gemini-4-live"
+      liveOnly={true}
+      onToggleLiveOnly={() => {}}
+      mediaBusy={false}
+      hardStopped={false}
+      mediaFeedback={null}
+      onSendMediaAction={() => {}}
+      onQuickPhoneKey={() => {}}
+      savedAutomations={[]}
+      enabledAutomations={[]}
+      onSaveAutomations={async () => {}}
+      onRunAutomation={async () => ({ ok: true, message: 'ok' })}
+      onFetchBrowsers={async () => ({ phoneBrowsers: [], pcBrowsers: [] })}
+      modelMenuOpen={false}
+      onToggleModelMenu={() => {}}
+      onOpenModelsFromQuick={() => {}}
+      remoteModels={[]}
+      remoteLiveModels={[]}
+      modelLoading={false}
+      modelBusy={false}
+      modelError={null}
+      onSelectRemoteModel={() => {}}
+      onSelectRemoteLiveModel={() => {}}
+      activeSessionCode="ABCD-EFGH"
+      copiedSessionCode={false}
+      onCopySessionCode={() => {}}
+      transportLabel="WS Live"
+      isNativePhoneApp={false}
+      reviving={false}
+      reviveFeedback={null}
+      onRevive={() => {}}
+      theme="light"
+      onToggleTheme={() => {}}
+      onDisconnect={() => {}}
+    />,
+  );
+
+  assert.match(html, /phone-quick-live-only-toggle/);
+  assert.match(html, /Live Only/);
+  assert.match(html, /Play or pause media/);
+  assert.match(html, /Phone Keys/);
+});

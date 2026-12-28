@@ -1,20 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeftRight,
   Check,
-  ChevronDown,
-  Copy,
-  Home,
-  KeyRound,
-  LayoutGrid,
-  Lock,
-  LogOut,
+  Link2,
   MessageSquare,
   Mic,
   MicOff,
   Monitor,
   MonitorOff,
-  Moon,
   OctagonX,
   Play,
   Plus,
@@ -22,16 +14,9 @@ import {
   RotateCcw,
   Send,
   ShieldAlert,
-  SkipBack,
-  SkipForward,
   SlidersHorizontal,
   Smartphone,
   SplitSquareHorizontal,
-  Sun,
-  Undo2,
-  Volume1,
-  Volume2,
-  VolumeX,
   X,
   Zap,
 } from 'lucide-react';
@@ -56,7 +41,7 @@ import {
   TalkPressGuard,
   swapControlTarget,
 } from '../../shared/phone-control-guard.ts';
-import { PWAInstallButton } from './PWAInstallButton.tsx';
+import { mapMediaActionToAndroidKey } from '../../shared/custom-automations.ts';
 import { OfflineIndicator } from './OfflineIndicator.tsx';
 import { decodeLiveFramePacket } from '../../shared/live-stream-protocol.ts';
 import {
@@ -83,9 +68,28 @@ import {
   type ScreenFrameState,
 } from './RemoteScreenStage.tsx';
 import { PhoneVoiceOrb } from './PhoneVoiceOrb.tsx';
-import { CustomAutomationsPanel } from './CustomAutomationsPanel.tsx';
+import { PhonePairingCard } from './phone/PhonePairingCard.tsx';
+import { PhoneControlsDrawer } from './phone/PhoneControlsDrawer.tsx';
 import { usePhoneLiveVoice, type NativePhoneHost } from '../hooks/usePhoneLiveVoice.ts';
 import { upsertLiveAction } from '../../shared/action-stream.ts';
+import {
+  loadStandaloneApiKey,
+  loadStandaloneSettings,
+  maskApiKey,
+  saveStandaloneApiKey,
+  saveStandaloneSettings,
+  type StandalonePhoneSettings,
+} from '../lib/standalone-storage.ts';
+import {
+  executeLocalPhoneAction,
+  getLocalPhoneStatus,
+  listLocalPhoneBrowsers,
+  runLocalCustomAutomation,
+} from '../lib/standalone-phone-bridge.ts';
+import {
+  fetchStandaloneGoogleModels,
+  runStandaloneGeminiChat,
+} from '../lib/standalone-gemini-chat.ts';
 
 interface RemoteBootstrapPayload {
   ok: boolean;
@@ -211,9 +215,27 @@ function syncNativeSession(nextToken: string | null, nextCode?: string | null): 
   }
 }
 
+function detectInitialStandaloneMode(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.location.hostname === 'omnidesk.local') return true;
+  return new URLSearchParams(window.location.search).get('standalone') === '1';
+}
+
 export function PhoneRemoteView() {
   // Bearer session token stays strictly in JS/React memory (never persisted in browser storage)
   const [authToken, setAuthToken] = useState<string | null>(null);
+  const [standaloneMode, setStandaloneMode] = useState<boolean>(detectInitialStandaloneMode);
+  const [standaloneApiKey, setStandaloneApiKey] = useState<string>(() => loadStandaloneApiKey());
+  const [standaloneSettings, setStandaloneSettings] = useState<StandalonePhoneSettings>(() =>
+    loadStandaloneSettings(),
+  );
+  const [standaloneMessages, setStandaloneMessages] = useState<ChatStreamItem[]>([]);
+  const [standaloneKeyBusy, setStandaloneKeyBusy] = useState(false);
+  const [standaloneKeyFeedback, setStandaloneKeyFeedback] = useState<string | null>(null);
+  const [standaloneBridgeReady, setStandaloneBridgeReady] = useState<boolean | null>(null);
+  const standaloneAbortRef = useRef<AbortController | null>(null);
+  const standaloneModeRef = useRef<boolean>(standaloneMode);
+  standaloneModeRef.current = standaloneMode;
   const [device, setDevice] = useState<PairedRemoteDevice | null>(null);
   const [lastSessionCode, setLastSessionCode] = useState<string | null>(() =>
     readPersistedSessionCode(),
@@ -734,7 +756,7 @@ export function PhoneRemoteView() {
       return;
     }
 
-    if (!tokenRef.current) {
+    if (!tokenRef.current && !standaloneMode) {
       fetch('/api/remote/status')
         .then((r) => r.json())
         .then((data) => {
@@ -744,7 +766,7 @@ export function PhoneRemoteView() {
           setRemoteEnabledOnHost(false);
         });
     }
-  }, [exchangeCode, adoptNativeSession]);
+  }, [exchangeCode, adoptNativeSession, standaloneMode]);
 
   const remoteFetch = useCallback(
     async (url: string, init?: RequestInit) => {
@@ -816,6 +838,17 @@ export function PhoneRemoteView() {
   }, [remoteFetch]);
 
   const refreshPhoneBridgeStatus = useCallback(async () => {
+    if (standaloneModeRef.current && !tokenRef.current) {
+      setRefreshingPhoneBridge(true);
+      try {
+        const status = await getLocalPhoneStatus();
+        const nativeRunning = Boolean(getNativePhoneHost()?.isAccessibilityRunning?.());
+        setStandaloneBridgeReady(Boolean(status.accessibility || nativeRunning));
+      } finally {
+        setRefreshingPhoneBridge(false);
+      }
+      return;
+    }
     if (!tokenRef.current) return;
     setRefreshingPhoneBridge(true);
     try {
@@ -853,7 +886,7 @@ export function PhoneRemoteView() {
     const host = window as Window & { omnideskOnNativeResume?: () => void };
     const onNativeResume = () => {
       setNativeResumeTick((n) => n + 1);
-      if (tokenRef.current) {
+      if (tokenRef.current || standaloneModeRef.current) {
         void refreshPhoneBridgeStatus();
       }
     };
@@ -1622,8 +1655,10 @@ export function PhoneRemoteView() {
     shouldStickToBottomRef.current = distanceFromBottom < 96;
   }, []);
 
-  const lastMessage = boot?.messages?.length ? boot.messages[boot.messages.length - 1] : null;
-  const latestChatSignature = `${boot?.messages?.length ?? 0}:${lastMessage?.id ?? ''}:${lastMessage?.text?.length ?? 0}:${lastMessage?.toolCall?.status ?? ''}:${runningSteps.length}`;
+  const isStandalone = !authToken && standaloneMode;
+  const lastMessageSource = isStandalone ? standaloneMessages : (boot?.messages ?? []);
+  const lastMessage = lastMessageSource.length ? lastMessageSource[lastMessageSource.length - 1] : null;
+  const latestChatSignature = `${lastMessageSource.length}:${lastMessage?.id ?? ''}:${lastMessage?.text?.length ?? 0}:${lastMessage?.toolCall?.status ?? ''}:${runningSteps.length}`;
 
   // Scroll ONLY the chat pane to the latest entry (never scrollIntoView, which drags the frozen split screen)
   useEffect(() => {
@@ -1728,6 +1763,18 @@ export function PhoneRemoteView() {
     setModelError(null);
     setModelLoading(true);
     try {
+      if (standaloneModeRef.current && !tokenRef.current) {
+        const res = await fetchStandaloneGoogleModels(standaloneApiKey);
+        if (!res.ok) {
+          setModelError(res.error || 'Could not load Gemini models.');
+          return;
+        }
+        setRemoteModels(res.agentModels);
+        setRemoteLiveModels(res.liveModels);
+        setActiveLiveModel(standaloneSettings.liveModel);
+        setModelProviderName('Google Gemini');
+        return;
+      }
       const res = await remoteFetch('/api/remote/models');
       const data = await res.json();
       if (!res.ok || !data.ok) {
@@ -1759,10 +1806,49 @@ export function PhoneRemoteView() {
     } finally {
       setModelLoading(false);
     }
-  }, [remoteFetch]);
+  }, [remoteFetch, standaloneApiKey, standaloneSettings.liveModel]);
+
+  const handleSaveStandaloneApiKey = useCallback(async (nextKey: string) => {
+    const clean = nextKey.trim();
+    setStandaloneKeyBusy(true);
+    setStandaloneKeyFeedback(null);
+    saveStandaloneApiKey(clean);
+    setStandaloneApiKey(clean);
+    try {
+      if (!clean) {
+        setStandaloneKeyFeedback('Key cleared.');
+        return;
+      }
+      const models = await fetchStandaloneGoogleModels(clean);
+      if (models.ok) {
+        setRemoteModels(models.agentModels);
+        setRemoteLiveModels(models.liveModels);
+        setStandaloneKeyFeedback(`Saved · ${maskApiKey(clean)} (${models.agentModels.length} models)`);
+      } else {
+        setStandaloneKeyFeedback(models.error || 'Saved, but could not verify key.');
+      }
+    } finally {
+      setStandaloneKeyBusy(false);
+    }
+  }, []);
+
+  const handleConnectPcFromStandalone = useCallback(() => {
+    const nativeHost = getNativePhoneHost();
+    if (nativeHost?.openPairing) {
+      nativeHost.openPairing();
+      return;
+    }
+    setStandaloneMode(false);
+  }, []);
 
   const handleSelectRemoteModel = async (modelId: string) => {
     if (!modelId || modelBusy) return;
+    if (isStandalone) {
+      const saved = saveStandaloneSettings({ ...standaloneSettings, chatModel: modelId });
+      setStandaloneSettings(saved);
+      setModelMenuOpen(false);
+      return;
+    }
     setModelBusy(true);
     setModelError(null);
     try {
@@ -1802,6 +1888,13 @@ export function PhoneRemoteView() {
 
   const handleSelectRemoteLiveModel = async (modelId: string) => {
     if (!modelId || modelBusy) return;
+    if (isStandalone) {
+      const saved = saveStandaloneSettings({ ...standaloneSettings, liveModel: modelId });
+      setStandaloneSettings(saved);
+      setActiveLiveModel(modelId);
+      setModelMenuOpen(false);
+      return;
+    }
     setModelBusy(true);
     setModelError(null);
     try {
@@ -1834,6 +1927,68 @@ export function PhoneRemoteView() {
     setActionError(null);
     recentInteractionUntilRef.current = Date.now() + 5000;
     if (!customPrompt) setPromptInput('');
+
+    if (isStandalone) {
+      const userItem: ChatStreamItem = {
+        id: `sa_u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: new Date().toISOString(),
+        role: 'user',
+        text,
+      };
+      const priorHistory = standaloneMessages;
+      setStandaloneMessages((prev) => [...prev.slice(-79), userItem]);
+      const controller = new AbortController();
+      standaloneAbortRef.current = controller;
+      try {
+        const result = await runStandaloneGeminiChat({
+          prompt: text,
+          apiKey: standaloneApiKey,
+          model: standaloneSettings.chatModel,
+          history: priorHistory,
+          customAutomations: standaloneSettings.customAutomations,
+          includeScreenshot: standaloneSettings.includeScreenshotInChat,
+          signal: controller.signal,
+          onToolEvent: (ev) => {
+            if (ev.status === 'running') return;
+            setStandaloneMessages((prev) => [
+              ...prev.slice(-79),
+              {
+                id: `sa_t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                timestamp: new Date().toISOString(),
+                role: 'system',
+                text: ev.summary,
+                toolCall: {
+                  name: ev.name,
+                  args: {},
+                  status: ev.status === 'completed' ? 'completed' : 'error',
+                },
+              },
+            ]);
+          },
+        });
+        if (!result.ok && result.error && result.error !== 'Stopped') {
+          setActionError(result.error);
+        }
+        if (result.reply) {
+          setStandaloneMessages((prev) => [
+            ...prev.slice(-79),
+            {
+              id: `sa_a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              timestamp: new Date().toISOString(),
+              role: 'assistant',
+              text: result.reply,
+            },
+          ]);
+        }
+      } finally {
+        if (standaloneAbortRef.current === controller) {
+          standaloneAbortRef.current = null;
+        }
+        setSendingPrompt(false);
+      }
+      return;
+    }
+
     try {
       const res = await remoteFetch('/api/remote/chat', {
         method: 'POST',
@@ -1854,6 +2009,13 @@ export function PhoneRemoteView() {
 
   const handleAbort = async () => {
     setActionError(null);
+    if (isStandalone) {
+      standaloneAbortRef.current?.abort();
+      standaloneAbortRef.current = null;
+      setSendingPrompt(false);
+      phoneLive.stop(false, phoneLive.handsFree);
+      return;
+    }
     try {
       await remoteFetch('/api/remote/abort', {
         method: 'POST',
@@ -2019,11 +2181,15 @@ export function PhoneRemoteView() {
     };
   }, [authToken, screenStreaming]);
 
-  const activeControlTarget: ControlTarget = boot?.controlTarget?.activeTarget ?? 'pc';
-  const savedAutomations = boot?.customAutomations ?? [];
+  const activeControlTarget: ControlTarget = isStandalone
+    ? 'phone'
+    : (boot?.controlTarget?.activeTarget ?? 'pc');
+  const savedAutomations = isStandalone
+    ? standaloneSettings.customAutomations
+    : (boot?.customAutomations ?? []);
   const enabledAutomations = savedAutomations.filter((a) => a.enabled);
-  const liveAutoDelegate = boot?.liveAutoDelegate !== false;
-  const liveOnly = !liveAutoDelegate;
+  const liveAutoDelegate = isStandalone ? true : boot?.liveAutoDelegate !== false;
+  const liveOnly = !isStandalone && !liveAutoDelegate;
 
   const showQuickFeedback = useCallback((text: string) => {
     setMediaFeedback(text);
@@ -2035,6 +2201,12 @@ export function PhoneRemoteView() {
 
   const handleSaveRemoteAutomations = useCallback(
     async (next: CustomAutomation[]) => {
+      if (standaloneModeRef.current && !tokenRef.current) {
+        setStandaloneSettings((prev) =>
+          saveStandaloneSettings({ ...prev, customAutomations: next }),
+        );
+        return;
+      }
       const res = await remoteFetch('/api/remote/automations', {
         method: 'PUT',
         body: JSON.stringify({ customAutomations: next }),
@@ -2083,6 +2255,10 @@ export function PhoneRemoteView() {
   );
 
   const handleFetchRemoteBrowsers = useCallback(async () => {
+    if (standaloneModeRef.current && !tokenRef.current) {
+      const res = await listLocalPhoneBrowsers();
+      return { phoneBrowsers: res.ok ? res.browsers : [], pcBrowsers: [] };
+    }
     const res = await remoteFetch('/api/remote/browsers');
     const data = await res.json();
     if (!res.ok || !data?.ok) {
@@ -2097,6 +2273,16 @@ export function PhoneRemoteView() {
   const handleRunRemoteAutomation = useCallback(
     async (id: string): Promise<{ ok: boolean; message: string }> => {
       setActionError(null);
+      if (standaloneModeRef.current && !tokenRef.current) {
+        const auto = standaloneSettings.customAutomations.find((a) => a.id === id);
+        if (!auto) {
+          return { ok: false, message: 'Custom action not found.' };
+        }
+        const res = await runLocalCustomAutomation(auto);
+        showQuickFeedback(res.summary);
+        if (!res.ok) setActionError(res.summary);
+        return { ok: res.ok, message: res.summary };
+      }
       try {
         const res = await remoteFetch(`/api/remote/automations/${encodeURIComponent(id)}/run`, {
           method: 'POST',
@@ -2114,12 +2300,31 @@ export function PhoneRemoteView() {
         return { ok: false, message };
       }
     },
-    [remoteFetch, showQuickFeedback],
+    [remoteFetch, showQuickFeedback, standaloneSettings.customAutomations],
   );
 
   const handleSendMediaAction = useCallback(
     async (action: MediaControlAction, label: string) => {
-      if (mediaBusy || !tokenRef.current) return;
+      if (mediaBusy) return;
+      if (standaloneModeRef.current && !tokenRef.current) {
+        setMediaBusy(true);
+        setActionError(null);
+        try {
+          const res = await executeLocalPhoneAction({
+            action: 'key',
+            key: mapMediaActionToAndroidKey(action),
+          });
+          if (!res.ok) {
+            setActionError(res.error || `Could not send ${label}.`);
+            return;
+          }
+          showQuickFeedback(`Phone: ${label}`);
+        } finally {
+          setMediaBusy(false);
+        }
+        return;
+      }
+      if (!tokenRef.current) return;
       setMediaBusy(true);
       setActionError(null);
       try {
@@ -2144,7 +2349,23 @@ export function PhoneRemoteView() {
 
   const handleQuickPhoneKey = useCallback(
     async (key: AndroidPhoneKey, label: string) => {
-      if (mediaBusy || !tokenRef.current) return;
+      if (mediaBusy) return;
+      if (standaloneModeRef.current && !tokenRef.current) {
+        setMediaBusy(true);
+        setActionError(null);
+        try {
+          const res = await executeLocalPhoneAction({ action: 'key', key });
+          if (!res.ok) {
+            setActionError(res.error || `Could not press ${label}.`);
+            return;
+          }
+          showQuickFeedback(`Phone: ${label}`);
+        } finally {
+          setMediaBusy(false);
+        }
+        return;
+      }
+      if (!tokenRef.current) return;
       setMediaBusy(true);
       setActionError(null);
       try {
@@ -2197,13 +2418,59 @@ export function PhoneRemoteView() {
     setBoot((prev) => (prev ? { ...prev, controlTarget: nextTarget } : prev));
   }, []);
 
+  const handleStandaloneTranscript = useCallback((role: 'user' | 'assistant', text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    setStandaloneMessages((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && last.role === role && last.id.startsWith('sa_live_')) {
+        return [...prev.slice(0, -1), { ...last, text: clean }];
+      }
+      return [
+        ...prev.slice(-79),
+        {
+          id: `sa_live_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: new Date().toISOString(),
+          role,
+          text: clean,
+        },
+      ];
+    });
+  }, []);
+
+  const handleStandaloneToolMessage = useCallback(
+    (name: string, status: 'completed' | 'error', text: string) => {
+      setStandaloneMessages((prev) => [
+        ...prev.slice(-79),
+        {
+          id: `sa_lt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: new Date().toISOString(),
+          role: 'system',
+          text,
+          toolCall: { name, args: {}, status },
+        },
+      ]);
+    },
+    [],
+  );
+
   const phoneLive = usePhoneLiveVoice({
     remoteFetch,
     activeTarget: activeControlTarget,
-    enabled: Boolean(authToken) && !boot?.arbiter?.hardStopped,
+    enabled: (Boolean(authToken) && !boot?.arbiter?.hardStopped) || isStandalone,
     onStatus: setPttStatus,
     onError: setActionError,
     onControlTarget: handleLiveControlTarget,
+    standalone: isStandalone
+      ? {
+          enabled: true,
+          apiKey: standaloneApiKey,
+          liveModel: standaloneSettings.liveModel,
+          customAutomations: standaloneSettings.customAutomations,
+          onTranscriptMessage: handleStandaloneTranscript,
+          onToolMessage: handleStandaloneToolMessage,
+        }
+      : undefined,
   });
 
   const stopLiveMic = useCallback(() => {
@@ -2344,7 +2611,7 @@ export function PhoneRemoteView() {
   useEffect(() => {
     const api = {
       start: () => {
-        if (!tokenRef.current) return 'unpaired';
+        if (!tokenRef.current && !standaloneModeRef.current) return 'unpaired';
         setVoiceMode('live');
         liveMicActiveRef.current = true;
         setLiveMicActive(true);
@@ -2360,6 +2627,7 @@ export function PhoneRemoteView() {
           stopLiveMic();
           return 'stopped';
         }
+        if (!tokenRef.current && !standaloneModeRef.current) return 'unpaired';
         setVoiceMode('live');
         liveMicActiveRef.current = true;
         setLiveMicActive(true);
@@ -2421,192 +2689,35 @@ export function PhoneRemoteView() {
       ? formatRemoteSessionCode(lastSessionCode)
       : null;
 
-  // Unpaired state: clean mobile pairing & session reconnect screen with 16px non-zooming inputs
-  if (!authToken) {
+  // Unpaired state (when user explicitly chooses PC pairing): render extracted PhonePairingCard
+  if (!authToken && !standaloneMode) {
     const nativeHost = getNativePhoneHost();
-    const isNativePhoneApp = Boolean(nativeHost);
-    const connectionBusy = reviving || pairingBusy || refreshingConnection;
-    const showRecoveryCard =
-      connectionBusy || Boolean(lastSessionCode) || Boolean(pairingError) || remoteEnabledOnHost === false;
-
     return (
-      <div className="min-h-[100dvh] w-full max-w-full overflow-x-hidden bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
-        <OfflineIndicator />
-        <div className="flex-1 flex flex-col items-center justify-center p-5 min-w-0">
-        <div className="w-full max-w-sm min-w-0 bg-white dark:bg-[#111114] border border-zinc-200 dark:border-white/[0.08] rounded-2xl p-6 shadow-xs space-y-5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950 flex items-center justify-center shrink-0">
-                <Smartphone className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <h1 className="font-display text-base font-semibold tracking-tight truncate">
-                  OmniDesk Phone Remote
-                </h1>
-              </div>
-            </div>
-            <div className="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                data-testid="unpaired-refresh-btn"
-                disabled={connectionBusy}
-                onClick={() => void handleRefreshConnection()}
-                aria-label="Refresh connection"
-                title="Refresh / reconnect without re-pairing"
-                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-zinc-500 hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-60"
-              >
-                <RefreshCw className={`w-4 h-4 ${connectionBusy ? 'animate-spin text-emerald-500' : ''}`} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-                aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-                className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl text-zinc-500 hover:bg-zinc-100 dark:hover:bg-white/[0.06]"
-              >
-                {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
-
-          {remoteEnabledOnHost === false && (
-            <div className="rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 p-3 text-xs text-amber-800 dark:text-amber-300">
-              Phone Remote is paused on your PC. Enable it under{' '}
-              <span className="font-medium">Connect → Phone Remote</span>, then tap Refresh.
-            </div>
-          )}
-
-          {pairingError && (
-            <div className="rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200/80 dark:border-red-500/25 p-3 text-xs text-red-700 dark:text-red-300">
-              {pairingError}
-            </div>
-          )}
-
-          {showRecoveryCard && (
-            <div className="rounded-xl bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.1] p-3.5 space-y-2.5">
-              {lastSessionCode && (
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-700 dark:text-zinc-200">
-                    <KeyRound className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>Saved Session</span>
-                  </div>
-                  <span
-                    data-testid="unpaired-session-code"
-                    className="font-mono text-sm font-semibold tracking-wider text-zinc-950 dark:text-zinc-50"
-                  >
-                    {formatRemoteSessionCode(lastSessionCode)}
-                  </span>
-                </div>
-              )}
-              <button
-                type="button"
-                data-testid="unpaired-reconnect-btn"
-                disabled={connectionBusy}
-                onClick={() => void handleRefreshConnection()}
-                className={`w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl text-xs font-semibold transition-colors disabled:opacity-60 ${
-                  lastSessionCode
-                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                    : 'bg-zinc-200 text-zinc-900 hover:bg-zinc-300 dark:bg-white/[0.1] dark:text-zinc-100 dark:hover:bg-white/[0.15]'
-                }`}
-              >
-                <RefreshCw className={`w-4 h-4 ${connectionBusy ? 'animate-spin' : ''}`} />
-                {connectionBusy
-                  ? 'Reconnecting to PC…'
-                  : lastSessionCode
-                    ? `Reconnect Session (${formatRemoteSessionCode(lastSessionCode)})`
-                    : 'Refresh Connection'}
-              </button>
-              {(lastSessionCode || (isNativePhoneApp && nativeHost?.openPairing)) && (
-                <div className="flex items-center justify-center gap-3 pt-0.5 text-[11px]">
-                  {lastSessionCode && (
-                    <button
-                      type="button"
-                      data-testid="unpaired-forget-session-btn"
-                      disabled={connectionBusy}
-                      onClick={handleForgetSavedSession}
-                      className="text-zinc-500 hover:text-red-500 dark:hover:text-red-400 transition-colors disabled:opacity-40"
-                    >
-                      Revoke Saved Session
-                    </button>
-                  )}
-                  {isNativePhoneApp && nativeHost?.openPairing && (
-                    <button
-                      type="button"
-                      disabled={connectionBusy}
-                      onClick={() => nativeHost.openPairing?.()}
-                      className="text-teal-600 dark:text-teal-400 hover:underline transition-colors disabled:opacity-40"
-                    >
-                      Scan QR / Switch PC
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void exchangeCode(pairingCodeInput, deviceLabelInput);
-            }}
-            className="space-y-4"
-          >
-            <div className="space-y-1.5">
-              <label
-                htmlFor="remote-pair-code"
-                className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
-              >
-                Pairing or Session Code
-              </label>
-              <input
-                id="remote-pair-code"
-                type="text"
-                inputMode="text"
-                autoCapitalize="characters"
-                autoCorrect="off"
-                autoComplete="one-time-code"
-                placeholder="123456 or ABCD-EFGH"
-                value={pairingCodeInput}
-                onChange={(e) => setPairingCodeInput(e.target.value.toUpperCase())}
-                className="w-full min-w-0 max-w-full min-h-[48px] px-3 py-2.5 text-center font-mono text-base tracking-[0.08em] uppercase rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] focus:outline-none focus:border-zinc-900 dark:focus:border-white/40"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label
-                htmlFor="remote-device-label"
-                className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
-              >
-                Device Name (optional)
-              </label>
-              <input
-                id="remote-device-label"
-                type="text"
-                maxLength={40}
-                placeholder="My Phone"
-                value={deviceLabelInput}
-                onChange={(e) => setDeviceLabelInput(e.target.value)}
-                className="w-full min-w-0 max-w-full min-h-[44px] px-3.5 py-2 text-base rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] focus:outline-none focus:border-zinc-900 dark:focus:border-white/40"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={connectionBusy || !pairingCodeInput.trim()}
-              className="w-full min-h-[46px] py-2.5 px-4 rounded-xl text-sm font-medium bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-40 transition-colors inline-flex items-center justify-center gap-2"
-            >
-              {pairingBusy && <RefreshCw className="w-4 h-4 animate-spin" />}
-              {pairingBusy ? 'Connecting...' : 'Connect to PC'}
-            </button>
-          </form>
-
-          {!isNativePhoneApp && (
-            <div className="flex flex-col items-center gap-2 pt-1">
-              <PWAInstallButton className="w-full min-h-[42px] rounded-xl" />
-            </div>
-          )}
-        </div>
-        </div>
-      </div>
+      <PhonePairingCard
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+        remoteEnabledOnHost={remoteEnabledOnHost}
+        pairingError={pairingError}
+        lastSessionCode={lastSessionCode}
+        pairingCodeInput={pairingCodeInput}
+        onPairingCodeChange={setPairingCodeInput}
+        deviceLabelInput={deviceLabelInput}
+        onDeviceLabelChange={setDeviceLabelInput}
+        reviving={reviving}
+        pairingBusy={pairingBusy}
+        refreshingConnection={refreshingConnection}
+        isNativePhoneApp={Boolean(nativeHost)}
+        onRefreshConnection={() => void handleRefreshConnection()}
+        onForgetSavedSession={handleForgetSavedSession}
+        onOpenNativePairing={nativeHost?.openPairing ? () => nativeHost.openPairing?.() : undefined}
+        onUseStandalone={() => {
+          setStandaloneMode(true);
+          if (nativeHost?.openStandaloneMode) {
+            nativeHost.openStandaloneMode();
+          }
+        }}
+        onSubmitCode={() => void exchangeCode(pairingCodeInput, deviceLabelInput)}
+      />
     );
   }
 
@@ -2623,7 +2734,9 @@ export function PhoneRemoteView() {
     wsConnected,
     connectedSse,
   });
-  const visibleMessages = (boot?.messages ?? []).filter((m) => m.text?.trim() || m.toolCall);
+  const visibleMessages = (isStandalone ? standaloneMessages : (boot?.messages ?? [])).filter(
+    (m) => m.text?.trim() || m.toolCall,
+  );
 
   const handleToggleScreenStreaming = () => {
     const next = computeNextScreenToggleState({ screenStreaming });
@@ -2812,8 +2925,11 @@ export function PhoneRemoteView() {
         const nativeHost = (window as unknown as { OmniPhoneLiveNative?: NativePhoneHost }).OmniPhoneLiveNative;
         const nativeRunning = Boolean(nativeHost?.isAccessibilityRunning?.());
         const nativeListed = Boolean(nativeHost?.isAccessibilityListed?.());
-        const phoneReady = Boolean(boot?.phoneControl?.ready || boot?.controlTarget?.androidConnected || nativeRunning);
+        const phoneReady = isStandalone
+          ? Boolean(nativeRunning || standaloneBridgeReady)
+          : Boolean(boot?.phoneControl?.ready || boot?.controlTarget?.androidConnected || nativeRunning);
         if (activeControlTarget !== 'phone' || phoneReady) return null;
+        if (isStandalone && !nativeHost && standaloneBridgeReady === null) return null;
         const needsToggleReset = nativeListed && !nativeRunning;
         return (
           <div
@@ -2890,6 +3006,19 @@ export function PhoneRemoteView() {
                 <Plus className="w-3 h-3" />
                 Action
               </button>
+              {isStandalone && !standaloneApiKey && (
+                <button
+                  type="button"
+                  data-testid="standalone-add-key-chip"
+                  onClick={() => {
+                    setControlsOpen(true);
+                    setControlsTab('session');
+                  }}
+                  className="min-h-[34px] inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-medium bg-teal-50 dark:bg-teal-500/10 border border-teal-300/80 dark:border-teal-500/40 text-teal-800 dark:text-teal-200 hover:bg-teal-100/80 transition-colors"
+                >
+                  Add Gemini Key
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -3074,55 +3203,74 @@ export function PhoneRemoteView() {
       className="h-[100dvh] w-full max-w-full flex flex-col bg-zinc-50 dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 overflow-hidden pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
     >
       <OfflineIndicator />
-      {/* Minimal Single-Row Header: Status + Direct [ PC | Phone ] Switch + Stream + Stop + Settings */}
+      {/* Minimal Single-Row Header: Status + Target / Standalone + Stream + Stop + Settings */}
       <header className="shrink-0 bg-white dark:bg-[#111114] border-b border-zinc-200/80 dark:border-white/[0.08] px-3 py-2 flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${
               hardStopped
                 ? 'bg-red-500'
-                : wsConnected
-                  ? 'bg-emerald-500'
-                  : 'bg-amber-500'
+                : isStandalone
+                  ? 'bg-teal-500'
+                  : wsConnected
+                    ? 'bg-emerald-500'
+                    : 'bg-amber-500'
             }`}
             aria-hidden="true"
           />
-          {/* Direct 1-Tap PC / Phone Segmented Switcher */}
-          <div
-            role="group"
-            aria-label="Control target"
-            className="inline-flex items-center rounded-xl bg-zinc-100 dark:bg-white/[0.07] p-0.5 shrink-0"
-          >
-            <button
-              type="button"
-              data-testid="phone-target-pc-btn"
-              disabled={swappingTarget}
-              aria-pressed={activeControlTarget === 'pc'}
-              onClick={() => void handleSelectTarget('pc')}
-              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                activeControlTarget === 'pc'
-                  ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 shadow-xs'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
-              }`}
+          {isStandalone ? (
+            <div className="inline-flex items-center gap-1.5 min-w-0">
+              <span className="min-h-[34px] inline-flex items-center gap-1.5 px-3 rounded-xl bg-teal-600 text-white text-xs font-semibold shadow-xs whitespace-nowrap">
+                <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                Phone
+              </span>
+              <button
+                type="button"
+                data-testid="standalone-header-connect-pc-btn"
+                onClick={handleConnectPcFromStandalone}
+                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 rounded-xl text-[11px] font-medium border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-white/[0.04] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08] whitespace-nowrap"
+              >
+                <Link2 className="w-3 h-3 shrink-0" />
+                Connect PC
+              </button>
+            </div>
+          ) : (
+            <div
+              role="group"
+              aria-label="Control target"
+              className="inline-flex items-center rounded-xl bg-zinc-100 dark:bg-white/[0.07] p-0.5 shrink-0"
             >
-              PC
-            </button>
-            <button
-              type="button"
-              data-testid="phone-target-phone-btn"
-              disabled={swappingTarget}
-              aria-pressed={activeControlTarget === 'phone'}
-              onClick={() => void handleSelectTarget('phone')}
-              className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                activeControlTarget === 'phone'
-                  ? 'bg-teal-600 text-white shadow-xs'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
-              }`}
-            >
-              Phone
-            </button>
-          </div>
-          {isWideLayout && (
+              <button
+                type="button"
+                data-testid="phone-target-pc-btn"
+                disabled={swappingTarget}
+                aria-pressed={activeControlTarget === 'pc'}
+                onClick={() => void handleSelectTarget('pc')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activeControlTarget === 'pc'
+                    ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 shadow-xs'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                }`}
+              >
+                PC
+              </button>
+              <button
+                type="button"
+                data-testid="phone-target-phone-btn"
+                disabled={swappingTarget}
+                aria-pressed={activeControlTarget === 'phone'}
+                onClick={() => void handleSelectTarget('phone')}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                  activeControlTarget === 'phone'
+                    ? 'bg-teal-600 text-white shadow-xs'
+                    : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
+                }`}
+              >
+                Phone
+              </button>
+            </div>
+          )}
+          {!isStandalone && isWideLayout && (
             <span
               data-testid="remote-header-transport"
               className={`text-[11px] font-medium shrink-0 truncate ${
@@ -3137,23 +3285,25 @@ export function PhoneRemoteView() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            data-testid="toggle-screen-stream-btn"
-            aria-pressed={screenStreaming}
-            aria-label={screenStreaming ? 'Stop live PC screen' : 'Show live PC screen'}
-            onClick={handleToggleScreenStreaming}
-            className={`min-h-[38px] inline-flex items-center gap-1.5 px-2.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap ${
-              screenStreaming
-                ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
-                : 'border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-white/[0.04] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08]'
-            }`}
-          >
-            {screenStreaming ? <MonitorOff className="w-3.5 h-3.5" /> : <Monitor className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{screenStreaming ? 'Hide Screen' : 'Screen'}</span>
-          </button>
+          {!isStandalone && (
+            <button
+              type="button"
+              data-testid="toggle-screen-stream-btn"
+              aria-pressed={screenStreaming}
+              aria-label={screenStreaming ? 'Stop live PC screen' : 'Show live PC screen'}
+              onClick={handleToggleScreenStreaming}
+              className={`min-h-[38px] inline-flex items-center gap-1.5 px-2.5 rounded-xl text-xs font-medium border transition-colors whitespace-nowrap ${
+                screenStreaming
+                  ? 'bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700'
+                  : 'border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-white/[0.04] text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08]'
+              }`}
+            >
+              {screenStreaming ? <MonitorOff className="w-3.5 h-3.5" /> : <Monitor className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{screenStreaming ? 'Hide Screen' : 'Screen'}</span>
+            </button>
+          )}
 
-          {hardStopped ? (
+          {hardStopped && !isStandalone ? (
             <button
               type="button"
               onClick={() => void handleResume()}
@@ -3191,8 +3341,8 @@ export function PhoneRemoteView() {
         </div>
       </header>
 
-      {/* Slim In-Chat Reconnecting Throbber Strip */}
-      {!wsConnected && !connectedSse && (
+      {/* Slim In-Chat Reconnecting Throbber Strip (PC-paired mode only) */}
+      {!isStandalone && !wsConnected && !connectedSse && (
         <div
           data-testid="phone-reconnecting-bar"
           className="shrink-0 flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-amber-200/80 dark:border-amber-500/25 bg-amber-50/90 dark:bg-amber-950/35 text-[11px] text-amber-900 dark:text-amber-200"
@@ -3214,445 +3364,75 @@ export function PhoneRemoteView() {
         </div>
       )}
 
-      {/* Minimalist Tabbed Controls Drawer (Quick / Automations / Session) */}
+      {/* Extracted Tabbed Controls Drawer (Quick / Actions / AI) */}
       {controlsOpen && (
-        <div
-          data-testid="phone-session-bar"
-          className="shrink-0 max-h-[72dvh] overflow-y-auto overscroll-contain border-b border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/95 dark:bg-[#0E0E11] px-3.5 py-2.5 space-y-3 text-xs"
-        >
-          <div
-            role="tablist"
-            aria-label="Phone remote controls"
-            className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-zinc-200/70 dark:bg-white/[0.06]"
-          >
-            {(
-              [
-                ['quick', 'Quick'],
-                ['automations', 'Actions'],
-                ['session', 'AI'],
-              ] as const
-            ).map(([tabId, label]) => {
-              const active = controlsTab === tabId;
-              return (
-                <button
-                  key={tabId}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  data-testid={`phone-controls-tab-${tabId}`}
-                  onClick={() => {
-                    setControlsTab(tabId);
-                    if (tabId === 'session' && remoteModels.length === 0) {
-                      void loadRemoteModels();
-                    }
-                  }}
-                  className={`min-h-[32px] rounded-lg text-xs font-medium transition-colors ${
-                    active
-                      ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
-                      : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-
-          {controlsTab === 'quick' && (
-            <div className="space-y-3">
-              {/* Compact Model + Live Only Switch Bar */}
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setControlsTab('session');
-                    setModelMenuOpen(true);
-                    if (remoteModels.length === 0) void loadRemoteModels();
-                  }}
-                  className="flex-1 min-w-0 min-h-[36px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] px-2.5 text-left"
-                >
-                  <span className="font-mono text-[11px] font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                    {boot?.activeModel || 'AI Model'}
-                  </span>
-                  <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
-                </button>
-                <button
-                  type="button"
-                  data-testid="phone-quick-live-only-toggle"
-                  aria-pressed={liveOnly}
-                  onClick={() => void handleToggleRemoteAutoDelegate(liveOnly)}
-                  className={`min-h-[36px] inline-flex items-center gap-1 rounded-xl border px-3 text-[11px] font-semibold shrink-0 transition-colors ${
-                    liveOnly
-                      ? 'border-sky-300/80 bg-sky-600 text-white dark:border-sky-500/50'
-                      : 'border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-600 dark:text-zinc-300'
-                  }`}
-                >
-                  <Zap className="w-3 h-3 shrink-0" />
-                  <span>{liveOnly ? 'Live Only' : 'Hybrid'}</span>
-                </button>
-              </div>
-
-              {/* Media Transport Bar */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-                    {activeControlTarget === 'phone' ? 'Phone Media' : 'PC Media'}
-                  </span>
-                  {mediaFeedback && (
-                    <span className="text-[11px] text-emerald-600 dark:text-emerald-400 truncate">
-                      {mediaFeedback}
-                    </span>
-                  )}
-                </div>
-                <div className="grid grid-cols-6 gap-1.5">
-                  <button
-                    type="button"
-                    disabled={mediaBusy || hardStopped}
-                    onClick={() => void handleSendMediaAction('previous', 'Previous')}
-                    aria-label="Previous track"
-                    className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
-                  >
-                    <SkipBack className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={mediaBusy || hardStopped}
-                    onClick={() => void handleSendMediaAction('play_pause', 'Play / Pause')}
-                    aria-label="Play or pause media"
-                    className="min-h-[40px] inline-flex items-center justify-center rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 active:scale-95 disabled:opacity-40 transition-all"
-                  >
-                    <Play className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={mediaBusy || hardStopped}
-                    onClick={() => void handleSendMediaAction('next', 'Next')}
-                    aria-label="Next track"
-                    className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
-                  >
-                    <SkipForward className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={mediaBusy || hardStopped}
-                    onClick={() => void handleSendMediaAction('volume_mute', 'Mute')}
-                    aria-label="Toggle mute"
-                    className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
-                  >
-                    <VolumeX className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={mediaBusy || hardStopped}
-                    onClick={() => void handleSendMediaAction('volume_down', 'Volume Down')}
-                    aria-label="Volume down"
-                    className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
-                  >
-                    <Volume1 className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={mediaBusy || hardStopped}
-                    onClick={() => void handleSendMediaAction('volume_up', 'Volume Up')}
-                    aria-label="Volume up"
-                    className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
-                  >
-                    <Volume2 className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Phone Navigation Quick Keys when Phone is active */}
-              {activeControlTarget === 'phone' && (
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-                    Phone Keys
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {(
-                      [
-                        ['HOME', 'Home', Home],
-                        ['BACK', 'Back', Undo2],
-                        ['RECENTS', 'Recents', LayoutGrid],
-                        ['WAKEUP', 'Wake', Sun],
-                      ] as const
-                    ).map(([keyCode, label, Icon]) => (
-                      <button
-                        key={keyCode}
-                        type="button"
-                        disabled={mediaBusy || hardStopped}
-                        onClick={() => void handleQuickPhoneKey(keyCode, label)}
-                        className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-[11px] font-medium text-zinc-700 dark:text-zinc-200 disabled:opacity-40"
-                      >
-                        <Icon className="w-3.5 h-3.5 shrink-0" />
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* 1-Tap Saved Actions */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-                    Actions
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setControlsTab('automations')}
-                    className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline"
-                  >
-                    Edit
-                  </button>
-                </div>
-                {enabledAutomations.length === 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setControlsTab('automations')}
-                    className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-300 dark:border-white/[0.15] text-xs text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-white/[0.04]"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    Add Action
-                  </button>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {enabledAutomations.map((auto) => (
-                      <button
-                        key={auto.id}
-                        type="button"
-                        disabled={hardStopped}
-                        onClick={() => void handleRunRemoteAutomation(auto.id)}
-                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-xs font-medium text-zinc-800 dark:text-zinc-100 hover:border-teal-400 dark:hover:border-teal-500/50 disabled:opacity-40"
-                      >
-                        <Play className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" />
-                        <span className="truncate max-w-[180px]">{auto.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {controlsTab === 'automations' && (
-            <CustomAutomationsPanel
-              compact
-              automations={savedAutomations}
-              onChange={handleSaveRemoteAutomations}
-              onRunAutomation={handleRunRemoteAutomation}
-              onFetchBrowsers={handleFetchRemoteBrowsers}
-            />
-          )}
-
-          {controlsTab === 'session' && (
-            <div className="space-y-2.5">
-              {/* 1. Gemini Live Only single-line row */}
-              <label
-                htmlFor="remote-live-auto-delegate"
-                className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] px-3 py-2 cursor-pointer"
-              >
-                <div className="inline-flex items-center gap-2 min-w-0">
-                  <Zap className={`w-3.5 h-3.5 shrink-0 ${liveOnly ? 'text-sky-600 dark:text-sky-400' : 'text-zinc-400'}`} />
-                  <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                    Gemini Live Only
-                  </span>
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold shrink-0 ${
-                      liveOnly
-                        ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-300'
-                        : 'bg-zinc-100 text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300'
-                    }`}
-                  >
-                    {liveOnly ? 'Direct' : 'Hybrid'}
-                  </span>
-                </div>
-                <input
-                  id="remote-live-auto-delegate"
-                  type="checkbox"
-                  checked={liveOnly}
-                  onChange={(e) => void handleToggleRemoteAutoDelegate(!e.target.checked)}
-                  className="w-4 h-4 accent-sky-600 shrink-0"
-                />
-              </label>
-
-              {/* 2. Agent Model selector + collapsible list */}
-              <button
-                type="button"
-                data-testid="remote-model-btn"
-                aria-expanded={modelMenuOpen}
-                aria-haspopup="listbox"
-                disabled={!boot}
-                onClick={() => {
-                  setModelMenuOpen((open) => {
-                    const next = !open;
-                    if (next) void loadRemoteModels();
-                    return next;
-                  });
-                }}
-                className="w-full min-h-[38px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] px-3 text-left disabled:opacity-60"
-              >
-                <span className="min-w-0 truncate flex items-center gap-2">
-                  <span className="text-[11px] text-zinc-500 shrink-0">Agent</span>
-                  <span className="font-mono text-xs text-zinc-900 dark:text-zinc-100 truncate">
-                    {boot ? boot.activeModel || 'Choose model' : 'Connecting…'}
-                  </span>
-                </span>
-                <ChevronDown className={`w-3.5 h-3.5 shrink-0 text-zinc-400 transition-transform ${modelMenuOpen ? 'rotate-180' : ''}`} />
-              </button>
-
-              {modelMenuOpen && (
-                <div
-                  data-testid="remote-model-menu"
-                  className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] max-h-[34vh] overflow-y-auto"
-                >
-                  {modelError && (
-                    <div className="px-3 py-2 text-[11px] text-red-600 dark:text-red-400">{modelError}</div>
-                  )}
-                  {modelLoading ? (
-                    <div className="px-3 py-2.5 text-xs text-zinc-500">Loading models…</div>
-                  ) : (
-                    <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]" role="listbox">
-                      {remoteModels.map((model) => {
-                        const selected = model.id === boot?.activeModel;
-                        return (
-                          <button
-                            key={model.id}
-                            type="button"
-                            role="option"
-                            aria-selected={selected}
-                            data-testid={`remote-model-option-${model.id}`}
-                            disabled={modelBusy}
-                            onClick={() => void handleSelectRemoteModel(model.id)}
-                            className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 ${
-                              selected
-                                ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.08] dark:text-white'
-                                : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
-                            }`}
-                          >
-                            <span className="font-mono text-[11px] truncate">{model.id}</span>
-                            {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* 3. Live Voice Model clean section */}
-              {remoteLiveModels.length > 0 && (
-                <div
-                  data-testid="remote-live-models-section"
-                  className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] overflow-hidden"
-                >
-                  <div className="px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-emerald-700 dark:text-emerald-400 border-b border-zinc-100 dark:border-white/[0.06] flex items-center justify-between gap-2">
-                    <span>Live Voice</span>
-                    <span className="font-mono normal-case text-zinc-500 truncate">{activeLiveModel}</span>
-                  </div>
-                  <div className="divide-y divide-zinc-100 dark:divide-white/[0.05]" role="listbox">
-                    {remoteLiveModels.map((model) => {
-                      const selected = model.id === activeLiveModel;
-                      return (
-                        <button
-                          key={model.id}
-                          type="button"
-                          role="option"
-                          aria-selected={selected}
-                          data-testid={`remote-live-model-${model.id}`}
-                          disabled={modelBusy}
-                          onClick={() => void handleSelectRemoteLiveModel(model.id)}
-                          className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 ${
-                            selected
-                              ? 'bg-emerald-50 text-zinc-950 dark:bg-emerald-500/[0.08] dark:text-white'
-                              : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
-                          }`}
-                        >
-                          <span className="font-mono text-[11px] truncate">{model.id}</span>
-                          {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {/* 4. Compact Connection & App Row */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <KeyRound className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                  <span
-                    data-testid="phone-session-code"
-                    className="font-mono text-xs font-semibold tracking-wider text-zinc-900 dark:text-zinc-100"
-                  >
-                    {activeSessionCode || '—'}
-                  </span>
-                  {activeSessionCode && (
-                    <button
-                      type="button"
-                      onClick={() => void handleCopySessionCode(activeSessionCode)}
-                      aria-label="Copy session code"
-                      className="p-1 rounded-md text-zinc-500 hover:text-zinc-900 dark:hover:text-white"
-                    >
-                      {copiedSessionCode ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
-                    </button>
-                  )}
-                  <span className="text-[11px] text-zinc-500">· {transportBadge.label}</span>
-                </div>
-
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  {!getNativePhoneHost() && <PWAInstallButton compact />}
-                  {(window as unknown as { OmniPhoneLiveNative?: NativePhoneHost }).OmniPhoneLiveNative
-                    ?.openNativeScreen && (
-                    <button
-                      type="button"
-                      data-testid="phone-native-screen-btn"
-                      onClick={() =>
-                        (
-                          window as unknown as { OmniPhoneLiveNative?: NativePhoneHost }
-                        ).OmniPhoneLiveNative?.openNativeScreen?.()
-                      }
-                      className="min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-[11px] font-medium"
-                    >
-                      <Monitor className="w-3 h-3" />
-                      Native
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="phone-revive-btn"
-                    disabled={reviving}
-                    onClick={() => void reviveConnection({ silent: false })}
-                    className="min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-[11px] font-medium disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${reviving ? 'animate-spin' : ''}`} />
-                    {reviving ? 'Reviving…' : reviveFeedback || 'Reconnect'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-                    aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-                    className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-zinc-600 dark:text-zinc-300"
-                  >
-                    {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleDisconnect()}
-                    aria-label="Disconnect phone remote"
-                    className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-red-200/80 dark:border-red-500/30 text-red-600 dark:text-red-400"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+        <PhoneControlsDrawer
+          controlsTab={controlsTab}
+          onSelectTab={(tabId) => {
+            setControlsTab(tabId);
+            if (tabId === 'session' && remoteModels.length === 0) {
+              void loadRemoteModels();
+            }
+          }}
+          activeControlTarget={activeControlTarget}
+          activeModel={isStandalone ? standaloneSettings.chatModel : (boot?.activeModel || '')}
+          hasBoot={isStandalone || Boolean(boot)}
+          activeLiveModel={isStandalone ? standaloneSettings.liveModel : activeLiveModel}
+          liveOnly={liveOnly}
+          onToggleLiveOnly={(nextAutoDelegate) => void handleToggleRemoteAutoDelegate(nextAutoDelegate)}
+          mediaBusy={mediaBusy}
+          hardStopped={!isStandalone && hardStopped}
+          mediaFeedback={mediaFeedback}
+          onSendMediaAction={(action, label) => void handleSendMediaAction(action, label)}
+          onQuickPhoneKey={(key, label) => void handleQuickPhoneKey(key, label)}
+          savedAutomations={savedAutomations}
+          enabledAutomations={enabledAutomations}
+          onSaveAutomations={handleSaveRemoteAutomations}
+          onRunAutomation={handleRunRemoteAutomation}
+          onFetchBrowsers={handleFetchRemoteBrowsers}
+          modelMenuOpen={modelMenuOpen}
+          onToggleModelMenu={() => {
+            setModelMenuOpen((open) => {
+              const next = !open;
+              if (next) void loadRemoteModels();
+              return next;
+            });
+          }}
+          onOpenModelsFromQuick={() => {
+            setControlsTab('session');
+            setModelMenuOpen(true);
+            if (remoteModels.length === 0) void loadRemoteModels();
+          }}
+          remoteModels={remoteModels}
+          remoteLiveModels={remoteLiveModels}
+          modelLoading={modelLoading}
+          modelBusy={modelBusy}
+          modelError={modelError}
+          onSelectRemoteModel={(id) => void handleSelectRemoteModel(id)}
+          onSelectRemoteLiveModel={(id) => void handleSelectRemoteLiveModel(id)}
+          activeSessionCode={activeSessionCode}
+          copiedSessionCode={copiedSessionCode}
+          onCopySessionCode={(code) => void handleCopySessionCode(code)}
+          transportLabel={transportBadge.label}
+          isNativePhoneApp={Boolean(getNativePhoneHost())}
+          onOpenNativeScreen={
+            getNativePhoneHost()?.openNativeScreen
+              ? () => getNativePhoneHost()?.openNativeScreen?.()
+              : undefined
+          }
+          reviving={reviving}
+          reviveFeedback={reviveFeedback}
+          onRevive={() => void reviveConnection({ silent: false })}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onDisconnect={() => void handleDisconnect()}
+          standaloneMode={isStandalone}
+          standaloneApiKey={standaloneApiKey}
+          standaloneKeyBusy={standaloneKeyBusy}
+          standaloneKeyFeedback={standaloneKeyFeedback}
+          onSaveStandaloneApiKey={handleSaveStandaloneApiKey}
+          onConnectPc={handleConnectPcFromStandalone}
+        />
       )}
 
       {/* Portrait Split/Screen/Chat Focus Switcher only while screen streaming */}
@@ -3764,7 +3544,7 @@ export function PhoneRemoteView() {
 
       {/* Persistent Interactive Speech-Activated Voice Orb */}
       <PhoneVoiceOrb
-        visible={Boolean(authToken) && !hardStopped}
+        visible={(Boolean(authToken) && !hardStopped) || isStandalone}
         active={phoneLive.active}
         connecting={phoneLive.connecting}
         handsFree={phoneLive.handsFree}

@@ -373,6 +373,19 @@
             android:textStyle="bold" />
 
         <Button
+            android:id="@+id/btnUseStandalone"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_button_secondary"
+            android:minHeight="46dp"
+            android:text="Use Phone Without PC (Standalone)"
+            android:textColor="#9FD3C7"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <Button
             android:id="@+id/btnPastePair"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

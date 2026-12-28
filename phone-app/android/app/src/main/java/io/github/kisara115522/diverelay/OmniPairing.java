@@ -39,6 +39,8 @@ public final class OmniPairing {
     private static final String KEY_SESSION_CODE = "sessionCode";
     private static final String KEY_LABEL = "label";
     private static final String KEY_ALT_BASES = "altBases";
+    private static final String KEY_STANDALONE_API_KEY = "standaloneApiKey";
+    private static final String KEY_STANDALONE_SETTINGS = "standaloneSettings";
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
 
     /** Fast connect timeout for private LAN IPs so firewalled or off-subnet addresses fail over quickly. */
@@ -398,9 +400,50 @@ public final class OmniPairing {
         catch (Exception e) { Log.w(TAG, "session code read failed", e); return ""; }
     }
 
+    public static String standaloneApiKey(Context context) {
+        try { return prefs(context).getString(KEY_STANDALONE_API_KEY, ""); }
+        catch (Exception e) { Log.w(TAG, "standalone API key read failed", e); return ""; }
+    }
+
+    public static void saveStandaloneApiKey(Context context, String apiKey) {
+        try {
+            String clean = apiKey == null ? "" : apiKey.trim();
+            SharedPreferences.Editor ed = prefs(context).edit();
+            if (clean.isEmpty()) ed.remove(KEY_STANDALONE_API_KEY);
+            else ed.putString(KEY_STANDALONE_API_KEY, clean);
+            ed.commit();
+        } catch (Exception e) {
+            Log.e(TAG, "standalone API key save failed", e);
+        }
+    }
+
+    public static String standaloneSettings(Context context) {
+        try { return prefs(context).getString(KEY_STANDALONE_SETTINGS, ""); }
+        catch (Exception e) { Log.w(TAG, "standalone settings read failed", e); return ""; }
+    }
+
+    public static void saveStandaloneSettings(Context context, String json) {
+        try {
+            String clean = json == null ? "" : json.trim();
+            SharedPreferences.Editor ed = prefs(context).edit();
+            if (clean.isEmpty()) ed.remove(KEY_STANDALONE_SETTINGS);
+            else ed.putString(KEY_STANDALONE_SETTINGS, clean);
+            ed.commit();
+        } catch (Exception e) {
+            Log.e(TAG, "standalone settings save failed", e);
+        }
+    }
+
     public static void clear(Context context) {
         try {
-            prefs(context).edit().clear().commit();
+            // Preserve standalone Gemini API key and standalone settings when unpairing a PC.
+            prefs(context).edit()
+                    .remove(KEY_TOKEN)
+                    .remove(KEY_BASE)
+                    .remove(KEY_SESSION_CODE)
+                    .remove(KEY_LABEL)
+                    .remove(KEY_ALT_BASES)
+                    .commit();
         } catch (Exception e) {
             Log.e(TAG, "token clear failed", e);
         }

@@ -31,6 +31,7 @@ interface CustomAutomationsPanelProps {
     pcBrowsers: InstalledBrowserOption[];
   }>;
   compact?: boolean;
+  phoneOnly?: boolean;
 }
 
 const STEP_KIND_OPTIONS: Array<{ value: CustomAutomationStepKind; label: string }> = [
@@ -111,7 +112,16 @@ export function CustomAutomationsPanel({
   onRunAutomation,
   onFetchBrowsers,
   compact = false,
+  phoneOnly = false,
 }: CustomAutomationsPanelProps) {
+  const stepKindOptions = phoneOnly
+    ? STEP_KIND_OPTIONS.filter((opt) => opt.value.startsWith('phone_') || opt.value === 'wait')
+    : STEP_KIND_OPTIONS;
+  const visiblePresets = phoneOnly
+    ? CUSTOM_AUTOMATION_PRESETS.filter((preset) =>
+        preset.steps.every((s) => s.kind.startsWith('phone_') || s.kind === 'wait'),
+      )
+    : CUSTOM_AUTOMATION_PRESETS;
   const fieldSizeClass = compact ? 'min-h-[38px] text-base sm:text-xs py-1.5' : 'text-xs py-1';
   const stepFieldsIndent = compact ? '' : 'pl-7';
   const [presetsOpen, setPresetsOpen] = useState(false);
@@ -447,7 +457,7 @@ export function CustomAutomationsPanel({
             </div>
           )}
           <div className="flex flex-wrap gap-1.5">
-            {CUSTOM_AUTOMATION_PRESETS.map((preset) => (
+            {visiblePresets.map((preset) => (
               <button
                 key={preset.name}
                 type="button"
@@ -548,7 +558,7 @@ export function CustomAutomationsPanel({
                       }}
                       className={`flex-1 min-w-0 bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-md px-2 ${fieldSizeClass} text-zinc-900 dark:text-zinc-100`}
                     >
-                      {STEP_KIND_OPTIONS.map((opt) => (
+                      {stepKindOptions.map((opt) => (
                         <option key={opt.value} value={opt.value} className="bg-white dark:bg-[#111114]">
                           {compact ? COMPACT_STEP_KIND_LABELS[opt.value] : opt.label}
                         </option>

@@ -1,3 +1,12 @@
+## OmniDesk MCP v2.0.22
+
+### Full Standalone Android Phone App (Optional PC Pairing), Modular Refactor, Code-Splitting & Android 0.5.22
+
+- **Full Standalone Android Phone App (`OmniDesk Phone 0.5.22`, PC pairing optional):** Bundles the code-split mobile web app inside the APK (served over virtual HTTPS origin `https://omnidesk.local/remote?standalone=1`) so OmniDesk Phone launches straight into phone-friendly Voice & Chat without requiring a PC. Stores your Gemini API key and standalone settings in Android Keystore (preserved when disconnecting a PC), supports direct Gemini Live Voice + Floating Voice Orb over other apps, direct Gemini REST chat with multi-step tool calling, 0ms offline Custom Actions and media/navigation commands, dynamic installed-browser detection (`Brave - Beta`), and 1-tap optional **Connect PC** / **Use Phone Without PC** switching.
+- **Architecture refactor & code-splitting:** Adds single-source version constants (`shared/version.ts` + `scripts/sync-version.mjs`), browser-safe shared phone observation and Android app/browser modules (`shared/phone-observation-core.ts`, `shared/android-apps.ts`), decomposed `runtime.ts` runners (`phone-shortcut-runner.ts`, `custom-automation-runner.ts`), extracted `PhonePairingCard` and `PhoneControlsDrawer` components, lazy-loaded `App.tsx` / `DesktopConsoleApp.tsx` routes and drawers (zero `> 500 kB` Vite chunks), and 5 new unit / UI smoke test suites.
+- **Updater feed & Android 0.5.22 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.22.exe`, and the release attaches `OmniDeskPhone-0.5.22-omni-release.apk` and `OmniDeskPhone-0.5.22-omni-debug.apk`.
+
+### Included from v2.0.21
 ## OmniDesk MCP v2.0.21
 
 ### Zero-Re-Pair Phone Session Recovery, Refresh/Revoke Throbber & Android 0.5.21

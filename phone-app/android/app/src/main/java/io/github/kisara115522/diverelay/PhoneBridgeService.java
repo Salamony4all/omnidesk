@@ -364,7 +364,10 @@ public class PhoneBridgeService extends Service {
                     PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
             notification = new Notification.Builder(this, CHANNEL)
                     .setContentTitle("OmniDesk phone bridge")
-                    .setContentText(relayWsConnected ? "Connected for background control" : "Waiting for paired PC")
+                    .setContentText(
+                            OmniPairing.token(this) == null || OmniPairing.token(this).isEmpty()
+                                    ? "Standalone phone control ready"
+                                    : (relayWsConnected ? "Connected for background control" : "Waiting for paired PC"))
                     .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                     .setContentIntent(speakIntent)
                     .addAction(new Notification.Action.Builder(

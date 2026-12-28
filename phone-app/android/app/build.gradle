@@ -8,8 +8,8 @@ android {
             minSdk 29
             testInstrumentationRunner "io.github.kisara115522.diverelay.LoginInstrument"
             targetSdk 36
-            versionCode 32
-            versionName '0.5.21-omni'
+            versionCode 33
+            versionName '0.5.22-omni'
         }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

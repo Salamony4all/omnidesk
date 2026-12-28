@@ -1,0 +1,3 @@
+export const OMNIDESK_APP_DEFAULT_VERSION = '2.0.22';
+export const OMNIDESK_ANDROID_VERSION = '0.5.22-omni';
+export const OMNIDESK_ANDROID_VERSION_CODE = 33;

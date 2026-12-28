@@ -39,7 +39,9 @@ jobs:
           npm test
 
       - name: Build frontend and Node MCP/HTTP backend bundles
-        run: npm run build
+        run: |
+          npm run build
+          node scripts/sync-android-web.mjs
 
       - name: Run server E2E tests
         run: npm run test:e2e
@@ -73,6 +75,10 @@ jobs:
           }
           $androidVersion = $verMatch.Groups[1].Value
           Write-Host "Building OmniDesk Phone $androidVersion..."
+
+          if (-not (Test-Path "phone-app/android/app/src/main/assets/www/index.html")) {
+            throw "Missing bundled standalone web assets at phone-app/android/app/src/main/assets/www/index.html"
+          }
 
           Push-Location phone-app/android
           try {
