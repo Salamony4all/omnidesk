@@ -41,6 +41,10 @@ public final class OmniPairing {
     private static final String KEY_ALT_BASES = "altBases";
     private static final String KEY_STANDALONE_API_KEY = "standaloneApiKey";
     private static final String KEY_STANDALONE_SETTINGS = "standaloneSettings";
+    private static final String KEY_STANDALONE_CHAT = "standaloneChatHistory";
+    private static final String KEY_PREFERRED_MODE = "preferredMode";
+    public static final String MODE_STANDALONE = "standalone";
+    public static final String MODE_PC = "pc";
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
 
     /** Fast connect timeout for private LAN IPs so firewalled or off-subnet addresses fail over quickly. */
@@ -389,10 +393,39 @@ public final class OmniPairing {
                     .putString(KEY_TOKEN, token)
                     .putString(KEY_SESSION_CODE, sessionCode == null ? "" : sessionCode)
                     .putString(KEY_LABEL, label == null ? "" : label)
+                    .putString(KEY_PREFERRED_MODE, MODE_PC)
                     .commit();
         } catch (Exception e) {
             Log.e(TAG, "token save failed", e);
         }
+    }
+
+    public static String preferredMode(Context context) {
+        try {
+            SharedPreferences p = prefs(context);
+            String mode = p.getString(KEY_PREFERRED_MODE, MODE_STANDALONE);
+            String t = p.getString(KEY_TOKEN, null);
+            String b = p.getString(KEY_BASE, null);
+            if (MODE_PC.equals(mode) && t != null && !t.trim().isEmpty() && b != null && !b.trim().isEmpty()) {
+                return MODE_PC;
+            }
+            return MODE_STANDALONE;
+        } catch (Exception e) {
+            return MODE_STANDALONE;
+        }
+    }
+
+    public static void setPreferredMode(Context context, String mode) {
+        try {
+            String normalized = MODE_PC.equalsIgnoreCase(mode) ? MODE_PC : MODE_STANDALONE;
+            prefs(context).edit().putString(KEY_PREFERRED_MODE, normalized).commit();
+        } catch (Exception e) {
+            Log.w(TAG, "preferred mode save failed", e);
+        }
+    }
+
+    public static boolean shouldAutoConnectPc(Context context) {
+        return MODE_PC.equals(preferredMode(context));
     }
 
     public static String sessionCode(Context context) {
@@ -434,15 +467,33 @@ public final class OmniPairing {
         }
     }
 
+    public static String standaloneChatHistory(Context context) {
+        try { return prefs(context).getString(KEY_STANDALONE_CHAT, ""); }
+        catch (Exception e) { Log.w(TAG, "standalone chat read failed", e); return ""; }
+    }
+
+    public static void saveStandaloneChatHistory(Context context, String json) {
+        try {
+            String clean = json == null ? "" : json.trim();
+            SharedPreferences.Editor ed = prefs(context).edit();
+            if (clean.isEmpty()) ed.remove(KEY_STANDALONE_CHAT);
+            else ed.putString(KEY_STANDALONE_CHAT, clean);
+            ed.commit();
+        } catch (Exception e) {
+            Log.e(TAG, "standalone chat save failed", e);
+        }
+    }
+
     public static void clear(Context context) {
         try {
-            // Preserve standalone Gemini API key and standalone settings when unpairing a PC.
+            // Preserve standalone Gemini API key, settings, and chat history when unpairing a PC.
             prefs(context).edit()
                     .remove(KEY_TOKEN)
                     .remove(KEY_BASE)
                     .remove(KEY_SESSION_CODE)
                     .remove(KEY_LABEL)
                     .remove(KEY_ALT_BASES)
+                    .putString(KEY_PREFERRED_MODE, MODE_STANDALONE)
                     .commit();
         } catch (Exception e) {
             Log.e(TAG, "token clear failed", e);

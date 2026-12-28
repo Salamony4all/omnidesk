@@ -32,9 +32,9 @@ const DESKTOP_APP_VERSION = (() => {
     const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
     return typeof parsed.version === 'string' && parsed.version.trim()
       ? parsed.version.trim()
-      : '2.0.21';
+      : '2.0.23';
   } catch {
-    return '2.0.21';
+    return '2.0.23';
   }
 })();
 

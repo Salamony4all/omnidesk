@@ -55,7 +55,7 @@ public class AutoControlService extends AccessibilityService {
     private static final int MAX_UI_NODES = 400;
     private static final int MAX_UI_DEPTH = 28;
 
-    private static AutoControlService instance;
+    private static volatile AutoControlService instance;
     private FloatingVoiceOrbOverlay voiceOverlay;
     private volatile CountDownLatch activeGestureLatch;
     private volatile boolean activeGestureCancelled;
@@ -160,6 +160,15 @@ public class AutoControlService extends AccessibilityService {
         overlay.showExecution(service.fallbackOverlayCallbacks, device, caption, running);
     }
 
+    public static void detachActivityCallbacks() {
+        AutoControlService service = instance;
+        if (service == null) return;
+        FloatingVoiceOrbOverlay overlay = service.voiceOverlay;
+        if (overlay != null) {
+            overlay.replaceCallbacks(service.fallbackOverlayCallbacks);
+        }
+    }
+
     public static void hideVoiceOverlay() {
         AutoControlService service = instance;
         if (service == null) return;
@@ -197,10 +206,15 @@ public class AutoControlService extends AccessibilityService {
     protected void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
-        // AccessibilityService is FGS-start-exempt; revive bridge automatically if paired and down.
+        OmniActivity.notifyAccessibilityStateChanged(true);
+        // Never call startForegroundService from a background AccessibilityService bind
+        // (Android 14-16 throws ForegroundServiceStartNotAllowedException in-process, which
+        // causes AccessibilityManagerService to mark the service as malfunctioning).
+        // Only start PhoneBridgeService when the UI is already resumed and PC auto-connect is active.
         try {
-            String token = OmniPairing.token(this);
-            if (token != null && !token.trim().isEmpty() && !BridgePrefs.running(this)) {
+            if (OmniActivity.isActivityResumed()
+                    && OmniPairing.shouldAutoConnectPc(this)
+                    && !PhoneBridgeService.isServiceRunning()) {
                 Intent bridgeIntent = new Intent(this, PhoneBridgeService.class);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(bridgeIntent);
@@ -208,19 +222,41 @@ public class AutoControlService extends AccessibilityService {
                     startService(bridgeIntent);
                 }
             }
-        } catch (Exception e) {
-            Log.w(TAG, "Unable to auto-start PhoneBridgeService from accessibility service", e);
+        } catch (Throwable t) {
+            Log.w(TAG, "Skipped optional PhoneBridgeService start on accessibility bind", t);
         }
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        cancelActiveGesture();
+        FloatingVoiceOrbOverlay overlay = voiceOverlay;
+        voiceOverlay = null;
+        if (overlay != null) {
+            overlay.hideImmediateSafe();
+        }
+        instance = null;
+        OmniActivity.notifyAccessibilityStateChanged(false);
+        return true;
+    }
+
+    @Override
+    public void onRebind(Intent intent) {
+        super.onRebind(intent);
+        instance = this;
+        OmniActivity.notifyAccessibilityStateChanged(true);
     }
 
     @Override
     public void onDestroy() {
         cancelActiveGesture();
-        if (voiceOverlay != null) {
-            voiceOverlay.hide();
-            voiceOverlay = null;
+        FloatingVoiceOrbOverlay overlay = voiceOverlay;
+        voiceOverlay = null;
+        if (overlay != null) {
+            overlay.hideImmediateSafe();
         }
         instance = null;
+        OmniActivity.notifyAccessibilityStateChanged(false);
         super.onDestroy();
     }
 

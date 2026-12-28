@@ -1,7 +1,6 @@
 package io.github.kisara115522.diverelay;
 
 import android.Manifest;
-import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -19,7 +18,6 @@ import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
-import android.util.DisplayMetrics;
 import android.util.Log;
 
 import org.json.JSONException;
@@ -74,9 +72,14 @@ public class PhoneBridgeService extends Service {
     public static final String ACTION_STOP_LIVE_VOICE = "io.github.kisara115522.diverelay.STOP_LIVE_VOICE";
 
     private static volatile boolean relayWsConnected;
+    private static volatile boolean serviceRunning;
 
     public static boolean isRelayWsConnected() {
         return relayWsConnected;
+    }
+
+    public static boolean isServiceRunning() {
+        return serviceRunning;
     }
 
     public static void requestRemoteAbortStatic(Context context, boolean hardStop) {
@@ -146,9 +149,16 @@ public class PhoneBridgeService extends Service {
                 liveVoiceCaption = "";
                 AutoControlService.cancelActiveGesture();
                 OmniActivity.requestStopFromOverlay(false);
-                requestRemoteAbortStatic(this, false);
-                startForegroundSafe();
-                return START_STICKY;
+                if (OmniPairing.shouldAutoConnectPc(this)) {
+                    requestRemoteAbortStatic(this, false);
+                    startForegroundSafe();
+                    releaseLocks();
+                    return START_NOT_STICKY;
+                }
+                stopForegroundSafe();
+                releaseLocks();
+                stopSelf();
+                return START_NOT_STICKY;
             }
             if (intent.hasExtra(EXTRA_LIVE_VOICE_ACTIVE)) {
                 liveVoiceActive = intent.getBooleanExtra(EXTRA_LIVE_VOICE_ACTIVE, false);
@@ -157,9 +167,30 @@ public class PhoneBridgeService extends Service {
                 isVoiceStateUpdateOnly = running;
             }
         }
-        startForegroundSafe();
+
+        boolean shouldStayForPc = OmniPairing.shouldAutoConnectPc(this);
+        if (!liveVoiceActive && !shouldStayForPc) {
+            // Standalone idle mode does not hold a ForegroundService, HTTP port, or WakeLocks.
+            stopForegroundSafe();
+            releaseLocks();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        if (!startForegroundSafe()) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        if (liveVoiceActive || shouldStayForPc) {
+            acquireLocks();
+        } else {
+            releaseLocks();
+        }
+
         if (!running) {
             running = true;
+            serviceRunning = true;
             BridgePrefs.setRunning(this, true);
             clients = Executors.newCachedThreadPool();
             scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -172,15 +203,42 @@ public class PhoneBridgeService extends Service {
                     .readTimeout(0, TimeUnit.MILLISECONDS)
                     .pingInterval(20, TimeUnit.SECONDS)
                     .build();
-            acquireLocks();
-            bindServerWithRetry();
-            registerNetworkCallback();
-            scheduleHeartbeat();
-            triggerRegisterAndWs();
-        } else if (!isVoiceStateUpdateOnly) {
+            if (shouldStayForPc) {
+                bindServerWithRetry();
+                registerNetworkCallback();
+                scheduleHeartbeat();
+                triggerRegisterAndWs();
+            }
+        } else if (!isVoiceStateUpdateOnly && shouldStayForPc) {
+            if (server == null || server.isClosed()) bindServerWithRetry();
             triggerRegisterAndWs();
         }
-        return START_STICKY;
+        return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        // Clean teardown when the user swipes OmniDesk Phone away from Recents so
+        // Android never leaves a crashed/restarting FGS sharing AutoControlService's process.
+        liveVoiceActive = false;
+        liveVoiceCaption = "";
+        AutoControlService.cancelActiveGesture();
+        AutoControlService.hideVoiceOverlay();
+        releaseLocks();
+        stopForegroundSafe();
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
+    }
+
+    private void stopForegroundSafe() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            } else {
+                stopForeground(true);
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private void bindServerWithRetry() {
@@ -308,7 +366,7 @@ public class PhoneBridgeService extends Service {
         startForegroundSafe();
     }
 
-    private void startForegroundSafe() {
+    private boolean startForegroundSafe() {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(CHANNEL, "Phone bridge", NotificationManager.IMPORTANCE_LOW);
@@ -365,7 +423,7 @@ public class PhoneBridgeService extends Service {
             notification = new Notification.Builder(this, CHANNEL)
                     .setContentTitle("OmniDesk phone bridge")
                     .setContentText(
-                            OmniPairing.token(this) == null || OmniPairing.token(this).isEmpty()
+                            !OmniPairing.shouldAutoConnectPc(this)
                                     ? "Standalone phone control ready"
                                     : (relayWsConnected ? "Connected for background control" : "Waiting for paired PC"))
                     .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
@@ -385,14 +443,15 @@ public class PhoneBridgeService extends Service {
                     | (hasMic ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0);
             try {
                 startForeground(NOTICE_ID, notification, fgsType);
-                return;
-            } catch (SecurityException e) {
+                return true;
+            } catch (Throwable e) {
                 Log.w(TAG, "specialUse|mic FGS rejected; falling back to specialUse", e);
                 try {
                     startForeground(NOTICE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-                    return;
-                } catch (Exception inner) {
+                    return true;
+                } catch (Throwable inner) {
                     Log.w(TAG, "specialUse FGS fallback failed", inner);
+                    return false;
                 }
             }
         }
@@ -402,15 +461,21 @@ public class PhoneBridgeService extends Service {
                         NOTICE_ID,
                         notification,
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-                return;
-            } catch (SecurityException e) {
+                return true;
+            } catch (Throwable e) {
                 Log.w(TAG, "microphone foreground service unavailable; falling back to dataSync", e);
             }
         }
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTICE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTICE_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTICE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(NOTICE_ID, notification);
+            }
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "Foreground service promotion failed cleanly", t);
+            return false;
         }
     }
 
@@ -612,295 +677,14 @@ public class PhoneBridgeService extends Service {
     }
 
     private JSONObject handleRequest(String method, String path, String body, String auth, boolean requireAuth) throws JSONException {
-        JSONObject response = new JSONObject();
-        try {
-            if (requireAuth && !authorized(auth)) {
-                response.put("ok", false);
-                response.put("status", 401);
-                response.put("error", "unauthorized");
-                return response;
-            }
-            if ("GET".equals(method) && path.equals("/status")) {
-                response.put("ok", true);
-                response.put("bridge", "on");
-                response.put("accessibility", AutoControlService.isEnabled());
-                response.put("wsConnected", relayWsConnected);
-                int[] realSize = AutoControlService.getRealDisplaySize(PhoneBridgeService.this);
-                response.put("width", realSize[0]);
-                response.put("height", realSize[1]);
-                PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-                response.put("screenOn", pm != null && pm.isInteractive());
-                KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
-                response.put("locked", km != null && km.isKeyguardLocked());
-                if (pm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    response.put("batteryOptimizationIgnored", pm.isIgnoringBatteryOptimizations(getPackageName()));
-                }
-                String activeApp = AutoControlService.activePackage();
-                if (activeApp != null) response.put("activeApp", activeApp);
-                if (AutoControlService.isEnabled()) {
-                    String launcherApp = AutoControlService.get().resolveHomeLauncherPackage();
-                    if (launcherApp != null) response.put("launcherApp", launcherApp);
-                }
-                response.put("address", "http://" + BridgePrefs.localAddress(PhoneBridgeService.this) + ":" + PORT);
-                response.put("port", PORT);
-                return response;
-            }
-            if ("GET".equals(method) && path.equals("/health")) {
-                response.put("ok", true);
-                response.put("accessibility", AutoControlService.isEnabled());
-                response.put("wsConnected", relayWsConnected);
-                return response;
-            }
-            if ("POST".equals(method) && path.equals("/stop")) {
-                AutoControlService.cancelActiveGesture();
-                response.put("ok", true);
-                response.put("result", "stopped");
-                return response;
-            }
-            if ("GET".equals(method) && path.equals("/ui")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                response.put("ok", true);
-                response.put("tree", AutoControlService.get().uiTree());
-                response.put("nodes", AutoControlService.get().uiNodes());
-                String active = AutoControlService.activePackage();
-                if (active != null) response.put("activeApp", active);
-                String launcherApp = AutoControlService.get().resolveHomeLauncherPackage();
-                if (launcherApp != null) response.put("launcherApp", launcherApp);
-                return response;
-            }
-            if ("GET".equals(method) && path.equals("/screenshot")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                return AutoControlService.get().captureScreenshotJson();
-            }
-            if ("GET".equals(method) && path.equals("/apps")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                response.put("ok", true);
-                response.put("apps", AutoControlService.get().listInstalledApps());
-                return response;
-            }
-            if ("GET".equals(method) && path.equals("/browsers")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                response.put("ok", true);
-                response.put("browsers", AutoControlService.get().listInstalledBrowsers());
-                return response;
-            }
-            if ("GET".equals(method) && path.equals("/clipboard")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                response.put("ok", true);
-                response.put("text", AutoControlService.get().readClipboard());
-                return response;
-            }
-
-            JSONObject params = body == null || body.isEmpty() ? new JSONObject() : new JSONObject(body);
-            if ("POST".equals(method) && path.equals("/clipboard")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                boolean ok = AutoControlService.get().writeClipboard(params.optString("text", ""));
-                response.put("ok", ok);
-                return response;
-            }
-            if ("POST".equals(method) && path.equals("/wake")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                String res = AutoControlService.get().wakeScreen();
-                boolean ok = "woke".equals(res) || "already_awake".equals(res);
-                response.put("ok", ok);
-                response.put("result", res);
-                if (!ok) {
-                    response.put("status", 500);
-                    response.put("error", res);
-                }
-                return response;
-            }
-            if ("POST".equals(method) && path.equals("/tap")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                if (!params.has("x") || !params.has("y")) {
-                    response.put("ok", false);
-                    response.put("status", 400);
-                    response.put("error", "x and y are required");
-                    return response;
-                }
-                float x = (float) params.optDouble("x", Double.NaN);
-                float y = (float) params.optDouble("y", Double.NaN);
-                if (Float.isNaN(x) || Float.isNaN(y)) {
-                    response.put("ok", false);
-                    response.put("status", 400);
-                    response.put("error", "x and y must be finite numbers");
-                    return response;
-                }
-                notifyExecOverlay("Tapping phone…", true);
-                String result = AutoControlService.get().tap(x, y);
-                boolean ok = "touched".equals(result);
-                notifyExecOverlay(ok ? "Tapped phone" : result, false);
-                response.put("ok", ok);
-                response.put("result", result);
-                if (!ok) {
-                    response.put("status", 422);
-                    response.put("error", result);
-                }
-                return response;
-            }
-            if ("POST".equals(method) && path.equals("/long_press")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                if (!params.has("x") || !params.has("y")) {
-                    response.put("ok", false);
-                    response.put("status", 400);
-                    response.put("error", "x and y are required");
-                    return response;
-                }
-                float x = (float) params.optDouble("x", 0);
-                float y = (float) params.optDouble("y", 0);
-                notifyExecOverlay("Long-pressing…", true);
-                String result = AutoControlService.get().longPress(x, y);
-                boolean ok = "touched".equals(result);
-                notifyExecOverlay(ok ? "Long-pressed" : result, false);
-                response.put("ok", ok);
-                response.put("result", result);
-                if (!ok) {
-                    response.put("status", 422);
-                    response.put("error", result);
-                }
-                return response;
-            }
-            if ("POST".equals(method) && path.equals("/swipe")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                if (!params.has("x") || !params.has("y")) {
-                    response.put("ok", false);
-                    response.put("status", 400);
-                    response.put("error", "x and y are required");
-                    return response;
-                }
-                float x1 = (float) params.optDouble("x", 0);
-                float y1 = (float) params.optDouble("y", 0);
-                float x2 = (float) params.optDouble("toX", params.optDouble("to_x", x1));
-                float y2 = (float) params.optDouble("toY", params.optDouble("to_y", y1));
-                int duration = params.optInt("durationMs", 280);
-                notifyExecOverlay("Swiping phone…", true);
-                String result = AutoControlService.get().swipe(x1, y1, x2, y2, duration);
-                boolean ok = "touched".equals(result);
-                notifyExecOverlay(ok ? "Swiped phone" : result, false);
-                response.put("ok", ok);
-                response.put("result", result);
-                if (!ok) {
-                    response.put("status", 422);
-                    response.put("error", result);
-                }
-                return response;
-            }
-            if ("POST".equals(method) && path.equals("/scroll")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                String dir = params.optString("direction", "down");
-                float x = (float) params.optDouble("x", 0);
-                float y = (float) params.optDouble("y", 0);
-                notifyExecOverlay("Scrolling " + dir + "…", true);
-                String result = AutoControlService.get().scroll(dir, x, y);
-                boolean ok = "scrolled".equals(result) || "touched".equals(result);
-                notifyExecOverlay(ok ? "Scrolled " + dir : result, false);
-                response.put("ok", ok);
-                response.put("result", result);
-                if (!ok) {
-                    response.put("status", 422);
-                    response.put("error", result);
-                }
-                return response;
-            }
-            if ("POST".equals(method) && path.equals("/type")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                String text = params.optString("text", "");
-                boolean pressEnter = params.optBoolean("press_enter", false);
-                boolean append = params.optBoolean("append", false);
-                notifyExecOverlay("Typing on phone…", true);
-                String result = AutoControlService.get().type(text, pressEnter, append);
-                boolean ok = "typed".equals(result);
-                notifyExecOverlay(ok ? "Typed on phone" : result, false);
-                response.put("ok", ok);
-                response.put("result", result);
-                if (!ok) {
-                    response.put("status", 422);
-                    response.put("error", result);
-                }
-                return response;
-            }
-            if ("POST".equals(method) && path.equals("/node_action")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                String action = params.optString("action", "");
-                String name = params.optString("name", "");
-                String className = params.optString("class_name", "");
-                int x = params.optInt("x", 0);
-                int y = params.optInt("y", 0);
-                String text = params.optString("text", "");
-                notifyExecOverlay((name.isEmpty() ? action : (action + " " + name)), true);
-                String result = AutoControlService.get().nodeAction(action, name, className, x, y, text);
-                boolean ok = "clicked".equals(result) || "long_clicked".equals(result)
-                        || "typed".equals(result) || "touched".equals(result);
-                notifyExecOverlay(ok ? (name.isEmpty() ? result : name) : result, false);
-                response.put("ok", ok);
-                response.put("result", result);
-                if (!ok) response.put("error", result);
-                return response;
-            }
-            if ("POST".equals(method) && path.equals("/key")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                String key = params.optString("key", "");
-                notifyExecOverlay("Pressing " + key, true);
-                String result = AutoControlService.get().globalKey(key);
-                boolean ok = "key_sent".equals(result);
-                notifyExecOverlay(ok ? "Pressed " + key : result, false);
-                response.put("ok", ok);
-                response.put("result", result);
-                if (!ok) response.put("error", result);
-                return response;
-            }
-            if ("POST".equals(method) && path.equals("/launch")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                String pkg = params.optString("package", "");
-                notifyExecOverlay("Opening " + pkg + "…", true);
-                String result = AutoControlService.get().launch(pkg);
-                boolean ok = "launched".equals(result) || "launched_unconfirmed".equals(result);
-                notifyExecOverlay(ok ? "Opened " + pkg : result, false);
-                response.put("ok", ok);
-                response.put("result", result);
-                response.put("confirmed", "launched".equals(result));
-                if (!ok) response.put("error", result);
-                return response;
-            }
-            if ("POST".equals(method) && path.equals("/open_url")) {
-                if (!AutoControlService.isEnabled()) return unavailable(response);
-                String url = params.optString("url", "");
-                String browser = params.optString("browser", params.optString("browser_package", "")).trim();
-                notifyExecOverlay(browser.isEmpty() ? "Opening link…" : "Opening link in " + browser + "…", true);
-                String result = AutoControlService.get().openUrl(url, browser);
-                boolean ok = result != null && result.startsWith("opened");
-                notifyExecOverlay(ok ? (browser.isEmpty() ? "Opened link" : "Opened in " + browser) : result, false);
-                response.put("ok", ok);
-                response.put("result", result);
-                if (!ok) response.put("error", result);
-                return response;
-            }
+        if (requireAuth && !authorized(auth)) {
+            JSONObject response = new JSONObject();
             response.put("ok", false);
-            response.put("status", 404);
-            response.put("error", "unknown endpoint");
-            return response;
-        } catch (JSONException e) {
-            response.put("ok", false);
-            response.put("status", 400);
-            response.put("error", "invalid JSON");
-            return response;
-        } catch (Exception e) {
-            response.put("ok", false);
-            response.put("status", 500);
-            response.put("error", String.valueOf(e.getMessage()));
+            response.put("status", 401);
+            response.put("error", "unauthorized");
             return response;
         }
-    }
-
-    private void notifyExecOverlay(String caption, boolean isRunning) {
-        AutoControlService.updateExecutionOverlay("phone", caption, isRunning, OmniActivity.isActivityResumed());
-    }
-
-    private JSONObject unavailable(JSONObject response) throws JSONException {
-        response.put("ok", false);
-        response.put("status", 503);
-        response.put("error", "accessibility service not enabled");
-        return response;
+        return LocalPhoneControlDispatcher.dispatch(this, method, path, body, relayWsConnected);
     }
 
     private boolean authorized(String auth) {
@@ -1000,6 +784,7 @@ public class PhoneBridgeService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        serviceRunning = false;
         relayWsConnected = false;
         BridgePrefs.setRunning(this, false);
         if (heartbeatTask != null) heartbeatTask.cancel(true);

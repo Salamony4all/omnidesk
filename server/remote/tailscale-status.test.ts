@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import type { TailscaleStatusInfo } from '../../shared/types.ts';
 import { RemotePairingManager } from './remote-pairing.ts';
@@ -76,8 +79,10 @@ test('parseTailscaleStatusJson handles Stopped state and malformed JSON graceful
   assert.equal(malformed.backendState, 'Unknown');
 });
 
-test('RemotePairingManager.getPublicState merges connected Tailscale IP into interfaces', async () => {
-  const manager = new RemotePairingManager({ bridgePort: 3841 });
+test('RemotePairingManager.getPublicState merges connected Tailscale IP into interfaces', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-ts-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const manager = new RemotePairingManager({ bridgePort: 3841, dataDir: dir });
   await manager.enable('100.92.14.7');
   manager.setBridgeStatus(true, null);
 

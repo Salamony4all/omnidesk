@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   GEMINI_LIVE_INPUT_SAMPLE_RATE,
   computeSpeechRms,
+  createSilentPcm16Base64,
   downsampleFloat32ToPcm16,
   int16ToBase64,
+  SpeakerEchoGate,
   VoiceActivityGate,
 } from './voice-audio.ts';
 
@@ -87,4 +89,53 @@ test('VoiceActivityGate rejects brief spikes, activates on sustained speech, and
   const ended = gate.update(0.01, 1450);
   assert.equal(ended.speaking, false);
   assert.equal(ended.justEnded, true);
+});
+
+test('createSilentPcm16Base64 emits exact zeroed PCM16 bytes', () => {
+  const b64 = createSilentPcm16Base64(160);
+  const buf = Buffer.from(b64, 'base64');
+  assert.equal(buf.byteLength, 320);
+  assert.ok(buf.every((b) => b === 0));
+});
+
+test('SpeakerEchoGate suppresses loudspeaker bleed and reverb tail while allowing sustained close-talk barge-in', () => {
+  const echo = new SpeakerEchoGate({ tailMs: 240, bargeInThreshold: 0.3, bargeInFrames: 3 });
+
+  // Outside playback: forward immediately
+  assert.deepEqual(echo.shouldForwardMicFrame({ micLevel: 0.08, aiPlaying: false, nowMs: 100 }), {
+    forward: true,
+    bargedIn: false,
+  });
+
+  // During AI playback: low/moderate speaker bleed is suppressed
+  assert.deepEqual(
+    echo.shouldForwardMicFrame({ micLevel: 0.18, aiPlaying: true, aiLevel: 0.2, nowMs: 200 }),
+    { forward: false, bargedIn: false },
+  );
+
+  // Reverb tail (within 240ms of AI stopping) stays suppressed
+  assert.deepEqual(
+    echo.shouldForwardMicFrame({ micLevel: 0.15, aiPlaying: false, nowMs: 380 }),
+    { forward: false, bargedIn: false },
+  );
+
+  // Once tail expires, normal mic sensitivity resumes
+  assert.deepEqual(
+    echo.shouldForwardMicFrame({ micLevel: 0.12, aiPlaying: false, nowMs: 500 }),
+    { forward: true, bargedIn: false },
+  );
+
+  // Sustained close-talk barge-in breaks through on frame 3
+  assert.deepEqual(
+    echo.shouldForwardMicFrame({ micLevel: 0.52, aiPlaying: true, aiLevel: 0.2, nowMs: 600 }),
+    { forward: false, bargedIn: false },
+  );
+  assert.deepEqual(
+    echo.shouldForwardMicFrame({ micLevel: 0.55, aiPlaying: true, aiLevel: 0.2, nowMs: 680 }),
+    { forward: false, bargedIn: false },
+  );
+  assert.deepEqual(
+    echo.shouldForwardMicFrame({ micLevel: 0.58, aiPlaying: true, aiLevel: 0.2, nowMs: 760 }),
+    { forward: true, bargedIn: true },
+  );
 });

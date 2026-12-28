@@ -1,8 +1,11 @@
 import { sanitizeCustomAutomations } from '../../shared/custom-automations.ts';
-import type { CustomAutomation } from '../../shared/types.ts';
+import type { ChatStreamItem, CustomAutomation } from '../../shared/types.ts';
 
 export const STANDALONE_API_KEY_STORAGE = 'omnidesk_standalone_gemini_key';
 export const STANDALONE_SETTINGS_STORAGE = 'omnidesk_standalone_settings';
+export const STANDALONE_CHAT_STORAGE = 'omnidesk_standalone_chat_v1';
+const MAX_STORED_MESSAGES = 50;
+const MAX_STORED_TEXT_CHARS = 4000;
 
 export interface StandalonePhoneSettings {
   chatModel: string;
@@ -25,6 +28,8 @@ interface StandaloneNativeBridge {
   saveStandaloneApiKey?: (key: string) => void;
   getStandaloneSettingsJson?: () => string;
   saveStandaloneSettingsJson?: (json: string) => void;
+  getStandaloneChatJson?: () => string;
+  saveStandaloneChatJson?: (json: string) => void;
 }
 
 function getNativeStandaloneBridge(): StandaloneNativeBridge | undefined {
@@ -59,9 +64,20 @@ export function loadStandaloneApiKey(): string {
   if (typeof native?.getStandaloneApiKey === 'function') {
     try {
       const value = native.getStandaloneApiKey();
-      if (typeof value === 'string') return value.trim();
+      const cleanNative = typeof value === 'string' ? value.trim() : '';
+      if (cleanNative) return cleanNative;
+      // One-time migration from legacy plaintext WebView localStorage into Android Keystore
+      if (typeof window !== 'undefined' && typeof native.saveStandaloneApiKey === 'function') {
+        const legacy = (window.localStorage.getItem(STANDALONE_API_KEY_STORAGE) ?? '').trim();
+        if (legacy) {
+          native.saveStandaloneApiKey(legacy);
+          window.localStorage.removeItem(STANDALONE_API_KEY_STORAGE);
+          return legacy;
+        }
+      }
+      return '';
     } catch {
-      // Fallback to localStorage below
+      return '';
     }
   }
   if (typeof window === 'undefined') return '';
@@ -79,8 +95,17 @@ export function saveStandaloneApiKey(key: string): void {
     try {
       native.saveStandaloneApiKey(clean);
     } catch {
-      // Fallback to localStorage below
+      // Ignore native bridge error; never persist plaintext secret into WebView localStorage
     }
+    if (typeof window !== 'undefined') {
+      try {
+        // Scrub any legacy plaintext copy from WebView localStorage when Android Keystore is available
+        window.localStorage.removeItem(STANDALONE_API_KEY_STORAGE);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return;
   }
   if (typeof window === 'undefined') return;
   try {
@@ -146,4 +171,88 @@ export function maskApiKey(key: string): string {
   if (!clean) return '';
   if (clean.length <= 8) return '••••';
   return `${clean.slice(0, 4)}…${clean.slice(-4)}`;
+}
+
+function sanitizeStandaloneMessages(raw: unknown): ChatStreamItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ChatStreamItem[] = [];
+  for (const item of raw.slice(-MAX_STORED_MESSAGES)) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<ChatStreamItem>;
+    if (typeof obj.id !== 'string' || !obj.id.trim()) continue;
+    const role = obj.role === 'user' || obj.role === 'assistant' || obj.role === 'system' ? obj.role : null;
+    if (!role) continue;
+    const text = typeof obj.text === 'string' ? obj.text.slice(0, MAX_STORED_TEXT_CHARS) : '';
+    const timestamp = typeof obj.timestamp === 'string' ? obj.timestamp : new Date().toISOString();
+    const clean: ChatStreamItem = { id: obj.id, role, text, timestamp };
+    if (obj.toolCall && typeof obj.toolCall === 'object' && typeof obj.toolCall.name === 'string') {
+      const status =
+        obj.toolCall.status === 'running' ||
+        obj.toolCall.status === 'completed' ||
+        obj.toolCall.status === 'blocked' ||
+        obj.toolCall.status === 'error'
+          ? obj.toolCall.status
+          : 'completed';
+      clean.toolCall = {
+        name: obj.toolCall.name.slice(0, 80),
+        args: {},
+        status,
+      };
+    }
+    if (clean.text.trim() || clean.toolCall) {
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+export function loadStandaloneMessages(): ChatStreamItem[] {
+  const native = getNativeStandaloneBridge();
+  if (typeof native?.getStandaloneChatJson === 'function') {
+    try {
+      const rawJson = native.getStandaloneChatJson();
+      if (rawJson && rawJson.trim()) {
+        return sanitizeStandaloneMessages(JSON.parse(rawJson));
+      }
+      return [];
+    } catch {
+      return [];
+    }
+  }
+  if (typeof window === 'undefined') return [];
+  try {
+    const rawJson = window.localStorage.getItem(STANDALONE_CHAT_STORAGE);
+    if (!rawJson || !rawJson.trim()) return [];
+    return sanitizeStandaloneMessages(JSON.parse(rawJson));
+  } catch {
+    return [];
+  }
+}
+
+export function saveStandaloneMessages(items: readonly ChatStreamItem[]): void {
+  const sanitized = sanitizeStandaloneMessages(items);
+  const serialized = sanitized.length > 0 ? JSON.stringify(sanitized) : '';
+  const native = getNativeStandaloneBridge();
+  if (typeof native?.saveStandaloneChatJson === 'function') {
+    try {
+      native.saveStandaloneChatJson(serialized);
+    } catch {
+      // Ignore native bridge error
+    }
+    return;
+  }
+  if (typeof window === 'undefined') return;
+  try {
+    if (serialized) {
+      window.localStorage.setItem(STANDALONE_CHAT_STORAGE, serialized);
+    } else {
+      window.localStorage.removeItem(STANDALONE_CHAT_STORAGE);
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function clearStandaloneMessages(): void {
+  saveStandaloneMessages([]);
 }

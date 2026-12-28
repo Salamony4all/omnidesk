@@ -15,8 +15,7 @@ public class BootReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        String token = OmniPairing.token(context);
-        if (token == null || token.trim().isEmpty()) {
+        if (!OmniPairing.shouldAutoConnectPc(context)) {
             return;
         }
         Intent service = new Intent(context, PhoneBridgeService.class);
@@ -26,7 +25,7 @@ public class BootReceiver extends BroadcastReceiver {
             } else {
                 context.startService(service);
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
             Log.w(TAG, "Unable to auto-start PhoneBridgeService from background", e);
         }
     }

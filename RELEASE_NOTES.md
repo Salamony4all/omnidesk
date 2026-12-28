@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.23
+
+### Smooth Minimal Standalone Phone UI/UX, In-Process Android Control, Echo-Gated Breathing-Room Live Voice & Android 0.5.23
+
+- **Zero-FGS in-process Android control & process-termination resilience (`OmniDesk Phone 0.5.23`):** Introduces `LocalPhoneControlDispatcher` so standalone phone control talks directly in-process to `AutoControlService` without idle ForegroundService, loopback TCP port, or WakeLock overhead. Survives Recents swipe-away (`onTaskRemoved`, live in-memory bridge state, `detachActivityCallbacks()`, and cold-start Accessibility rebind polling); eliminates overlapping cold-boot permission dialogs; and restores paired PC WebView `phone_bridge_request` relay fallback across Cloudflare Tunnel, Tailscale, and LAN while isolating standalone Keystore secrets strictly to `omnidesk.local`.
+- **Natural breathing-room Gemini Live Voice, echo gating & complete speech playback:** Combines Android hardware `AcousticEchoCanceler` + `NoiseSuppressor` with a playback-clock-driven `SpeakerEchoGate` (sending continuous zeroed PCM frames during AI speech while allowing close-talk barge-in), `START_SENSITIVITY_LOW` + `1100ms` VAD breathing room, `WHEN_IDLE` non-blocking tool scheduling, a `75ms` initial jitter cushion + `64-sample` fade-in ramp, normal-close playback draining, and desktop idle-timer speech hold so spoken replies never self-interrupt or clip.
+- **Smooth, minimal Standalone Phone UI/UX & full feature parity:** Adds standalone `run_steps` batching, Hybrid `delegate_phone_task` + automatic failure escalation, live mid-session `Hybrid` ↔ `Live Only` / model / custom-action sync (`StandaloneGeminiLiveSession.updateConfig`), persistent Keystore-migrated API key & sanitized chat history with **Clear Chat**, live sticky task throbber with human-friendly mobile step captions (`Reading phone screen…`, `Tapping "Play"…`), calm idle Stop / thumb-zone running Stop spinner with physical `POST /stop` gesture cancellation, lightweight inline Markdown + RTL/LTR formatting in phone chat, deduplicated desktop double-`Escape` handling, and an isolated dev-mode `0.0.0.0:3001` Phone Remote LAN/Tailscale bridge while keeping `server.ts` locked to `127.0.0.1`.
+- **Updater feed & Android 0.5.23 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.23.exe`, and the release attaches `OmniDeskPhone-0.5.23-omni-release.apk` and `OmniDeskPhone-0.5.23-omni-debug.apk`.
+
+### Included from v2.0.22
 ## OmniDesk MCP v2.0.22
 
 ### Full Standalone Android Phone App (Optional PC Pairing), Modular Refactor, Code-Splitting & Android 0.5.22

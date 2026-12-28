@@ -4,17 +4,31 @@ import type { CustomAutomation } from '../../shared/types.ts';
 import {
   clearRetainedLocalSnapshots,
   executeLocalPhoneAction,
+  executeStandalonePhoneTool,
   listLocalPhoneBrowsers,
   runLocalCustomAutomation,
+  stopLocalPhoneGesture,
   tryInstantLocalPhoneCommand,
   type StandaloneBridgeCaller,
 } from './standalone-phone-bridge.ts';
-import { runStandaloneGeminiChat } from './standalone-gemini-chat.ts';
+import {
+  clearStandaloneMessages,
+  loadStandaloneApiKey,
+  loadStandaloneMessages,
+  saveStandaloneApiKey,
+  saveStandaloneMessages,
+  STANDALONE_API_KEY_STORAGE,
+} from './standalone-storage.ts';
+import {
+  formatStandaloneToolRunningLabel,
+  runStandaloneGeminiChat,
+} from './standalone-gemini-chat.ts';
 import {
   buildStandaloneLiveAudioMessage,
   buildStandaloneLiveSetupMessage,
   buildStandaloneLiveToolResponseMessage,
   parseStandaloneLiveServerMessages,
+  StandaloneGeminiLiveSession,
 } from './standalone-gemini-live.ts';
 
 function createMockBridge(
@@ -224,17 +238,38 @@ test('runStandaloneGeminiChat guides setup when API key is empty and executes fu
 });
 
 test('standalone Gemini Live wire protocol builders and parser follow v1beta schema', () => {
-  const setup = buildStandaloneLiveSetupMessage({ model: 'gemini-4-live' }) as {
+  const setup = buildStandaloneLiveSetupMessage({ model: 'gemini-4-live', liveOnly: false }) as {
     setup: {
       model: string;
       generationConfig: { responseModalities: string[]; thinkingConfig?: unknown };
+      realtimeInputConfig?: {
+        automaticActivityDetection?: {
+          startOfSpeechSensitivity?: string;
+          endOfSpeechSensitivity?: string;
+          prefixPaddingMs?: number;
+          silenceDurationMs?: number;
+        };
+      };
+      contextWindowCompression?: { slidingWindow?: unknown };
       tools: Array<{ functionDeclarations: Array<{ behavior: string; name: string }> }>;
     };
   };
   assert.equal(setup.setup.model, 'models/gemini-4-live');
   assert.deepEqual(setup.setup.generationConfig.responseModalities, ['AUDIO']);
   assert.equal(setup.setup.generationConfig.thinkingConfig, undefined);
+  assert.equal(setup.setup.realtimeInputConfig?.automaticActivityDetection?.startOfSpeechSensitivity, 'START_SENSITIVITY_LOW');
+  assert.equal(setup.setup.realtimeInputConfig?.automaticActivityDetection?.endOfSpeechSensitivity, 'END_SENSITIVITY_LOW');
+  assert.equal(setup.setup.realtimeInputConfig?.automaticActivityDetection?.prefixPaddingMs, 300);
+  assert.equal(setup.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs, 1100);
+  assert.ok(setup.setup.contextWindowCompression?.slidingWindow !== undefined);
   assert.ok(setup.setup.tools[0].functionDeclarations.every((d) => d.behavior === 'NON_BLOCKING'));
+  assert.ok(setup.setup.tools[0].functionDeclarations.some((d) => d.name === 'run_steps'));
+  assert.ok(setup.setup.tools[0].functionDeclarations.some((d) => d.name === 'delegate_phone_task'));
+
+  const liveOnlySetup = buildStandaloneLiveSetupMessage({ model: 'gemini-4-live', liveOnly: true }) as {
+    setup: { tools: Array<{ functionDeclarations: Array<{ name: string }> }> };
+  };
+  assert.ok(!liveOnlySetup.setup.tools[0].functionDeclarations.some((d) => d.name === 'delegate_phone_task'));
 
   const audioMsg = buildStandaloneLiveAudioMessage('AQID') as {
     realtimeInput: { audio: { mimeType: string; data: string } };
@@ -244,8 +279,9 @@ test('standalone Gemini Live wire protocol builders and parser follow v1beta sch
 
   const toolResMsg = buildStandaloneLiveToolResponseMessage([
     { id: 'call_1', name: 'android_phone_action', response: { ok: true } },
-  ]) as { toolResponse: { functionResponses: Array<{ id: string; name: string }> } };
+  ]) as { toolResponse: { functionResponses: Array<{ id: string; name: string; scheduling: string }> } };
   assert.equal(toolResMsg.toolResponse.functionResponses[0].id, 'call_1');
+  assert.equal(toolResMsg.toolResponse.functionResponses[0].scheduling, 'WHEN_IDLE');
 
   const parsed = parseStandaloneLiveServerMessages(
     JSON.stringify({
@@ -267,4 +303,184 @@ test('standalone Gemini Live wire protocol builders and parser follow v1beta sch
   assert.ok(parsed.some((e) => e.type === 'outputTranscript' && e.text === 'Playing now'));
   assert.ok(parsed.some((e) => e.type === 'audio' && e.data === 'AAAA'));
   assert.ok(parsed.some((e) => e.type === 'toolCall' && e.calls[0].name === 'run_custom_automation'));
+});
+
+test('executeStandalonePhoneTool supports batched run_steps sequences', async () => {
+  const { caller, calls } = createMockBridge((path) => {
+    if (path === '/status') {
+      return { body: { ok: true, accessibility: true, width: 1080, height: 2400, screenOn: true } };
+    }
+    if (path === '/key') return { body: { ok: true, result: 'key_sent' } };
+    if (path === '/scroll') return { body: { ok: true, result: 'scrolled' } };
+    return { body: { ok: true } };
+  });
+
+  const batch = await executeStandalonePhoneTool(
+    'run_steps',
+    {
+      steps: [
+        { tool: 'android_phone_action', args: { action: 'key', key: 'HOME' } },
+        { tool: 'android_phone_action', args: { action: 'scroll', direction: 'left' } },
+      ],
+    },
+    [],
+    { caller },
+  );
+  assert.equal(batch.ok, true);
+  assert.equal(batch.response.executed, 2);
+  assert.equal(calls.filter((c) => c.path === '/key').length, 1);
+  assert.equal(calls.filter((c) => c.path === '/scroll').length, 1);
+});
+
+test('standalone storage isolates API key in native keystore and persists chat history', () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const ls = new Map<string, string>();
+  let nativeKey = '';
+  let nativeChat = '';
+
+  // Seed legacy plaintext key in localStorage to verify one-time migration & scrub
+  ls.set(STANDALONE_API_KEY_STORAGE, 'AIzaLegacyPlaintext');
+  (globalThis as { window?: unknown }).window = {
+    localStorage: {
+      getItem: (k: string) => ls.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        ls.set(k, v);
+      },
+      removeItem: (k: string) => {
+        ls.delete(k);
+      },
+    },
+    OmniPhoneLiveNative: {
+      getStandaloneApiKey: () => nativeKey,
+      saveStandaloneApiKey: (k: string) => {
+        nativeKey = k;
+      },
+      getStandaloneChatJson: () => nativeChat,
+      saveStandaloneChatJson: (json: string) => {
+        nativeChat = json;
+      },
+    },
+  };
+
+  try {
+    // Migration moves legacy key to Keystore and deletes localStorage copy
+    assert.equal(loadStandaloneApiKey(), 'AIzaLegacyPlaintext');
+    assert.equal(nativeKey, 'AIzaLegacyPlaintext');
+    assert.equal(ls.has(STANDALONE_API_KEY_STORAGE), false);
+
+    // Saving a new key never writes plaintext into localStorage
+    saveStandaloneApiKey('AIzaNewKey9999');
+    assert.equal(nativeKey, 'AIzaNewKey9999');
+    assert.equal(ls.has(STANDALONE_API_KEY_STORAGE), false);
+
+    // Chat history round-trips through native storage and clears cleanly
+    saveStandaloneMessages([
+      { id: 'm1', role: 'user', text: 'Play music', timestamp: '2026-12-28T00:00:00.000Z' },
+      { id: 'm2', role: 'assistant', text: 'Playing now.', timestamp: '2026-12-28T00:00:01.000Z' },
+    ]);
+    assert.equal(loadStandaloneMessages().length, 2);
+    clearStandaloneMessages();
+    assert.equal(loadStandaloneMessages().length, 0);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      (globalThis as { window?: unknown }).window = prevWindow;
+    }
+  }
+});
+
+test('stopLocalPhoneGesture dispatches POST /stop and tool captions stay human-friendly', () => {
+  const { caller, calls } = createMockBridge(() => ({ body: { ok: true, result: 'stopped' } }));
+  const res = stopLocalPhoneGesture(caller);
+  assert.equal(res.ok, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, '/stop');
+  assert.equal(calls[0].method, 'POST');
+
+  assert.equal(formatStandaloneToolRunningLabel('android_phone_screen'), 'Reading phone screen…');
+  assert.equal(
+    formatStandaloneToolRunningLabel('android_phone_action', { action: 'tap', label: 'Play' }),
+    'Tapping "Play"…',
+  );
+  assert.equal(
+    formatStandaloneToolRunningLabel('android_phone_action', { action: 'scroll', direction: 'down' }),
+    'Scrolling down…',
+  );
+  assert.equal(
+    formatStandaloneToolRunningLabel('android_phone_action', { action: 'launch_app', package_name: 'Spotify' }),
+    'Opening Spotify…',
+  );
+  assert.equal(
+    formatStandaloneToolRunningLabel('run_custom_automation', { name: 'YT Music' }),
+    'Running YT Music…',
+  );
+  assert.equal(formatStandaloneToolRunningLabel('run_steps'), 'Running phone steps…');
+  assert.equal(formatStandaloneToolRunningLabel('delegate_phone_task'), 'Completing phone task…');
+});
+
+test('StandaloneGeminiLiveSession.updateConfig updates liveOnly, chatModel, and customAutomations mid-session', () => {
+  const prevWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+  class FakeWebSocket {
+    static OPEN = 1;
+    readyState = 1;
+    binaryType = 'arraybuffer';
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+    send() {}
+    close() {
+      this.readyState = 3;
+    }
+  }
+  (globalThis as { WebSocket?: unknown }).WebSocket = FakeWebSocket;
+  try {
+    const session = new StandaloneGeminiLiveSession({
+      apiKey: 'AIzaTest',
+      model: 'gemini-4-live',
+      chatModel: 'gemini-2.5-flash',
+      liveOnly: true,
+      customAutomations: [],
+      callbacks: {
+        onReady() {},
+        onAudio() {},
+        onInputTranscript() {},
+        onOutputTranscript() {},
+        onInterrupted() {},
+        onToolStatus() {},
+        onError() {},
+        onClose() {},
+      },
+    });
+    const nextAutos: CustomAutomation[] = [
+      {
+        id: 'a1',
+        name: 'Play Music',
+        enabled: true,
+        triggers: ['music'],
+        steps: [{ id: 's1', kind: 'phone_media', value: 'play_pause' }],
+      },
+    ];
+    session.updateConfig({
+      chatModel: 'gemini-2.5-pro',
+      liveOnly: false,
+      customAutomations: nextAutos,
+    });
+    const internal = session as unknown as {
+      chatModel: string;
+      liveOnly: boolean;
+      customAutomations: readonly CustomAutomation[];
+    };
+    assert.equal(internal.chatModel, 'gemini-2.5-pro');
+    assert.equal(internal.liveOnly, false);
+    assert.equal(internal.customAutomations.length, 1);
+    session.close();
+  } finally {
+    if (prevWebSocket === undefined) {
+      delete (globalThis as { WebSocket?: unknown }).WebSocket;
+    } else {
+      (globalThis as { WebSocket?: unknown }).WebSocket = prevWebSocket;
+    }
+  }
 });

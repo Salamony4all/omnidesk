@@ -81,6 +81,91 @@ export function int16ToBase64(pcm16: Int16Array): string {
   return btoa(binary);
 }
 
+/**
+ * Generates a silent 16-bit PCM base64 frame so echo-gated or muted mic ticks
+ * preserve continuous stream timing without sending loudspeaker bleed to VAD.
+ */
+export function createSilentPcm16Base64(sampleCount = 1600): string {
+  const safeCount = Math.max(1, Math.min(16_000, Math.round(sampleCount)));
+  return int16ToBase64(new Int16Array(safeCount));
+}
+
+export interface SpeakerEchoGateOptions {
+  /** Keep gating briefly after AI playback stops to absorb room/speaker reverb. Default 240ms. */
+  tailMs?: number;
+  /** Minimum close-talk RMS level required to barge in over active AI speech. Default 0.30. */
+  bargeInThreshold?: number;
+  /** Consecutive loud frames required to confirm real user barge-in. Default 3. */
+  bargeInFrames?: number;
+}
+
+/**
+ * Playback-clock-aware acoustic echo gate.
+ * Suppresses loudspeaker bleed into the microphone while AI speech is actively
+ * playing (plus a short reverb tail), while still letting sustained close-talk
+ * human barge-in break through immediately.
+ */
+export class SpeakerEchoGate {
+  private readonly tailMs: number;
+  private readonly bargeInThreshold: number;
+  private readonly bargeInFrames: number;
+  private lastAiAudioAtMs = 0;
+  private bargeInCount = 0;
+  private bargedIn = false;
+
+  constructor(options: SpeakerEchoGateOptions = {}) {
+    this.tailMs = Math.max(0, Math.round(options.tailMs ?? 240));
+    this.bargeInThreshold = options.bargeInThreshold ?? 0.3;
+    this.bargeInFrames = Math.max(1, Math.round(options.bargeInFrames ?? 3));
+  }
+
+  reset(): void {
+    this.lastAiAudioAtMs = 0;
+    this.bargeInCount = 0;
+    this.bargedIn = false;
+  }
+
+  shouldForwardMicFrame(params: {
+    micLevel: number;
+    aiPlaying: boolean;
+    aiLevel?: number;
+    nowMs: number;
+  }): { forward: boolean; bargedIn: boolean } {
+    const mic = Math.max(0, Math.min(1, Number.isFinite(params.micLevel) ? params.micLevel : 0));
+    const ai = Math.max(0, Math.min(1, Number.isFinite(params.aiLevel ?? 0) ? (params.aiLevel ?? 0) : 0));
+
+    if (params.aiPlaying) {
+      this.lastAiAudioAtMs = params.nowMs;
+    }
+
+    const inEchoWindow =
+      params.aiPlaying || (this.lastAiAudioAtMs > 0 && params.nowMs - this.lastAiAudioAtMs < this.tailMs);
+
+    if (!inEchoWindow) {
+      this.bargeInCount = 0;
+      this.bargedIn = false;
+      return { forward: true, bargedIn: false };
+    }
+
+    if (this.bargedIn) {
+      return { forward: true, bargedIn: true };
+    }
+
+    const threshold = Math.max(this.bargeInThreshold, Math.min(0.85, ai * 1.35));
+    if (mic >= threshold) {
+      this.bargeInCount += 1;
+      if (this.bargeInCount >= this.bargeInFrames) {
+        this.bargedIn = true;
+        return { forward: true, bargedIn: true };
+      }
+    } else {
+      this.bargeInCount = 0;
+    }
+
+    return { forward: false, bargedIn: false };
+  }
+}
+
 export interface VoiceActivityGateOptions {
   /** Minimum absolute RMS level (0..1) required to trigger speech onset. Default 0.085. */
   minThreshold?: number;

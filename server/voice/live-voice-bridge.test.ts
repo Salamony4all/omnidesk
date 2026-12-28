@@ -398,7 +398,7 @@ test('resolveLiveSessionModel migrates legacy gemini-3.8-live and connects in fa
   ]);
 });
 
-test('batched tool calls send single INTERRUPT response, forward desktop screenshots, and sync mid-session PC/Phone switches via sendContextUpdate', async (t) => {
+test('batched tool calls send single WHEN_IDLE response, forward desktop screenshots, and sync mid-session PC/Phone switches via sendContextUpdate', async (t) => {
   const arbiter = new PriorityArbiter('confirm_risky', 'direct');
   const runtimeEmitter = new EventEmitter();
   const sentClient: Array<Record<string, unknown>> = [];
@@ -503,7 +503,7 @@ test('batched tool calls send single INTERRUPT response, forward desktop screens
   assert.equal(contextUpdates.length, 2);
   assert.match(String(contextUpdates[1].systemInstruction), /ACTIVE TARGET IS PHONE/);
 
-  // Batched tool call sends a single functionResponses array with INTERRUPT scheduling and forwards JPEG frame
+  // Batched tool call sends a single functionResponses array with WHEN_IDLE scheduling and forwards JPEG frame
   invoke({
     toolCall: {
       functionCalls: [
@@ -516,9 +516,52 @@ test('batched tool calls send single INTERRUPT response, forward desktop screens
 
   assert.equal(toolPayloads.length, 1, 'Batched toolCall should send one combined sendToolResponse');
   assert.equal(toolPayloads[0].functionResponses.length, 2);
-  assert.equal(toolPayloads[0].functionResponses[0].scheduling, 'INTERRUPT');
-  assert.equal(toolPayloads[0].functionResponses[1].scheduling, 'INTERRUPT');
+  assert.equal(toolPayloads[0].functionResponses[0].scheduling, 'WHEN_IDLE');
+  assert.equal(toolPayloads[0].functionResponses[1].scheduling, 'WHEN_IDLE');
   assert.deepEqual(videoFrames, [{ data: 'AAAA', mimeType: 'image/jpeg' }]);
+});
+
+test('Live session config uses breathing-room VAD (LOW sensitivity + 1100ms silence)', async (t) => {
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    send() {},
+    close() {
+      this.readyState = 3;
+      socket.emit('close');
+    },
+  });
+  t.after(() => socket.close());
+  let capturedConfig: any = null;
+  const runtime = {
+    arbiter,
+    getSettings: () => ({
+      voice: { liveModel: 'gemini-4-live', idleTimeoutSec: 60, liveToolControl: true },
+    }),
+    windowsDriver: { getRuntimeMode: () => 'unix-host', hasNativeCaptureProvider: () => false },
+    pushSystemMessage() {},
+    pushVoiceTranscript() {},
+  } as unknown as OmniDeskRuntime;
+  const ai = {
+    live: {
+      connect: async ({ config }: any) => {
+        capturedConfig = config;
+        return {
+          close() {},
+          sendToolResponse() {},
+          sendRealtimeInput() {},
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai);
+  const vad = capturedConfig?.realtimeInputConfig?.automaticActivityDetection;
+  assert.equal(vad?.startOfSpeechSensitivity, 'START_SENSITIVITY_LOW');
+  assert.equal(vad?.endOfSpeechSensitivity, 'END_SENSITIVITY_LOW');
+  assert.equal(vad?.prefixPaddingMs, 300);
+  assert.equal(vad?.silenceDurationMs, 1100);
 });
 
 test('live voice exposes non-blocking hybrid delegation tools and streams sub-step progress labels for both PC and Phone', async (t) => {

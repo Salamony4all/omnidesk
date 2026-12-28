@@ -578,6 +578,15 @@ export function useVoice({
     const float32 = new Float32Array(pcm16.length);
     for (let i = 0; i < pcm16.length; i++) float32[i] = pcm16[i] / 32768;
 
+    const startingFresh = nextStartTimeRef.current <= ctx.currentTime + 0.005;
+    if (startingFresh) {
+      // Gentle 64-sample (~2.6ms) onset ramp avoids DAC click on utterance start
+      const fadeSamples = Math.min(64, float32.length);
+      for (let i = 0; i < fadeSamples; i++) {
+        float32[i] *= i / fadeSamples;
+      }
+    }
+
     const buffer = ctx.createBuffer(1, float32.length, 24000);
     buffer.getChannelData(0).set(float32);
     const source = ctx.createBufferSource();
@@ -586,7 +595,8 @@ export function useVoice({
 
     playingSourcesRef.current.add(source);
     source.onended = () => playingSourcesRef.current.delete(source);
-    const startAt = Math.max(ctx.currentTime, nextStartTimeRef.current);
+    // Add 75ms initial jitter cushion when starting from silence or recovering from stall
+    const startAt = startingFresh ? ctx.currentTime + 0.075 : nextStartTimeRef.current;
     source.start(startAt);
     nextStartTimeRef.current = startAt + buffer.duration;
   }, []);
@@ -612,6 +622,17 @@ export function useVoice({
     // Screen-only sessions end via the server's idle timer (no frame changes), not mic silence.
     countdownTimerRef.current = setInterval(() => {
       if (generation !== micGeneration.current) return;
+      // Never cut off idle timer while Gemini Live is still speaking queued audio
+      const aiStillSpeaking = Boolean(
+        playingSourcesRef.current.size > 0 &&
+          outputAudioCtxRef.current &&
+          outputAudioCtxRef.current.currentTime < nextStartTimeRef.current,
+      );
+      if (aiStillSpeaking) {
+        remainingRef.current = idleTimeoutRef.current;
+        setIdleRemainingSec(idleTimeoutRef.current);
+        return;
+      }
       remainingRef.current--;
       if (remainingRef.current <= 0) {
         disableVoice();

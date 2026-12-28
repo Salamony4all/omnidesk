@@ -508,6 +508,7 @@ export function buildLiveSystemInstruction(
     'Execute tasks immediately without asking unnecessary confirmation prompts. ' +
     'Be concise, fluid, and technical. For Home-screen app icons or browser shortcuts (e.g. Brave/Chrome PWA links like "YT Music"), tap using android_phone_action(action="tap", label=..., element_id=..., snapshot_id=...) from android_phone_screen, or use open_url("https://...", browser="brave") for known web links. For media playback, use direct keys: MEDIA_PLAY_PAUSE/MEDIA_PLAY/MEDIA_PAUSE/MEDIA_NEXT/MEDIA_PREVIOUS/MEDIA_STOP/VOLUME_MUTE on Phone or desktop_action(action="hotkey", keys="MediaPlayPause"|"MediaNextTrack"|"MediaPreviousTrack"|"MediaStop"|"VolumeMute"|"VolumeUp"|"VolumeDown") on PC. ' +
     failureGuidance +
+    'Speak with calm, natural pacing and complete each spoken sentence cleanly — do not rush, trail off, or repeat partial filler phrases while waiting for tool results. ' +
     'Speak your replies out loud unless spoken audio output is muted by the user. If muted, continue executing actions and answering normally via text transcript. Yield silently to MCP hosts.'
   );
 }
@@ -1173,7 +1174,7 @@ export async function attachLiveVoiceSession(
         .map((call) => ({
           id: call.id || `live_${Date.now()}`,
           name: call.name!,
-          scheduling: FunctionResponseScheduling.INTERRUPT,
+          scheduling: FunctionResponseScheduling.WHEN_IDLE,
           response: {
             ok: false,
             error: 'Live control is off. No action was taken.',
@@ -1226,7 +1227,7 @@ export async function attachLiveVoiceSession(
             functionResponses.push({
               id: callId,
               name: toolName,
-              scheduling: FunctionResponseScheduling.INTERRUPT,
+              scheduling: FunctionResponseScheduling.WHEN_IDLE,
               response: {
                 ok: false,
                 error: 'Live control is off. No action was taken.',
@@ -1473,7 +1474,7 @@ export async function attachLiveVoiceSession(
             functionResponses.push({
               id: callId,
               name: toolName,
-              scheduling: FunctionResponseScheduling.INTERRUPT,
+              scheduling: FunctionResponseScheduling.WHEN_IDLE,
               response: escalatedResponse ?? {
                 ok: isOk,
                 ...(errorText ? { error: errorText } : {}),
@@ -1505,7 +1506,7 @@ export async function attachLiveVoiceSession(
             functionResponses.push({
               id: callId,
               name: toolName,
-              scheduling: FunctionResponseScheduling.INTERRUPT,
+              scheduling: FunctionResponseScheduling.WHEN_IDLE,
               response: escalatedResponse ?? { ok: false, error: message },
             });
           } finally {
@@ -1536,13 +1537,14 @@ export async function attachLiveVoiceSession(
         responseModalities: [Modality.AUDIO],
         inputAudioTranscription: {},
         outputAudioTranscription: {},
-        // Responsive speech onset for phone & desktop mics while avoiding mid-sentence cutoffs.
+        // Give users natural ~1.1s breathing room mid-thought and prevent breaths/taps
+        // or speaker bleed from prematurely cutting off turns or interrupting AI speech.
         realtimeInputConfig: {
           automaticActivityDetection: {
-            startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+            startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
             endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
-            prefixPaddingMs: 200,
-            silenceDurationMs: 600,
+            prefixPaddingMs: 300,
+            silenceDurationMs: 1100,
           },
         },
         contextWindowCompression: {

@@ -121,6 +121,11 @@ export function clearRetainedLocalSnapshots(): void {
   lastSnapshot = null;
 }
 
+export function stopLocalPhoneGesture(caller?: StandaloneBridgeCaller): { ok: boolean } {
+  const res = callLocalPhoneBridge('/stop', 'POST', {}, caller);
+  return { ok: res.ok };
+}
+
 function defaultBridgeCaller(): StandaloneBridgeCaller | undefined {
   if (typeof window === 'undefined') return undefined;
   return (window as Window & { OmniPhoneBridge?: StandaloneBridgeCaller }).OmniPhoneBridge;
@@ -1129,6 +1134,60 @@ export async function executeStandalonePhoneTool(
       ok: res.ok,
       summary: res.summary,
       response: { ...res },
+    };
+  }
+
+  if (name === 'run_steps') {
+    const rawSteps = Array.isArray(args.steps) ? args.steps : [];
+    const steps = rawSteps.slice(0, 32).filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'));
+    if (steps.length === 0) {
+      return {
+        ok: false,
+        summary: 'No steps provided',
+        response: { ok: false, error: 'run_steps requires at least one step.' },
+      };
+    }
+    const stopOnError = args.stop_on_error !== false;
+    const stepSummaries: Array<{ index: number; tool: string; ok: boolean; summary: string }> = [];
+    let latestShotBase64: string | undefined;
+    let latestShotMime: string | undefined;
+    let allOk = true;
+    for (let i = 0; i < steps.length; i += 1) {
+      options?.signal?.throwIfAborted();
+      const step = steps[i];
+      const tool = String(step.tool ?? '').trim();
+      const stepArgs = step.args && typeof step.args === 'object' ? (step.args as Record<string, unknown>) : {};
+      if (tool === 'wait') {
+        const ms = Math.min(Math.max(Math.round(Number(stepArgs.wait_ms ?? step.delay_ms ?? 400)), 50), 15_000);
+        await defaultWaitMs(ms, options?.signal);
+        stepSummaries.push({ index: i + 1, tool: 'wait', ok: true, summary: `Waited ${ms}ms` });
+        continue;
+      }
+      const res = await executeStandalonePhoneTool(tool, stepArgs, automations, options);
+      if (res.screenshotBase64) {
+        latestShotBase64 = res.screenshotBase64;
+        latestShotMime = res.screenshotMimeType;
+      }
+      stepSummaries.push({ index: i + 1, tool, ok: res.ok, summary: res.summary });
+      if (!res.ok) {
+        allOk = false;
+        if (stopOnError) break;
+      }
+      if (typeof step.delay_ms === 'number' && step.delay_ms > 0) {
+        await defaultWaitMs(Math.min(5000, step.delay_ms), options?.signal);
+      }
+    }
+    const summary = stepSummaries.map((s) => s.summary).join(' → ');
+    return {
+      ok: allOk,
+      summary: summary || 'Completed steps',
+      response: {
+        ok: allOk,
+        executed: stepSummaries.length,
+        total: steps.length,
+        steps: stepSummaries,
+      },
+      ...(latestShotBase64 ? { screenshotBase64: latestShotBase64, screenshotMimeType: latestShotMime } : {}),
     };
   }
 

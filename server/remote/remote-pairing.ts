@@ -332,9 +332,11 @@ export class RemotePairingManager extends EventEmitter {
   }
 
   /** Drop a saved host that is no longer reachable, such as a stopped Cloudflare tunnel. */
-  dropUnavailableSelectedHost(interfaces: RemoteLanInterface[]): void {
+  dropUnavailableSelectedHost(interfaces: RemoteLanInterface[], hasTailscaleInfo = false): void {
     if (!this.selectedHost) return;
     if (interfaces.some((item) => item.address === this.selectedHost)) return;
+    // Preserve a user-selected Tailscale IP during calls that omit live Tailscale telemetry
+    if (!hasTailscaleInfo && isTailscaleIpv4(this.selectedHost)) return;
     this.selectedHost = '';
     this.qrSvgCache = null;
     this.persistState();
@@ -838,7 +840,7 @@ export class RemotePairingManager extends EventEmitter {
         // Ignore malformed tunnel URL
       }
     }
-    this.dropUnavailableSelectedHost(interfaces);
+    this.dropUnavailableSelectedHost(interfaces, Boolean(tailscale));
     const active = this.getActiveChallenge();
 
     let hostUrl = '';

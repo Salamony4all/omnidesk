@@ -34,7 +34,7 @@
                 android:id="@+id/subtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Phone Remote"
+                android:text="Standalone Phone · Optional PC Link"
                 android:textColor="#9FB3AF"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -58,7 +58,7 @@
         android:id="@+id/statusText"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Scan the PC pairing QR to begin."
+        android:text="Standalone Phone ready · PC pairing optional."
         android:textColor="#D7E3E0"
         android:textSize="14sp"
         android:textStyle="bold" />

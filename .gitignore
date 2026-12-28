@@ -2,6 +2,7 @@ node_modules/
 build/
 dist/
 dist-server/
+dev-dist/
 release/
 desktop/node_modules/
 desktop/dist-electron/

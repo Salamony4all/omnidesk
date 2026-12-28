@@ -199,8 +199,22 @@ public final class FloatingVoiceOrbOverlay {
         });
     }
 
+    public void replaceCallbacks(Callbacks nextCallbacks) {
+        if (nextCallbacks != null) {
+            this.callbacks = nextCallbacks;
+        }
+    }
+
     public void hide() {
         mainHandler.post(this::hideOnMain);
+    }
+
+    public void hideImmediateSafe() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            hideOnMain();
+        } else {
+            mainHandler.post(this::hideOnMain);
+        }
     }
 
     private void showOnMain(

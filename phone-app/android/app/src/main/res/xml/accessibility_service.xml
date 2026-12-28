@@ -9,4 +9,4 @@
     android:canRequestFilterKeyEvents="false"
     android:canRequestTouchExplorationMode="false"
     android:notificationTimeout="100"
-    android:settingsActivity="io.github.kisara115522.diverelay.BridgeActivity" />
+    android:settingsActivity="io.github.kisara115522.diverelay.OmniActivity" />

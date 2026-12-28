@@ -2,18 +2,25 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ControlTarget, ControlTargetState, CustomAutomation } from '../../shared/types.ts';
 import {
   computeSpeechRms,
+  createSilentPcm16Base64,
   downsampleFloat32ToPcm16,
   GEMINI_LIVE_INPUT_SAMPLE_RATE,
   int16ToBase64,
+  SpeakerEchoGate,
   VoiceActivityGate,
 } from '../../shared/voice-audio.ts';
 import { formatPhoneVoiceOrbCaption } from '../../shared/remote-ui-utils.ts';
 import { StandaloneGeminiLiveSession } from '../lib/standalone-gemini-live.ts';
 
+const SILENT_PCM16_FRAME = createSilentPcm16Base64(1600);
+const PLAYBACK_JITTER_BUFFER_SEC = 0.075;
+
 export interface StandaloneLiveVoiceOptions {
   enabled: boolean;
   apiKey: string;
   liveModel: string;
+  chatModel?: string;
+  liveOnly?: boolean;
   customAutomations: CustomAutomation[];
   onTranscriptMessage?: (role: 'user' | 'assistant', text: string) => void;
   onToolMessage?: (name: string, status: 'completed' | 'error', text: string) => void;
@@ -53,6 +60,8 @@ export interface NativePhoneHost {
   saveStandaloneApiKey?: (key: string) => void;
   getStandaloneSettingsJson?: () => string;
   saveStandaloneSettingsJson?: (json: string) => void;
+  getStandaloneChatJson?: () => string;
+  saveStandaloneChatJson?: (json: string) => void;
   isPcPaired?: () => boolean;
   openStandaloneMode?: () => void;
   onSessionUpdated?: (token: string, sessionCode: string) => void;
@@ -120,11 +129,14 @@ export function usePhoneLiveVoice({
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const silentGainRef = useRef<GainNode | null>(null);
   const playingRef = useRef(new Set<AudioBufferSourceNode>());
+  const aiEnergyTimelineRef = useRef<Array<{ startSec: number; endSec: number; rms: number }>>([]);
   const nextStartRef = useRef(0);
   const userLevelRef = useRef(0);
   const aiLevelRef = useRef(0);
   const levelTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const vadGateRef = useRef(new VoiceActivityGate({ minThreshold: 0.09, onsetFrames: 2, hangoverMs: 1300 }));
+  const echoGateRef = useRef(new SpeakerEchoGate({ tailMs: 240, bargeInThreshold: 0.3, bargeInFrames: 3 }));
+  const drainTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const preRollRef = useRef<string[]>([]);
   const startLiveRef = useRef<() => Promise<void>>(async () => {});
   const intentionalStopRef = useRef(false);
@@ -169,6 +181,10 @@ export function usePhoneLiveVoice({
   );
 
   const stopPlayback = useCallback(() => {
+    if (drainTimerRef.current) {
+      clearTimeout(drainTimerRef.current);
+      drainTimerRef.current = null;
+    }
     for (const source of playingRef.current) {
       try {
         source.stop();
@@ -177,6 +193,7 @@ export function usePhoneLiveVoice({
       }
     }
     playingRef.current.clear();
+    aiEnergyTimelineRef.current = [];
     nextStartRef.current = 0;
     aiLevelRef.current = 0;
   }, []);
@@ -220,13 +237,29 @@ export function usePhoneLiveVoice({
     userLevelRef.current = 0;
     preRollRef.current = [];
     vadGateRef.current.reset();
+    echoGateRef.current.reset();
     setSpeechDetected(false);
   }, []);
 
   const ensureLevelTimer = useCallback(() => {
     if (levelTimerRef.current) return;
     levelTimerRef.current = setInterval(() => {
-      aiLevelRef.current *= 0.72;
+      const ctx = outputCtxRef.current;
+      if (ctx && aiEnergyTimelineRef.current.length > 0 && !aiMutedRef.current) {
+        const now = ctx.currentTime;
+        // Prune finished playback windows and drive AI level from true speaker clock
+        while (aiEnergyTimelineRef.current.length > 0 && aiEnergyTimelineRef.current[0].endSec <= now) {
+          aiEnergyTimelineRef.current.shift();
+        }
+        const activeChunk = aiEnergyTimelineRef.current.find((c) => c.startSec <= now && c.endSec > now);
+        if (activeChunk) {
+          aiLevelRef.current = Math.max(aiLevelRef.current * 0.45, activeChunk.rms);
+        } else {
+          aiLevelRef.current *= 0.72;
+        }
+      } else {
+        aiLevelRef.current *= 0.72;
+      }
       userLevelRef.current *= 0.84;
       publishLevels();
     }, 75);
@@ -254,38 +287,73 @@ export function usePhoneLiveVoice({
     }
   }, []);
 
-  const handlePcm16Frame = useCallback((encoded: string, rawLevel: number) => {
-    const level = Number.isFinite(rawLevel) ? Math.max(0, Math.min(1, rawLevel)) : 0;
-    userLevelRef.current = Math.max(userLevelRef.current * 0.5, level);
+  const handlePcm16Frame = useCallback(
+    (encoded: string, rawLevel: number) => {
+      const level = Number.isFinite(rawLevel) ? Math.max(0, Math.min(1, rawLevel)) : 0;
+      const aiPlaying = Boolean(
+        !aiMutedRef.current &&
+          outputCtxRef.current &&
+          playingRef.current.size > 0 &&
+          outputCtxRef.current.currentTime < nextStartRef.current,
+      );
 
-    const vad = vadGateRef.current.update(level, Date.now());
-    if (vad.justActivated) {
-      setSpeechDetected(true);
-      // Direct speech-to-orb activation when hands-free is armed and socket is idle
-      if (handsFreeRef.current && !activeRef.current && !connectingRef.current) {
-        void startLiveRef.current();
+      const echo = echoGateRef.current.shouldForwardMicFrame({
+        micLevel: level,
+        aiPlaying,
+        aiLevel: aiLevelRef.current,
+        nowMs: Date.now(),
+      });
+
+      if (!echo.forward) {
+        // Keep stream timing continuous with silence instead of leaking speaker echo into VAD
+        const sa = standaloneSessionRef.current;
+        if (activeRef.current && sa) {
+          sa.sendAudio(SILENT_PCM16_FRAME);
+        } else {
+          const socket = wsRef.current;
+          if (activeRef.current && socket && socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ audio: SILENT_PCM16_FRAME }));
+          }
+        }
+        return;
       }
-    } else if (vad.justEnded) {
-      setSpeechDetected(false);
-    }
 
-    const sa = standaloneSessionRef.current;
-    if (activeRef.current && sa) {
-      sa.sendAudio(encoded);
-      return;
-    }
-
-    const socket = wsRef.current;
-    if (activeRef.current && socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ audio: encoded }));
-    } else if (handsFreeRef.current || connectingRef.current) {
-      // Keep short rolling pre-roll buffer so opening syllables aren't clipped while socket connects
-      preRollRef.current.push(encoded);
-      if (preRollRef.current.length > PRE_ROLL_MAX_CHUNKS) {
-        preRollRef.current.shift();
+      if (echo.bargedIn && aiPlaying) {
+        stopPlayback();
       }
-    }
-  }, []);
+
+      userLevelRef.current = Math.max(userLevelRef.current * 0.5, level);
+
+      const vad = vadGateRef.current.update(level, Date.now());
+      if (vad.justActivated) {
+        setSpeechDetected(true);
+        // Direct speech-to-orb activation when hands-free is armed and socket is idle
+        if (handsFreeRef.current && !activeRef.current && !connectingRef.current) {
+          void startLiveRef.current();
+        }
+      } else if (vad.justEnded) {
+        setSpeechDetected(false);
+      }
+
+      const sa = standaloneSessionRef.current;
+      if (activeRef.current && sa) {
+        sa.sendAudio(encoded);
+        return;
+      }
+
+      const socket = wsRef.current;
+      if (activeRef.current && socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ audio: encoded }));
+      } else if (handsFreeRef.current || connectingRef.current) {
+        // Keep short rolling pre-roll buffer so opening syllables aren't clipped while socket connects
+        preRollRef.current.push(encoded);
+        if (preRollRef.current.length > PRE_ROLL_MAX_CHUNKS) {
+          preRollRef.current.shift();
+        }
+      }
+    },
+    [stopPlayback],
+  );
 
   const ensureMicPipeline = useCallback(async () => {
     const nativeHost = getNativePhoneHost();
@@ -381,7 +449,7 @@ export function usePhoneLiveVoice({
   }, [ensureLevelTimer, handlePcm16Frame]);
 
   const stop = useCallback(
-    (quiet = false, keepHandsFree = false) => {
+    (quiet = false, keepHandsFree = false, drainPlayback = false) => {
       generationRef.current += 1;
       intentionalStopRef.current = !keepHandsFree;
       if (reconnectTimerRef.current) {
@@ -395,12 +463,33 @@ export function usePhoneLiveVoice({
       setConnecting(false);
       setTranscript('');
       setToolHint(null);
-      stopPlayback();
       closeSocketOnly();
+      const outCtx = outputCtxRef.current;
+      const remainingSec =
+        drainPlayback && !aiMutedRef.current && outCtx && playingRef.current.size > 0
+          ? Math.max(0, nextStartRef.current - outCtx.currentTime)
+          : 0;
+      if (remainingSec > 0.02) {
+        const waitMs = Math.min(10_000, Math.ceil(remainingSec * 1000) + 120);
+        if (drainTimerRef.current) clearTimeout(drainTimerRef.current);
+        drainTimerRef.current = setTimeout(() => {
+          drainTimerRef.current = null;
+          stopPlayback();
+          if (!keepHandsFree && !activeRef.current) {
+            stopCapture();
+          }
+          stopLevelTimerIfIdle();
+          publishLevels();
+        }, waitMs);
+      } else {
+        stopPlayback();
+        if (!keepHandsFree) {
+          stopCapture();
+        }
+      }
       if (!keepHandsFree) {
         handsFreeRef.current = false;
         setHandsFree(false);
-        stopCapture();
       }
       stopLevelTimerIfIdle();
       publishLevels();
@@ -413,8 +502,12 @@ export function usePhoneLiveVoice({
 
   const playAiAudio = useCallback((base64Audio: string) => {
     const samples = pcm16Base64ToFloat32(base64Audio);
-    aiLevelRef.current = Math.max(aiLevelRef.current, computeSpeechRms(samples));
+    const chunkRms = computeSpeechRms(samples);
     if (aiMutedRef.current) return;
+    if (drainTimerRef.current) {
+      clearTimeout(drainTimerRef.current);
+      drainTimerRef.current = null;
+    }
     if (!outputCtxRef.current) {
       const AudioCtxCtor =
         window.AudioContext ||
@@ -423,6 +516,16 @@ export function usePhoneLiveVoice({
     }
     const ctx = outputCtxRef.current;
     if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+
+    const startingFresh = nextStartRef.current <= ctx.currentTime + 0.005;
+    if (startingFresh) {
+      // Soft 64-sample (~2.6ms) onset ramp avoids DAC pops in Android WebView
+      const fadeSamples = Math.min(64, samples.length);
+      for (let i = 0; i < fadeSamples; i += 1) {
+        samples[i] *= i / fadeSamples;
+      }
+    }
+
     const buffer = ctx.createBuffer(1, samples.length, 24000);
     buffer.getChannelData(0).set(samples);
     const source = ctx.createBufferSource();
@@ -430,9 +533,18 @@ export function usePhoneLiveVoice({
     source.connect(ctx.destination);
     playingRef.current.add(source);
     source.onended = () => playingRef.current.delete(source);
-    const startAt = Math.max(ctx.currentTime, nextStartRef.current);
+    // 75ms initial jitter buffer absorbs WebSocket packet variance so speech never stutters
+    const startAt = startingFresh ? ctx.currentTime + PLAYBACK_JITTER_BUFFER_SEC : nextStartRef.current;
     source.start(startAt);
     nextStartRef.current = startAt + buffer.duration;
+    aiEnergyTimelineRef.current.push({
+      startSec: startAt,
+      endSec: startAt + buffer.duration,
+      rms: chunkRms,
+    });
+    if (aiEnergyTimelineRef.current.length > 180) {
+      aiEnergyTimelineRef.current.shift();
+    }
   }, []);
 
   const start = useCallback(async () => {
@@ -479,6 +591,8 @@ export function usePhoneLiveVoice({
         const session = new StandaloneGeminiLiveSession({
           apiKey: saOpts.apiKey,
           model: saOpts.liveModel || 'gemini-4-live',
+          chatModel: saOpts.chatModel,
+          liveOnly: saOpts.liveOnly,
           customAutomations: saOpts.customAutomations,
           callbacks: {
             onReady: () => {
@@ -527,7 +641,7 @@ export function usePhoneLiveVoice({
             onClose: () => {
               if (standaloneSessionRef.current !== session) return;
               standaloneSessionRef.current = null;
-              stop(false, handsFreeRef.current);
+              stop(false, handsFreeRef.current, true);
             },
           },
         });
@@ -663,7 +777,7 @@ export function usePhoneLiveVoice({
         if (wsRef.current !== socket) return;
         const normalClose = ev.code === 1000 || ev.code === 1008;
         if (!normalClose && scheduleAutoReconnect(`close_${ev.code}`)) return;
-        stop(false, handsFreeRef.current);
+        stop(false, handsFreeRef.current, normalClose);
       };
 
       ensureLevelTimer();
@@ -739,6 +853,15 @@ export function usePhoneLiveVoice({
       void enableHandsFree();
     }
   }, [enabled, enableHandsFree, stop]);
+
+  useEffect(() => {
+    if (!standalone?.enabled) return;
+    standaloneSessionRef.current?.updateConfig({
+      chatModel: standalone.chatModel,
+      liveOnly: standalone.liveOnly,
+      customAutomations: standalone.customAutomations,
+    });
+  }, [standalone?.enabled, standalone?.chatModel, standalone?.liveOnly, standalone?.customAutomations]);
 
   useEffect(() => {
     pushNativeVoiceState(active, connecting, aiMuted, activeTarget, toolHint, transcript);

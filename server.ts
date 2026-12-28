@@ -77,7 +77,7 @@ export async function startOmniDeskServer(options?: {
 }): Promise<RunningOmniDeskServer> {
   const isDesktop = process.env.OMNIDESK_DESKTOP === '1' || process.env.OMNIDESK_PACKAGED === '1';
   const port = options?.port ?? Number(process.env.PORT || (isDesktop ? 3840 : 3000));
-  const host = options?.host ?? (isDesktop ? '127.0.0.1' : '0.0.0.0');
+  const host = options?.host ?? (process.env.HOST || process.env.OMNIDESK_HOST || '127.0.0.1');
 
   const app = express();
   app.disable('x-powered-by');
@@ -93,14 +93,16 @@ export async function startOmniDeskServer(options?: {
       : port === 0
         ? 0
         : port + 1;
+  let boundMainPort = port;
   const remotePairing = new RemotePairingManager({
-      bridgePort: isDesktop || isProd ? remoteBridgePort : port,
+      bridgePort: remoteBridgePort,
       dataDir: process.env.OMNIDESK_DATA_DIR ?? path.resolve(process.cwd(), 'data'),
     });
   const remoteBridge = new RemoteBridgeServer({
     runtime,
     pairing: remotePairing,
     distDir,
+    getDevOrigin: () => (!isProd && boundMainPort > 0 ? `http://127.0.0.1:${boundMainPort}` : null),
   });
   const mainRemoteLiveVoiceHub = new RemoteLiveVoiceHub({
     runtime,
@@ -698,11 +700,7 @@ export async function startOmniDeskServer(options?: {
     try {
       const preferredHost = typeof req.body?.host === 'string' ? req.body.host : undefined;
       const autoTunnel = req.body?.autoTunnel === true;
-      if (isDesktop || isProd) {
-        await remoteBridge.start();
-      } else {
-        remotePairing.setBridgeStatus(true, null);
-      }
+      await remoteBridge.start();
       await remotePairing.enable(preferredHost);
       maybeAutoStartTunnel(autoTunnel);
       const state = await getRemoteAdminState(req, true);
@@ -807,11 +805,7 @@ export async function startOmniDeskServer(options?: {
 
   app.post('/api/remote-admin/tunnel/start', async (req: Request, res: Response) => {
     try {
-      if (isDesktop || isProd) {
-        await remoteBridge.start();
-      } else {
-        remotePairing.setBridgeStatus(true, null);
-      }
+      await remoteBridge.start();
       if (!remotePairing.isEnabled()) {
         await remotePairing.enable();
       }
@@ -1108,6 +1102,10 @@ export async function startOmniDeskServer(options?: {
     };
     const onListening = () => {
       httpServer.off('error', onError);
+      const addr = httpServer.address();
+      if (addr && typeof addr === 'object' && addr.port > 0) {
+        boundMainPort = addr.port;
+      }
       resolve();
     };
     httpServer.once('error', onError);

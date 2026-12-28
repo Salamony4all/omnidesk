@@ -73,18 +73,23 @@ import { PhoneControlsDrawer } from './phone/PhoneControlsDrawer.tsx';
 import { usePhoneLiveVoice, type NativePhoneHost } from '../hooks/usePhoneLiveVoice.ts';
 import { upsertLiveAction } from '../../shared/action-stream.ts';
 import {
+  clearStandaloneMessages,
   loadStandaloneApiKey,
+  loadStandaloneMessages,
   loadStandaloneSettings,
   maskApiKey,
   saveStandaloneApiKey,
+  saveStandaloneMessages,
   saveStandaloneSettings,
   type StandalonePhoneSettings,
 } from '../lib/standalone-storage.ts';
+import { detectTextDirection } from '../../shared/composer-utils.ts';
 import {
   executeLocalPhoneAction,
   getLocalPhoneStatus,
   listLocalPhoneBrowsers,
   runLocalCustomAutomation,
+  stopLocalPhoneGesture,
 } from '../lib/standalone-phone-bridge.ts';
 import {
   fetchStandaloneGoogleModels,
@@ -218,7 +223,90 @@ function syncNativeSession(nextToken: string | null, nextCode?: string | null): 
 function detectInitialStandaloneMode(): boolean {
   if (typeof window === 'undefined') return false;
   if (window.location.hostname === 'omnidesk.local') return true;
-  return new URLSearchParams(window.location.search).get('standalone') === '1';
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('standalone') === '1') return true;
+  // Standalone-first inside the native Android shell unless paired or exchanging a QR token
+  const host = window as Window & {
+    OmniPhoneLiveNative?: NativePhoneHost;
+    __omnideskNativeSession?: { token?: string };
+  };
+  if (host.OmniPhoneLiveNative && !params.get('pair') && !host.__omnideskNativeSession?.token) {
+    return true;
+  }
+  return false;
+}
+
+function renderPhoneInlineFormatting(line: string, keyPrefix: string) {
+  const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return tokens.map((token, idx) => {
+    if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+      return (
+        <strong key={`${keyPrefix}-${idx}`} className="font-semibold text-zinc-950 dark:text-white">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (token.startsWith('`') && token.endsWith('`') && token.length > 2) {
+      return (
+        <code
+          key={`${keyPrefix}-${idx}`}
+          dir="ltr"
+          className="font-mono text-[12px] px-1 py-0.5 rounded bg-zinc-100 dark:bg-white/[0.08] text-zinc-800 dark:text-zinc-200"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    }
+    return <span key={`${keyPrefix}-${idx}`}>{token}</span>;
+  });
+}
+
+function PhoneFormattedText({ text }: { text: string }) {
+  const blocks = text.split(/(```[\s\S]*?```)/g);
+  return (
+    <div className="space-y-1.5 text-sm leading-relaxed break-words">
+      {blocks.map((block, bIdx) => {
+        if (block.startsWith('```') && block.endsWith('```')) {
+          const inner = block.slice(3, -3).replace(/^[a-zA-Z0-9_-]+\n/, '');
+          return (
+            <pre
+              key={`code-${bIdx}`}
+              dir="ltr"
+              className="text-xs font-mono text-left bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200/80 dark:border-white/[0.08] rounded-xl p-2.5 overflow-x-auto text-zinc-800 dark:text-zinc-200"
+            >
+              {inner.trim()}
+            </pre>
+          );
+        }
+        const lines = block.split('\n');
+        return (
+          <div key={`txt-${bIdx}`} className="space-y-1">
+            {lines.map((rawLine, lIdx) => {
+              const trimmed = rawLine.trim();
+              if (!trimmed) return <div key={`sp-${lIdx}`} className="h-1" />;
+              const lineDir = detectTextDirection(trimmed);
+              const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+              if (bulletMatch) {
+                return (
+                  <div key={`li-${lIdx}`} dir={lineDir} className="flex items-start gap-1.5 text-start">
+                    <span className="text-zinc-400 select-none">•</span>
+                    <span className="flex-1 [unicode-bidi:plaintext]">
+                      {renderPhoneInlineFormatting(bulletMatch[1], `li-${bIdx}-${lIdx}`)}
+                    </span>
+                  </div>
+                );
+              }
+              return (
+                <p key={`p-${lIdx}`} dir={lineDir} className="whitespace-pre-wrap text-start [unicode-bidi:plaintext]">
+                  {renderPhoneInlineFormatting(rawLine, `p-${bIdx}-${lIdx}`)}
+                </p>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 export function PhoneRemoteView() {
@@ -229,10 +317,13 @@ export function PhoneRemoteView() {
   const [standaloneSettings, setStandaloneSettings] = useState<StandalonePhoneSettings>(() =>
     loadStandaloneSettings(),
   );
-  const [standaloneMessages, setStandaloneMessages] = useState<ChatStreamItem[]>([]);
+  const [standaloneMessages, setStandaloneMessages] = useState<ChatStreamItem[]>(() =>
+    loadStandaloneMessages(),
+  );
   const [standaloneKeyBusy, setStandaloneKeyBusy] = useState(false);
   const [standaloneKeyFeedback, setStandaloneKeyFeedback] = useState<string | null>(null);
   const [standaloneBridgeReady, setStandaloneBridgeReady] = useState<boolean | null>(null);
+  const [standaloneRunningLabel, setStandaloneRunningLabel] = useState<string | null>(null);
   const standaloneAbortRef = useRef<AbortController | null>(null);
   const standaloneModeRef = useRef<boolean>(standaloneMode);
   standaloneModeRef.current = standaloneMode;
@@ -881,6 +972,60 @@ export function PhoneRemoteView() {
     // Immediately probe phone bridge readiness once the WebSocket relay channel is open
     void refreshPhoneBridgeStatus();
   }, [authToken, wsConnected, refreshPhoneBridgeStatus]);
+
+  useEffect(() => {
+    saveStandaloneMessages(standaloneMessages);
+  }, [standaloneMessages]);
+
+  const handleClearStandaloneChat = useCallback(() => {
+    clearStandaloneMessages();
+    setStandaloneMessages([]);
+  }, []);
+
+  useEffect(() => {
+    if (!standaloneMode || authToken) return;
+    let cancelled = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const checkBridge = async () => {
+      if (cancelled) return;
+      await refreshPhoneBridgeStatus();
+      const nativeHost = getNativePhoneHost();
+      const listed = Boolean(nativeHost?.isAccessibilityListed?.());
+      const running = Boolean(nativeHost?.isAccessibilityRunning?.());
+      // During cold start after process termination, Android can take 1-3s to bind Accessibility
+      if (listed && !running && attempts < 7 && !cancelled) {
+        attempts += 1;
+        timer = setTimeout(() => void checkBridge(), 500);
+      }
+    };
+    void checkBridge();
+
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [standaloneMode, authToken, refreshPhoneBridgeStatus]);
+
+  useEffect(() => {
+    const host = window as Window & {
+      omnideskOnAccessibilityChanged?: (connected: boolean) => void;
+    };
+    const onChanged = (connected: boolean) => {
+      setStandaloneBridgeReady(Boolean(connected));
+      setNativeResumeTick((n) => n + 1);
+      if (tokenRef.current || standaloneModeRef.current) {
+        void refreshPhoneBridgeStatus();
+      }
+    };
+    host.omnideskOnAccessibilityChanged = onChanged;
+    return () => {
+      if (host.omnideskOnAccessibilityChanged === onChanged) {
+        delete host.omnideskOnAccessibilityChanged;
+      }
+    };
+  }, [refreshPhoneBridgeStatus]);
 
   useEffect(() => {
     const host = window as Window & { omnideskOnNativeResume?: () => void };
@@ -1937,6 +2082,7 @@ export function PhoneRemoteView() {
       };
       const priorHistory = standaloneMessages;
       setStandaloneMessages((prev) => [...prev.slice(-79), userItem]);
+      setStandaloneRunningLabel('Thinking…');
       const controller = new AbortController();
       standaloneAbortRef.current = controller;
       try {
@@ -1949,7 +2095,10 @@ export function PhoneRemoteView() {
           includeScreenshot: standaloneSettings.includeScreenshotInChat,
           signal: controller.signal,
           onToolEvent: (ev) => {
-            if (ev.status === 'running') return;
+            if (ev.status === 'running') {
+              setStandaloneRunningLabel(ev.summary);
+              return;
+            }
             setStandaloneMessages((prev) => [
               ...prev.slice(-79),
               {
@@ -1964,6 +2113,7 @@ export function PhoneRemoteView() {
                 },
               },
             ]);
+            setStandaloneRunningLabel('Finishing…');
           },
         });
         if (!result.ok && result.error && result.error !== 'Stopped') {
@@ -1984,6 +2134,7 @@ export function PhoneRemoteView() {
         if (standaloneAbortRef.current === controller) {
           standaloneAbortRef.current = null;
         }
+        setStandaloneRunningLabel(null);
         setSendingPrompt(false);
       }
       return;
@@ -2012,6 +2163,8 @@ export function PhoneRemoteView() {
     if (isStandalone) {
       standaloneAbortRef.current?.abort();
       standaloneAbortRef.current = null;
+      stopLocalPhoneGesture();
+      setStandaloneRunningLabel(null);
       setSendingPrompt(false);
       phoneLive.stop(false, phoneLive.handsFree);
       return;
@@ -2188,8 +2341,8 @@ export function PhoneRemoteView() {
     ? standaloneSettings.customAutomations
     : (boot?.customAutomations ?? []);
   const enabledAutomations = savedAutomations.filter((a) => a.enabled);
-  const liveAutoDelegate = isStandalone ? true : boot?.liveAutoDelegate !== false;
-  const liveOnly = !isStandalone && !liveAutoDelegate;
+  const liveAutoDelegate = isStandalone ? !standaloneSettings.liveOnly : boot?.liveAutoDelegate !== false;
+  const liveOnly = !liveAutoDelegate;
 
   const showQuickFeedback = useCallback((text: string) => {
     setMediaFeedback(text);
@@ -2236,6 +2389,12 @@ export function PhoneRemoteView() {
   const handleToggleRemoteAutoDelegate = useCallback(
     async (nextVal: boolean) => {
       setActionError(null);
+      if (standaloneModeRef.current && !tokenRef.current) {
+        setStandaloneSettings((prev) =>
+          saveStandaloneSettings({ ...prev, liveOnly: !nextVal }),
+        );
+        return;
+      }
       try {
         const res = await remoteFetch('/api/remote/automations', {
           method: 'PUT',
@@ -2278,10 +2437,15 @@ export function PhoneRemoteView() {
         if (!auto) {
           return { ok: false, message: 'Custom action not found.' };
         }
-        const res = await runLocalCustomAutomation(auto);
-        showQuickFeedback(res.summary);
-        if (!res.ok) setActionError(res.summary);
-        return { ok: res.ok, message: res.summary };
+        setStandaloneRunningLabel(`Running ${auto.name}…`);
+        try {
+          const res = await runLocalCustomAutomation(auto);
+          showQuickFeedback(res.summary);
+          if (!res.ok) setActionError(res.summary);
+          return { ok: res.ok, message: res.summary };
+        } finally {
+          setStandaloneRunningLabel(null);
+        }
       }
       try {
         const res = await remoteFetch(`/api/remote/automations/${encodeURIComponent(id)}/run`, {
@@ -2466,6 +2630,8 @@ export function PhoneRemoteView() {
           enabled: true,
           apiKey: standaloneApiKey,
           liveModel: standaloneSettings.liveModel,
+          chatModel: standaloneSettings.chatModel,
+          liveOnly: standaloneSettings.liveOnly,
           customAutomations: standaloneSettings.customAutomations,
           onTranscriptMessage: handleStandaloneTranscript,
           onToolMessage: handleStandaloneToolMessage,
@@ -2782,25 +2948,31 @@ export function PhoneRemoteView() {
     />
   ) : null;
 
+  const standaloneBusy = isStandalone && (sendingPrompt || Boolean(standaloneRunningLabel));
+  const anyTaskActive = taskRunning || runningSteps.length > 0 || standaloneBusy;
+  const activeTaskLabel = isStandalone
+    ? standaloneRunningLabel || (sendingPrompt ? 'Working on your phone…' : null)
+    : runningSteps.length > 0
+      ? runningSteps[runningSteps.length - 1].label
+      : taskRunning
+        ? activeControlTarget === 'phone'
+          ? 'Working on your phone…'
+          : 'Working on your PC…'
+        : null;
+
   const approvalsAndChat = (
     <div className="space-y-3">
-      {(taskRunning || runningSteps.length > 0) && (
+      {anyTaskActive && activeTaskLabel && (
         <div
           data-testid="remote-task-throbber"
-          className="sticky top-0 z-10 bg-white dark:bg-[#111114] border border-emerald-200/80 dark:border-emerald-500/25 rounded-xl px-3.5 py-2.5 space-y-2 text-xs"
+          className="sticky top-0 z-10 bg-white/95 dark:bg-[#111114]/95 backdrop-blur-sm border border-emerald-200/80 dark:border-emerald-500/25 rounded-xl px-3.5 py-2.5 space-y-2 text-xs shadow-xs"
         >
           <div className="flex items-center gap-2">
             <span
               className="h-4 w-4 shrink-0 rounded-full border-2 border-emerald-500/25 border-t-emerald-500 animate-spin"
               aria-hidden="true"
             />
-            <span className="truncate font-medium">
-              {runningSteps.length > 0
-                ? runningSteps[runningSteps.length - 1].label
-                : activeControlTarget === 'phone'
-                  ? 'Working on your phone...'
-                  : 'Working on your PC...'}
-            </span>
+            <span className="truncate font-medium">{activeTaskLabel}</span>
             <span className="ml-auto shrink-0 text-[10px] text-emerald-600 dark:text-emerald-400">running</span>
           </div>
           {recentActions.length > 0 && (
@@ -3074,13 +3246,13 @@ export function PhoneRemoteView() {
             return (
               <div key={msg.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
                 <div
-                  className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                  className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed break-words ${
                     isUser
-                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 whitespace-pre-wrap'
                       : 'bg-white dark:bg-[#111114] border border-zinc-200/80 dark:border-white/[0.08] text-zinc-800 dark:text-zinc-200'
                   }`}
                 >
-                  {msg.text}
+                  {isUser ? msg.text : <PhoneFormattedText text={msg.text} />}
                 </div>
               </div>
             );
@@ -3183,14 +3355,26 @@ export function PhoneRemoteView() {
           disabled={sendingPrompt || hardStopped}
           className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 text-base rounded-xl border border-zinc-200 dark:border-white/[0.12] bg-zinc-50 dark:bg-white/[0.04] focus:outline-none focus:border-zinc-900 dark:focus:border-white/30 disabled:opacity-50"
         />
-        <button
-          type="submit"
-          disabled={sendingPrompt || hardStopped || !promptInput.trim()}
-          aria-label="Send task"
-          className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-40 transition-colors shrink-0"
-        >
-          <Send className="w-4 h-4" />
-        </button>
+        {sendingPrompt || standaloneBusy ? (
+          <button
+            type="button"
+            disabled={hardStopped}
+            onClick={() => void handleAbort()}
+            aria-label="Stop running task"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-red-600 text-white hover:bg-red-700 disabled:opacity-40 transition-colors shrink-0"
+          >
+            <RefreshCw className="w-4 h-4 animate-spin" />
+          </button>
+        ) : (
+          <button
+            type="submit"
+            disabled={sendingPrompt || hardStopped || !promptInput.trim()}
+            aria-label="Send task"
+            className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-40 transition-colors shrink-0"
+          >
+            <Send className="w-4 h-4" />
+          </button>
+        )}
       </form>
     </div>
   );
@@ -3317,7 +3501,11 @@ export function PhoneRemoteView() {
               type="button"
               onClick={() => void handleAbort()}
               aria-label="Stop active task"
-              className="min-h-[38px] inline-flex items-center gap-1 px-2.5 rounded-xl text-xs font-semibold bg-red-50 text-red-700 border border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/30 hover:bg-red-100 dark:hover:bg-red-500/25 transition-colors whitespace-nowrap"
+              className={`min-h-[38px] inline-flex items-center gap-1 px-2.5 rounded-xl text-xs font-semibold border transition-colors whitespace-nowrap ${
+                anyTaskActive || phoneLive.active
+                  ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/30 hover:bg-red-100 dark:hover:bg-red-500/25'
+                  : 'border-zinc-200 dark:border-white/[0.12] bg-transparent text-zinc-500 dark:text-zinc-400 hover:text-red-600 dark:hover:text-red-300 hover:border-red-200 dark:hover:border-red-500/30'
+              }`}
             >
               <OctagonX className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Stop</span>
@@ -3432,6 +3620,8 @@ export function PhoneRemoteView() {
           standaloneKeyFeedback={standaloneKeyFeedback}
           onSaveStandaloneApiKey={handleSaveStandaloneApiKey}
           onConnectPc={handleConnectPcFromStandalone}
+          canClearChat={isStandalone && standaloneMessages.length > 0}
+          onClearChat={handleClearStandaloneChat}
         />
       )}
 

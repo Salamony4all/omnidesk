@@ -92,7 +92,7 @@ test('PhoneControlsDrawer renders standalone AI key input and optional Connect P
   assert.match(html, /Connect PC/);
   assert.match(html, /gemini-4-live/);
   assert.match(html, /AIza…2345/);
-  assert.doesNotMatch(html, /Gemini Live Only/);
+  assert.match(html, /Gemini Live Only/);
 });
 
 test('PhoneControlsDrawer renders paired Quick tab with Live Only switch and media controls', () => {
@@ -144,4 +144,103 @@ test('PhoneControlsDrawer renders paired Quick tab with Live Only switch and med
   assert.match(html, /Live Only/);
   assert.match(html, /Play or pause media/);
   assert.match(html, /Phone Keys/);
+});
+
+test('PhoneControlsDrawer renders standalone Quick tab with Live Only toggle and AI tab Clear Chat', () => {
+  const quickHtml = renderToStaticMarkup(
+    <PhoneControlsDrawer
+      controlsTab="quick"
+      onSelectTab={() => {}}
+      activeControlTarget="phone"
+      activeModel="gemini-2.5-flash"
+      hasBoot={true}
+      activeLiveModel="gemini-4-live"
+      liveOnly={false}
+      onToggleLiveOnly={() => {}}
+      mediaBusy={false}
+      hardStopped={false}
+      mediaFeedback={null}
+      onSendMediaAction={() => {}}
+      onQuickPhoneKey={() => {}}
+      savedAutomations={[]}
+      enabledAutomations={[]}
+      onSaveAutomations={async () => {}}
+      onRunAutomation={async () => ({ ok: true, message: 'ok' })}
+      onFetchBrowsers={async () => ({ phoneBrowsers: [], pcBrowsers: [] })}
+      modelMenuOpen={false}
+      onToggleModelMenu={() => {}}
+      onOpenModelsFromQuick={() => {}}
+      remoteModels={[]}
+      remoteLiveModels={[]}
+      modelLoading={false}
+      modelBusy={false}
+      modelError={null}
+      onSelectRemoteModel={() => {}}
+      onSelectRemoteLiveModel={() => {}}
+      activeSessionCode={null}
+      copiedSessionCode={false}
+      onCopySessionCode={() => {}}
+      transportLabel="Standalone"
+      isNativePhoneApp={true}
+      reviving={false}
+      reviveFeedback={null}
+      onRevive={() => {}}
+      theme="dark"
+      onToggleTheme={() => {}}
+      onDisconnect={() => {}}
+      standaloneMode={true}
+    />,
+  );
+  assert.match(quickHtml, /phone-quick-live-only-toggle/);
+  assert.match(quickHtml, /Hybrid/);
+
+  const aiHtml = renderToStaticMarkup(
+    <PhoneControlsDrawer
+      controlsTab="session"
+      onSelectTab={() => {}}
+      activeControlTarget="phone"
+      activeModel="gemini-2.5-flash"
+      hasBoot={true}
+      activeLiveModel="gemini-4-live"
+      liveOnly={false}
+      onToggleLiveOnly={() => {}}
+      mediaBusy={false}
+      hardStopped={false}
+      mediaFeedback={null}
+      onSendMediaAction={() => {}}
+      onQuickPhoneKey={() => {}}
+      savedAutomations={[]}
+      enabledAutomations={[]}
+      onSaveAutomations={async () => {}}
+      onRunAutomation={async () => ({ ok: true, message: 'ok' })}
+      onFetchBrowsers={async () => ({ phoneBrowsers: [], pcBrowsers: [] })}
+      modelMenuOpen={false}
+      onToggleModelMenu={() => {}}
+      onOpenModelsFromQuick={() => {}}
+      remoteModels={[]}
+      remoteLiveModels={[]}
+      modelLoading={false}
+      modelBusy={false}
+      modelError={null}
+      onSelectRemoteModel={() => {}}
+      onSelectRemoteLiveModel={() => {}}
+      activeSessionCode={null}
+      copiedSessionCode={false}
+      onCopySessionCode={() => {}}
+      transportLabel="Standalone"
+      isNativePhoneApp={true}
+      reviving={false}
+      reviveFeedback={null}
+      onRevive={() => {}}
+      theme="dark"
+      onToggleTheme={() => {}}
+      onDisconnect={() => {}}
+      standaloneMode={true}
+      canClearChat={true}
+      onClearChat={() => {}}
+    />,
+  );
+  assert.match(aiHtml, /standalone-clear-chat-btn/);
+  assert.match(aiHtml, /Clear Chat/);
+  assert.match(aiHtml, /Gemini Live Only/);
 });

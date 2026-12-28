@@ -86,8 +86,7 @@ final class LocalPhoneVoice {
                 false,
                 false,
                 "I can open apps, play music, and draft email on this phone with no PC. "
-                        + "Say something like \"play music in YouTube\" or \"draft an email\". "
-                        + "Free-form chat still needs a paired PC. This phone app has no model key field.");
+                        + "Open OmniDesk Chat and add your Gemini API key under Settings → AI for full standalone voice and chat on this phone (no PC required).");
     }
 
     private static boolean isEmailCommand(String lower) {

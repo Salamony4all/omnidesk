@@ -261,7 +261,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        'OmniDesk MCP v2.0.21 — Zero-re-pair Phone session recovery with coalesced 401 auto-revive, connection-failure Refresh throbber & Revoke Saved Session controls, Android Keystore token sync & multi-base LAN/Tunnel failover, and Android 0.5.21.',
+        `OmniDesk MCP v${OMNIDESK_VERSION} — Smooth minimal Standalone-first Phone UI/UX, resilient in-process Accessibility survival, natural breathing-room Gemini Live Voice with echo gating & mid-session sync, paired WebView relay fallback, and Android 0.5.23.`,
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

@@ -89,6 +89,8 @@ export interface PhoneControlsDrawerProps {
   standaloneKeyFeedback?: string | null;
   onSaveStandaloneApiKey?: (key: string) => Promise<void>;
   onConnectPc?: () => void;
+  canClearChat?: boolean;
+  onClearChat?: () => void;
 }
 
 export function PhoneControlsDrawer({
@@ -138,6 +140,8 @@ export function PhoneControlsDrawer({
   standaloneKeyFeedback = null,
   onSaveStandaloneApiKey,
   onConnectPc,
+  canClearChat = false,
+  onClearChat,
 }: PhoneControlsDrawerProps) {
   const [keyDraft, setKeyDraft] = useState(standaloneApiKey);
   useEffect(() => {
@@ -195,26 +199,20 @@ export function PhoneControlsDrawer({
               </span>
               <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
             </button>
-            {standaloneMode ? (
-              <span className="min-h-[36px] inline-flex items-center gap-1 rounded-xl border border-teal-300/80 dark:border-teal-500/40 bg-teal-50/80 dark:bg-teal-500/10 px-3 text-[11px] font-semibold text-teal-800 dark:text-teal-200 shrink-0">
-                Direct Phone
-              </span>
-            ) : (
-              <button
-                type="button"
-                data-testid="phone-quick-live-only-toggle"
-                aria-pressed={liveOnly}
-                onClick={() => onToggleLiveOnly(liveOnly)}
-                className={`min-h-[36px] inline-flex items-center gap-1 rounded-xl border px-3 text-[11px] font-semibold shrink-0 transition-colors ${
-                  liveOnly
-                    ? 'border-sky-300/80 bg-sky-600 text-white dark:border-sky-500/50'
-                    : 'border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-600 dark:text-zinc-300'
-                }`}
-              >
-                <Zap className="w-3 h-3 shrink-0" />
-                <span>{liveOnly ? 'Live Only' : 'Hybrid'}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              data-testid="phone-quick-live-only-toggle"
+              aria-pressed={liveOnly}
+              onClick={() => onToggleLiveOnly(liveOnly)}
+              className={`min-h-[36px] inline-flex items-center gap-1 rounded-xl border px-3 text-[11px] font-semibold shrink-0 transition-colors ${
+                liveOnly
+                  ? 'border-sky-300/80 bg-sky-600 text-white dark:border-sky-500/50'
+                  : 'border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-600 dark:text-zinc-300'
+              }`}
+            >
+              <Zap className="w-3 h-3 shrink-0" />
+              <span>{liveOnly ? 'Live Only' : 'Hybrid'}</span>
+            </button>
           </div>
 
           {/* Media Transport Bar */}
@@ -373,7 +371,7 @@ export function PhoneControlsDrawer({
 
       {controlsTab === 'session' && (
         <div className="space-y-2.5">
-          {standaloneMode && onSaveStandaloneApiKey ? (
+          {standaloneMode && onSaveStandaloneApiKey && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -424,39 +422,38 @@ export function PhoneControlsDrawer({
                 </div>
               )}
             </form>
-          ) : (
-            <label
-              htmlFor="remote-live-auto-delegate"
-              className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] px-3 py-2 cursor-pointer"
-            >
-              <div className="inline-flex items-center gap-2 min-w-0">
-                <Zap
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    liveOnly ? 'text-sky-600 dark:text-sky-400' : 'text-zinc-400'
-                  }`}
-                />
-                <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                  Gemini Live Only
-                </span>
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold shrink-0 ${
-                    liveOnly
-                      ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-300'
-                      : 'bg-zinc-100 text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300'
-                  }`}
-                >
-                  {liveOnly ? 'Direct' : 'Hybrid'}
-                </span>
-              </div>
-              <input
-                id="remote-live-auto-delegate"
-                type="checkbox"
-                checked={liveOnly}
-                onChange={(e) => onToggleLiveOnly(!e.target.checked)}
-                className="w-4 h-4 accent-sky-600 shrink-0"
-              />
-            </label>
           )}
+          <label
+            htmlFor="remote-live-auto-delegate"
+            className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] px-3 py-2 cursor-pointer"
+          >
+            <div className="inline-flex items-center gap-2 min-w-0">
+              <Zap
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  liveOnly ? 'text-sky-600 dark:text-sky-400' : 'text-zinc-400'
+                }`}
+              />
+              <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                Gemini Live Only
+              </span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold shrink-0 ${
+                  liveOnly
+                    ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-300'
+                    : 'bg-zinc-100 text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300'
+                }`}
+              >
+                {liveOnly ? 'Direct' : 'Hybrid'}
+              </span>
+            </div>
+            <input
+              id="remote-live-auto-delegate"
+              type="checkbox"
+              checked={liveOnly}
+              onChange={(e) => onToggleLiveOnly(!e.target.checked)}
+              className="w-4 h-4 accent-sky-600 shrink-0"
+            />
+          </label>
 
           {/* 2. Agent Model selector + collapsible list */}
           <button
@@ -570,6 +567,16 @@ export function PhoneControlsDrawer({
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
                 {!isNativePhoneApp && <PWAInstallButton compact />}
+                {canClearChat && onClearChat && (
+                  <button
+                    type="button"
+                    data-testid="standalone-clear-chat-btn"
+                    onClick={onClearChat}
+                    className="min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-[11px] font-medium text-zinc-700 dark:text-zinc-300"
+                  >
+                    Clear Chat
+                  </button>
+                )}
                 {onConnectPc && (
                   <button
                     type="button"

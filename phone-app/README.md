@@ -4,18 +4,18 @@ Native Android client for OmniDesk. It reuses the PC app's existing pairing, Web
 stream, input, voice and target-swap protocols; it does not define a new remote protocol.
 
 - Package: `com.omnidesk.phone`
-- Version: `0.5.22-omni` (versionCode 33)
+- Version: `0.5.23-omni` (versionCode 34)
 - minSdk 29 / targetSdk 36 / compileSdk 36
 - App label: `OmniDesk Phone`
 
 ## Download / install
 
-The v2.0.22 GitHub release attaches these APKs:
+The v2.0.23 GitHub release attaches these APKs:
 
-- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.22/OmniDeskPhone-0.5.22-omni-release.apk`
-- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.22/OmniDeskPhone-0.5.22-omni-debug.apk`
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.23/OmniDeskPhone-0.5.23-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.23/OmniDeskPhone-0.5.23-omni-debug.apk`
 
-For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.21 release APK, enable Accessibility when asked, and pair again from the PC QR.
+For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.23 release APK, enable Accessibility when asked, and pair again from the PC QR.
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before
@@ -26,7 +26,7 @@ and Cloudflare HTTPS tunnel pairing (`https://*.trycloudflare.com`). On Wi-Fi, t
 LAN addresses first with a fast 2.5s connect timeout and fails over to the HTTPS tunnel; on
 Phone Hotspot or 4G/5G mobile data, the phone tries the HTTPS tunnel first. See "Pairing" below.
 
-`OmniActivity` is the only launcher activity. It shows the pairing screen first; the
+`OmniActivity` is the only launcher activity. It launches directly into **Standalone Phone** mode with optional 1-tap PC pairing; the
 **Phone bridge (no ADB)** button in the connected controls opens `BridgeActivity`,
 which enables accessibility and starts the local bridge without USB/wireless debugging.
 `BridgeActivity` is intentionally not a second launcher icon.

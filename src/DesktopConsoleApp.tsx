@@ -87,7 +87,6 @@ export default function DesktopConsoleApp() {
   const [composerValue, setComposerValue] = useState('');
   const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string | null>(null);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('providers');
-  const lastEscPressRef = useRef<number>(0);
   const chatAbortRef = useRef<AbortController | null>(null);
   const activeModelKeyRef = useRef<string>('');
   const sendMessageRef = useRef<(prompt: string) => void>(() => {});
@@ -227,7 +226,7 @@ export default function DesktopConsoleApp() {
     setCapsuleMode((c) => !c);
   }, [bootstrap?.environment]);
 
-  // Double-press Esc emergency abort + Ctrl/Cmd+B sessions + Ctrl/Cmd+I inspector + Ctrl/Cmd+M capsule toggle
+  // Ctrl/Cmd+B sessions + Ctrl/Cmd+I inspector + Ctrl/Cmd+M capsule toggle
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
@@ -245,19 +244,10 @@ export default function DesktopConsoleApp() {
         handleMinimizeToCapsule();
         return;
       }
-      if (e.key === 'Escape') {
-        const now = Date.now();
-        if (now - lastEscPressRef.current < 450) {
-          handleAbortAll();
-          lastEscPressRef.current = 0;
-        } else {
-          lastEscPressRef.current = now;
-        }
-      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleAbortAll, handleMinimizeToCapsule]);
+  }, [handleMinimizeToCapsule]);
 
   // Initial hydration + live SSE subscription
   useEffect(() => {

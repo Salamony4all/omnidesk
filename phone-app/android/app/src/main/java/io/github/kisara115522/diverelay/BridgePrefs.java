@@ -30,11 +30,17 @@ final class BridgePrefs {
     }
 
     static boolean running(Context context) {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(RUNNING, false);
+        // Return true live in-memory service state instead of stale disk SharedPreferences
+        // so terminated processes never report a phantom running bridge.
+        return PhoneBridgeService.isServiceRunning();
     }
 
     static void setRunning(Context context, boolean value) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(RUNNING, value).apply();
+        // Clear any legacy persisted RUNNING flag; live state is tracked on PhoneBridgeService.
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(RUNNING).apply();
+        } catch (Exception ignored) {
+        }
     }
 
     static String localAddress(Context context) {

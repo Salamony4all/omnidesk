@@ -26,6 +26,7 @@ export class RemoteBridgeServer {
   private readonly runtime: OmniDeskRuntime;
   private readonly pairing: RemotePairingManager;
   private readonly distDir: string;
+  private readonly getDevOrigin?: () => string | null;
   private server: http.Server | null = null;
   private liveStreamHub: RemoteLiveStreamHub | null = null;
   private liveVoiceHub: RemoteLiveVoiceHub | null = null;
@@ -35,10 +36,12 @@ export class RemoteBridgeServer {
     runtime: OmniDeskRuntime;
     pairing: RemotePairingManager;
     distDir?: string;
+    getDevOrigin?: () => string | null;
   }) {
     this.runtime = options.runtime;
     this.pairing = options.pairing;
     this.distDir = options.distDir ?? path.resolve(process.cwd(), 'dist');
+    this.getDevOrigin = options.getDevOrigin;
   }
 
   isRunning(): boolean {
@@ -67,8 +70,27 @@ export class RemoteBridgeServer {
     // Mount ONLY the strictly authenticated remote API router
     app.use('/api/remote', createRemoteControlRouter(this.runtime, this.pairing));
 
+    // Explicitly block MCP, admin APIs, desktop voice WS, and capsule overlay from ever being exposed or proxied on the LAN bridge
+    app.use((req, res, next) => {
+      const pathname = req.path || '/';
+      if (
+        pathname === '/mcp' ||
+        pathname.startsWith('/mcp/') ||
+        (pathname === '/api' || pathname.startsWith('/api/')) ||
+        pathname === '/ws' ||
+        pathname.startsWith('/ws/') ||
+        pathname === '/capsule-overlay'
+      ) {
+        res.status(404).json({ ok: false, error: 'Not found on Phone Remote bridge.' });
+        return;
+      }
+      next();
+    });
+
+    const devOrigin = this.getDevOrigin?.()?.trim() || null;
+
     // Serve static frontend bundle (JS/CSS/icons/PWA manifest/service worker) when built dist exists
-    if (fs.existsSync(this.distDir)) {
+    if (!devOrigin && fs.existsSync(this.distDir)) {
       app.use(
         express.static(this.distDir, {
           index: false,
@@ -92,17 +114,74 @@ export class RemoteBridgeServer {
       res.redirect(`/remote${qs}`);
     });
 
-    app.get(/^\/remote(?:\/.*)?$/, (_req, res) => {
-      const indexPath = path.join(this.distDir, 'index.html');
-      if (fs.existsSync(indexPath)) {
-        res.sendFile(indexPath);
-      } else {
-        res
-          .status(503)
-          .type('text/plain')
-          .send('OmniDesk Phone Remote UI is only served on the LAN bridge in production builds.');
-      }
-    });
+    if (devOrigin) {
+      app.use((req, res, next) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          next();
+          return;
+        }
+        let target: URL;
+        try {
+          target = new URL(req.originalUrl, devOrigin);
+        } catch {
+          next();
+          return;
+        }
+        const proxyReq = http.request(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: `${target.pathname}${target.search}`,
+            method: req.method,
+            headers: {
+              ...(req.headers.accept ? { accept: req.headers.accept } : {}),
+              ...(req.headers['accept-encoding'] ? { 'accept-encoding': req.headers['accept-encoding'] } : {}),
+              ...(req.headers['if-none-match'] ? { 'if-none-match': req.headers['if-none-match'] } : {}),
+              ...(req.headers['if-modified-since'] ? { 'if-modified-since': req.headers['if-modified-since'] } : {}),
+              ...(req.headers['user-agent'] ? { 'user-agent': req.headers['user-agent'] } : {}),
+              host: target.host,
+            },
+          },
+          (proxyRes) => {
+            if (proxyRes.statusCode) {
+              res.status(proxyRes.statusCode);
+            }
+            for (const [key, value] of Object.entries(proxyRes.headers)) {
+              if (value === undefined) continue;
+              const lower = key.toLowerCase();
+              if (lower === 'connection' || lower === 'keep-alive' || lower === 'transfer-encoding') {
+                continue;
+              }
+              res.setHeader(key, value);
+            }
+            proxyRes.pipe(res);
+          },
+        );
+        proxyReq.on('error', () => {
+          const indexPath = path.join(this.distDir, 'index.html');
+          if (!res.headersSent && /^\/remote(?:\/.*)?$/.test(req.path) && fs.existsSync(indexPath)) {
+            res.sendFile(indexPath);
+            return;
+          }
+          if (!res.headersSent) {
+            res.status(502).type('text/plain').send('OmniDesk dev UI is currently unavailable.');
+          }
+        });
+        proxyReq.end();
+      });
+    } else {
+      app.get(/^\/remote(?:\/.*)?$/, (_req, res) => {
+        const indexPath = path.join(this.distDir, 'index.html');
+        if (fs.existsSync(indexPath)) {
+          res.sendFile(indexPath);
+        } else {
+          res
+            .status(503)
+            .type('text/plain')
+            .send('OmniDesk Phone Remote UI is only served on the LAN bridge in production builds.');
+        }
+      });
+    }
 
     // Block all other routes (explicitly never expose /mcp or /api/* admin endpoints)
     app.use((_req, res) => {

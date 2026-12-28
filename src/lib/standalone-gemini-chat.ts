@@ -24,11 +24,62 @@ export interface StandaloneGeminiChatResult {
   error?: string;
 }
 
+export function formatStandaloneToolRunningLabel(
+  toolName: string,
+  args?: Record<string, unknown>,
+): string {
+  switch (toolName) {
+    case 'android_phone_screen':
+      return 'Reading phone screen…';
+    case 'android_phone_action': {
+      const action = String(args?.action ?? '').trim();
+      switch (action) {
+        case 'tap':
+          return args?.label ? `Tapping "${String(args.label).slice(0, 28)}"…` : 'Tapping screen…';
+        case 'long_press':
+          return 'Long-pressing…';
+        case 'swipe':
+          return 'Swiping…';
+        case 'scroll':
+          return args?.direction ? `Scrolling ${String(args.direction)}…` : 'Scrolling…';
+        case 'type':
+          return 'Typing…';
+        case 'launch_app': {
+          const target = String(args?.package_name || args?.text || '').trim();
+          return target ? `Opening ${target.slice(0, 28)}…` : 'Opening app…';
+        }
+        case 'open_url':
+          return 'Opening link…';
+        case 'key':
+          return args?.key ? `Pressing ${String(args.key)}…` : 'Pressing key…';
+        case 'wake':
+          return 'Waking screen…';
+        case 'list_apps':
+          return 'Checking apps…';
+        case 'clipboard_read':
+        case 'clipboard_write':
+          return 'Accessing clipboard…';
+        default:
+          return 'Controlling phone…';
+      }
+    }
+    case 'run_steps':
+      return 'Running phone steps…';
+    case 'run_custom_automation':
+      return args?.name ? `Running ${String(args.name).slice(0, 28)}…` : 'Running action…';
+    case 'delegate_phone_task':
+      return 'Completing phone task…';
+    default:
+      return `Running ${toolName.replace(/_/g, ' ')}…`;
+  }
+}
+
 export function buildStandalonePhoneToolDeclarations(options?: {
   nonBlocking?: boolean;
+  includeDelegation?: boolean;
 }): Array<Record<string, unknown>> {
   const maybeNonBlocking = options?.nonBlocking ? { behavior: 'NON_BLOCKING' } : {};
-  return [
+  const tools: Array<Record<string, unknown>> = [
     {
       name: 'android_phone_screen',
       ...maybeNonBlocking,
@@ -84,6 +135,57 @@ export function buildStandalonePhoneToolDeclarations(options?: {
       },
     },
     {
+      name: 'run_steps',
+      ...maybeNonBlocking,
+      description:
+        'Execute 1 to 32 sequential local phone steps (android_phone_action, android_phone_screen, run_custom_automation, wait) in one fast batch.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          steps: {
+            type: 'ARRAY',
+            description: 'Ordered local steps to run sequentially.',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                tool: {
+                  type: 'STRING',
+                  description: 'android_phone_action, android_phone_screen, run_custom_automation, or wait.',
+                },
+                args: {
+                  type: 'OBJECT',
+                  properties: {
+                    action: { type: 'STRING' },
+                    element_id: { type: 'STRING' },
+                    label: { type: 'STRING' },
+                    snapshot_id: { type: 'STRING' },
+                    x: { type: 'NUMBER' },
+                    y: { type: 'NUMBER' },
+                    to_x: { type: 'NUMBER' },
+                    to_y: { type: 'NUMBER' },
+                    direction: { type: 'STRING' },
+                    text: { type: 'STRING' },
+                    url: { type: 'STRING' },
+                    browser: { type: 'STRING' },
+                    press_enter: { type: 'BOOLEAN' },
+                    append: { type: 'BOOLEAN' },
+                    key: { type: 'STRING' },
+                    package_name: { type: 'STRING' },
+                    name: { type: 'STRING' },
+                    wait_ms: { type: 'NUMBER' },
+                  },
+                },
+                delay_ms: { type: 'NUMBER' },
+              },
+              required: ['tool'],
+            },
+          },
+          stop_on_error: { type: 'BOOLEAN' },
+        },
+        required: ['steps'],
+      },
+    },
+    {
       name: 'run_custom_automation',
       ...maybeNonBlocking,
       description:
@@ -100,10 +202,36 @@ export function buildStandalonePhoneToolDeclarations(options?: {
       },
     },
   ];
+
+  if (options?.includeDelegation) {
+    tools.push({
+      name: 'delegate_phone_task',
+      ...maybeNonBlocking,
+      description:
+        'Delegate a complex multi-step Android workflow (or a direct action that failed) to the selected reasoning model directly on-device and return a concise completion report.',
+      parameters: {
+        type: 'OBJECT',
+        properties: {
+          goal: {
+            type: 'STRING',
+            description: 'Clear description of the full multi-step phone goal to complete.',
+          },
+          max_steps: {
+            type: 'NUMBER',
+            description: 'Optional maximum reasoning/action steps.',
+          },
+        },
+        required: ['goal'],
+      },
+    });
+  }
+
+  return tools;
 }
 
 export function buildStandaloneSystemInstruction(
   customAutomations: readonly CustomAutomation[],
+  options?: { liveVoice?: boolean; liveOnly?: boolean; workerModel?: string },
 ): string {
   const enabledPhoneActions = customAutomations.filter(
     (a) => a.enabled && a.steps.some((s) => s.kind.startsWith('phone_')),
@@ -114,10 +242,21 @@ export function buildStandaloneSystemInstruction(
           .map((a) => `- "${a.name}" (triggers: ${a.triggers.join(', ')})`)
           .join('\n')}`
       : '';
+  const delegationLine =
+    options?.liveVoice && options.liveOnly === false
+      ? `For complex multi-step phone tasks (or if a direct action fails), hand off immediately via delegate_phone_task so ${options.workerModel || 'your picked reasoning model'} completes the loop cleanly.`
+      : options?.liveVoice && options.liveOnly === true
+        ? 'You are in Direct Live Only mode — execute every phone step directly using android_phone_screen, android_phone_action, run_steps, and run_custom_automation.'
+        : '';
+  const pacingLine = options?.liveVoice
+    ? 'Speak with calm, natural pacing and complete each spoken sentence cleanly — do not rush, trail off, or repeat partial filler phrases while waiting for tool results.'
+    : '';
   return [
     'You are OmniDesk running standalone directly on the user’s Android phone (no PC connected).',
-    'Act directly and concisely using android_phone_screen, android_phone_action, and run_custom_automation.',
+    'Act directly and concisely using android_phone_screen, android_phone_action, run_steps, and run_custom_automation.',
     'Prefer run_custom_automation for saved shortcuts, launch_app for known apps, open_url (with browser when asked) for links, and media keys for play/pause/next/volume.',
+    delegationLine,
+    pacingLine,
     'After executing actions, reply in 1-2 short, natural sentences. If PC control is requested, explain briefly that pairing with a PC is optional under Settings → AI → Connect PC.',
     automationList,
   ]
@@ -337,7 +476,7 @@ export async function runStandaloneGeminiChat(options: {
         options.onToolEvent?.({
           name: toolName,
           status: 'running',
-          summary: `Running ${toolName.replace(/_/g, ' ')}…`,
+          summary: formatStandaloneToolRunningLabel(toolName, toolArgs),
         });
         const result = await executeStandalonePhoneTool(
           toolName,
