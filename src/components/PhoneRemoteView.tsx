@@ -396,6 +396,8 @@ export function PhoneRemoteView() {
   const [swappingTarget, setSwappingTarget] = useState(false);
   const [refreshingPhoneBridge, setRefreshingPhoneBridge] = useState(false);
   const [nativeResumeTick, setNativeResumeTick] = useState(0);
+  const [accessibilityStuckSince, setAccessibilityStuckSince] = useState<number | null>(null);
+  const [accessibilityNow, setAccessibilityNow] = useState(0);
   const [voiceMode, setVoiceMode] = useState<'ptt' | 'live'>('ptt');
   const [pttActive, setPttActive] = useState(false);
   const [liveMicActive, setLiveMicActive] = useState(false);
@@ -1009,10 +1011,31 @@ export function PhoneRemoteView() {
     void checkBridge();
 
     return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [standaloneMode, authToken, refreshPhoneBridgeStatus]);
+          cancelled = true;
+          if (timer) clearTimeout(timer);
+        };
+      }, [standaloneMode, authToken, refreshPhoneBridgeStatus]);
+
+      useEffect(() => {
+        let cancelled = false;
+        const tick = () => {
+          if (cancelled) return;
+          const host = getNativePhoneHost();
+          const listed = Boolean(host?.isAccessibilityListed?.());
+          const running = Boolean(host?.isAccessibilityRunning?.());
+          if (listed && !running) {
+                  setAccessibilityStuckSince((prev) => prev ?? Date.now());
+                  setAccessibilityNow(Date.now());
+                } else {
+                  setAccessibilityStuckSince(null);
+                }
+                setTimeout(tick, 4000);
+        };
+        tick();
+        return () => {
+          cancelled = true;
+        };
+      }, [nativeResumeTick]);
 
   useEffect(() => {
     const host = window as Window & {
@@ -3196,8 +3219,11 @@ export function PhoneRemoteView() {
           : Boolean(boot?.phoneControl?.ready || boot?.controlTarget?.androidConnected || nativeRunning);
         if (activeControlTarget !== 'phone' || phoneReady) return null;
         if (isStandalone && !nativeHost && standaloneBridgeReady === null) return null;
-        const needsToggleReset = nativeListed && !nativeRunning;
-        return (
+        const checkingAccessibility = nativeListed && !nativeRunning && accessibilityStuckSince === null;
+                const stuckTooLong = nativeListed && !nativeRunning && accessibilityStuckSince !== null
+                  && accessibilityNow - accessibilityStuckSince > 30000;
+                const needsToggleReset = stuckTooLong;
+                return (
           <div
             data-testid="phone-self-control-banner"
             className="rounded-xl border border-teal-200/80 dark:border-teal-500/30 bg-teal-50/70 dark:bg-teal-500/10 px-3 py-2.5 text-xs text-teal-900 dark:text-teal-200 flex flex-col gap-2"
@@ -3205,10 +3231,12 @@ export function PhoneRemoteView() {
             <div className="flex items-start gap-2">
               <Smartphone className="w-4 h-4 shrink-0 mt-0.5" />
               <span className="leading-snug">
-                {needsToggleReset
-                  ? 'OmniDesk Accessibility is turned on in Android Settings but needs a quick off/on toggle after updating.'
-                  : boot?.phoneControl?.message ||
-                    'Turn on OmniDesk Accessibility on this phone to enable direct phone control.'}
+                {checkingAccessibility
+                                  ? 'Checking accessibility…'
+                                  : needsToggleReset
+                                  ? 'OmniDesk Accessibility is turned on in Android Settings but needs a quick off/on toggle after updating.'
+                                  : boot?.phoneControl?.message ||
+                                    'Turn on OmniDesk Accessibility on this phone to enable direct phone control.'}
               </span>
             </div>
             <div className="flex items-center gap-2">

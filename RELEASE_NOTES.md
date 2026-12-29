@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.29
+
+### Fixed Voice Routing, Black Screen With Live Frames, and Stale Accessibility Marks (Android 0.5.29)
+
+- **Voice routing fixed:** “on my PC” / “on the PC” now targets the PC (and switches the control target) instead of falling through to the phone’s local saved actions or media commands; “on my phone” targets the phone. If the PC isn’t connected, it says so instead of running a phone action. Fixes “Play music on my PC” being executed as a phone “play music” action.
+- **Black screen with live frames:** the phone renderer samples the incoming stream and, if the screen stays black/locked for 2s, shows “PC screen is black or locked — unlock or reconnect” instead of leaving a black frame. The device display is held on while the app is foreground.
+- **Accessibility mark:** the phone UI rechecks the accessibility service every 4s on resume and while it is listed but not running, shows “Checking accessibility…”, and only suggests the off/on toggle after 30s — so stale “malfunctioning/toggle” marks clear when the service binds late.
+- **Android 0.5.29 / v2.0.29:** versionCode 40, versionName `0.5.29-omni`. Same signing key; existing installs update in place.
+
+### Included from v2.0.28
 ## OmniDesk MCP v2.0.28
 
 ### Fixed Black/Frozen Remote Screen and Accessibility Malfunctions (Android 0.5.28)

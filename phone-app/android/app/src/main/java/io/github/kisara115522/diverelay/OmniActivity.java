@@ -2383,10 +2383,25 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             else runLocalVoice(phrase.remainder, sleep);
             return;
         }
-        if (!pcSession || "phone".equals(target)) {
-            runLocalVoice(text, sleep);
-            return;
-        }
+        String lower = text.toLowerCase();
+              boolean wantsPc = lower.contains("on my pc") || lower.contains("on the pc")
+                      || lower.contains("for my pc") || lower.contains("to my pc")
+                      || lower.contains("on pc") || lower.contains("to the pc");
+              boolean wantsPhone = lower.contains("on my phone") || lower.contains("on this phone")
+                      || lower.contains("to my phone") || lower.contains("on phone");
+              if (wantsPc && !pcSession) {
+                voiceText("PC is not connected. Say \"switch to phone\" to control this phone.");
+                return;
+              }
+              if (wantsPc) {
+                target = "pc";
+              } else if (wantsPhone) {
+                target = "phone";
+              }
+              if (!pcSession || "phone".equals(target)) {
+                runLocalVoice(text);
+                return;
+              }
         voiceText("Sending: " + abbreviate(text, 140));
         new Thread(() -> {
             try {
@@ -2653,7 +2668,31 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     // ---- renderer ----
 
-        private void resetSurfaceRendering() {
+        private volatile boolean blackScreen = false;
+        private long blackCheckAt = 0L;
+        private long blackSince = 0L;
+
+        private boolean isNearlyBlack(Bitmap bmp) {
+            if (bmp == null) return false;
+            try {
+                Bitmap small = Bitmap.createScaledBitmap(bmp, 1, 1, true);
+                try {
+                    int argb = small.getPixel(0, 0);
+                    int a = (argb >>> 24) & 0xFF;
+                    if (a < 16) return false;
+                    int r = (argb >>> 16) & 0xFF;
+                    int g = (argb >>> 8) & 0xFF;
+                    int b = argb & 0xFF;
+                    return (r * 299 + g * 587 + b * 114) / 1000 < 12;
+                } finally {
+                    if (small != bmp) small.recycle();
+                }
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+            private void resetSurfaceRendering() {
             lastDrawnSeq = -1L;
             lastSignalOverlayAt = 0L;
             hasDrawnFrame = false;
@@ -2707,10 +2746,28 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                         }
                         // Frames stopped (PC locked/asleep/bridge dropped): don't leave a black
                         // frame with no explanation; overlay a status over the last frame.
-                        if (now - lastFrameAt > 6000L && now - lastSignalOverlayAt > 1000L) {
-                            drawSurfaceOverlay("Signal lost — reconnecting…");
-                            lastSignalOverlayAt = now;
-                        }
+                        if (now - blackCheckAt > 2000L) {
+                                                    blackCheckAt = now;
+                                                    Bitmap current = latestBitmap.get();
+                                                    if (current != null) {
+                                                        if (isNearlyBlack(current)) {
+                                                            if (blackSince == 0L) blackSince = now;
+                                                            if (now - blackSince > 2000L) blackScreen = true;
+                                                        } else {
+                                                            blackSince = 0L;
+                                                            blackScreen = false;
+                                                        }
+                                                    }
+                                                }
+                                                if (blackScreen) {
+                                                    if (now - lastSignalOverlayAt > 1000L) {
+                                                        drawSurfaceOverlay("PC screen is black or locked — unlock or reconnect");
+                                                        lastSignalOverlayAt = now;
+                                                    }
+                                                } else if (now - lastFrameAt > 6000L && now - lastSignalOverlayAt > 1000L) {
+                                                    drawSurfaceOverlay("Signal lost — reconnecting…");
+                                                    lastSignalOverlayAt = now;
+                                                }
                     } else if (!hasDrawnFrame && !placeholderDrawn) {
                         drawSurfacePlaceholder("Waiting for PC stream…");
                     }
@@ -2750,9 +2807,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        activityResumed = true;
+        protected void onResume() {
+            super.onResume();
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            activityResumed = true;
         sActivityResumed = true;
         AutoControlService.hideVoiceOverlay();
         ensurePhoneControl();
@@ -2775,7 +2833,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     @Override
     protected void onPause() {
-        activityResumed = false;
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            activityResumed = false;
         sActivityResumed = false;
         onceListenStartedForSession = false;
         skipOnceListen = false;
