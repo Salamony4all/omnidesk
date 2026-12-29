@@ -73,6 +73,9 @@ public static class OmniDeskPersistentWin32 {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     [DllImport("user32.dll")]
@@ -603,6 +606,69 @@ function Get-UiAutomationActions {
     return $actions
 }
 
+function Get-TaskbarInspectData {
+    $buttons = @()
+    $apps = @()
+    $seenApps = @{}
+    try {
+        $trayHwnd = [OmniDeskPersistentWin32]::FindWindow('Shell_TrayWnd', $null)
+        if ($trayHwnd -eq [IntPtr]::Zero) { return @{ buttons = @(); apps = @() } }
+        $trayEl = [System.Windows.Automation.AutomationElement]::FromHandle($trayHwnd)
+        if (-not $trayEl) { return @{ buttons = @(); apps = @() } }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Button
+        )
+        $found = $trayEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+        $maxBtns = 36
+        for ($i = 0; $i -lt $found.Count -and $buttons.Count -lt $maxBtns; $i++) {
+            if ($sw.ElapsedMilliseconds -gt 600) { break }
+            $el = $found.Item($i)
+            $name = [string]$el.Current.Name
+            if ([string]::IsNullOrWhiteSpace($name)) { continue }
+            if ($name -match 'OmniDesk') { continue }
+            $rect = $el.Current.BoundingRectangle
+            if ($rect.Width -le 0 -or $rect.Height -le 0) { continue }
+            if ([double]::IsInfinity($rect.X) -or [double]::IsInfinity($rect.Y)) { continue }
+
+            $buttons += [ordered]@{
+                name        = $name
+                controlType = 'Button'
+                frameworkId = 'Taskbar'
+                className   = 'TaskbarButton'
+                isPassword  = $false
+                value       = $null
+                bounds      = [ordered]@{
+                    x      = [int]$rect.X
+                    y      = [int]$rect.Y
+                    width  = [int]$rect.Width
+                    height = [int]$rect.Height
+                }
+                enabled     = [bool]$el.Current.IsEnabled
+                focused     = $false
+                actions     = @()
+            }
+
+            $autoId = [string]$el.Current.AutomationId
+            $isNonApp = ($autoId -in @('SystemTrayIcon', 'WidgetsButton', 'StartButton', 'SearchButton', 'TaskViewButton'))
+            if (-not $isNonApp -and ($autoId -like 'Appid:*' -or $name -match '(pinned|running window)$')) {
+                $cleanName = ($name -replace '\s+pinned$', '').Trim()
+                $isRunning = ($cleanName -match 'running window')
+                $baseName = ($cleanName -replace '\s*[-–—]\s*\d+\s+running\s+windows?.*$', '').Trim()
+                if (-not [string]::IsNullOrWhiteSpace($baseName)) {
+                    $key = $baseName.ToLowerInvariant()
+                    if (-not $seenApps.ContainsKey($key)) {
+                        $seenApps[$key] = $true
+                        $apps += $(if ($isRunning) { "$baseName (running)" } else { $baseName })
+                    }
+                }
+            }
+        }
+    } catch {}
+    return @{ buttons = $buttons; apps = $apps }
+}
+
 function Invoke-DesktopInspect {
     param($payload)
     $fgHandle = [OmniDeskPersistentWin32]::GetForegroundWindow()
@@ -623,6 +689,7 @@ function Invoke-DesktopInspect {
         }
     }
 
+    $taskbarApps = @()
     $uiTree = @()
     if ($payload.include_ui_tree -ne $false) {
         $targetHandle = $fgHandle
@@ -702,6 +769,28 @@ function Invoke-DesktopInspect {
                 }
             }
         } catch {}
+
+        $taskbarData = Get-TaskbarInspectData
+        $taskbarApps = @($taskbarData.apps)
+        foreach ($tb in $taskbarData.buttons) {
+            $idx++
+            $uiTree += [ordered]@{
+                ref         = ('el_{0:D2}' -f $idx)
+                name        = $tb.name
+                controlType = $tb.controlType
+                frameworkId = $tb.frameworkId
+                className   = $tb.className
+                isPassword  = $false
+                value       = $null
+                bounds      = $tb.bounds
+                enabled     = $tb.enabled
+                focused     = $false
+                actions     = @()
+            }
+        }
+    } else {
+        $taskbarData = Get-TaskbarInspectData
+        $taskbarApps = @($taskbarData.apps)
     }
 
     $captureBounds = Get-VirtualScreenBounds
@@ -749,6 +838,7 @@ function Invoke-DesktopInspect {
         timestamp         = (Get-Date).ToUniversalTime().ToString('o')
         activeWindow      = $activeTitle
         windows           = $windows
+        taskbarApps       = $taskbarApps
         uiTree            = $uiTree
         screenshotDataUrl = $screenshotDataUrl
         screenshotSize    = $screenshotSize
@@ -970,6 +1060,138 @@ function Invoke-WinRtOcr {
     }
 }
 
+function Get-DesktopShortcutDirs {
+    $dirs = @()
+    $userDesktop = [Environment]::GetFolderPath('Desktop')
+    if ($userDesktop -and (Test-Path -LiteralPath $userDesktop)) { $dirs += $userDesktop }
+    $commonDesktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
+    if ($commonDesktop -and (Test-Path -LiteralPath $commonDesktop) -and ($dirs -notcontains $commonDesktop)) { $dirs += $commonDesktop }
+    if ($env:OneDrive) {
+        $odDesktop = Join-Path $env:OneDrive 'Desktop'
+        if ((Test-Path -LiteralPath $odDesktop) -and ($dirs -notcontains $odDesktop)) { $dirs += $odDesktop }
+    }
+    return $dirs
+}
+
+function Get-InstalledDesktopApps {
+    param([string]$Query = '')
+    $cleanQuery = ([string]$Query).Trim()
+    $priority = @{ 'taskbar' = 1; 'running' = 2; 'desktop' = 3; 'installed' = 4 }
+    $byKey = @{}
+
+    $addApp = {
+        param([string]$Name, [string]$Source, [string]$IdOrPath)
+        $n = ([string]$Name).Trim()
+        if ([string]::IsNullOrWhiteSpace($n)) { return }
+        if ($n -match 'OmniDesk') { return }
+        $key = $n.ToLowerInvariant()
+        if (-not $byKey.ContainsKey($key) -or $priority[$Source] -lt $priority[$byKey[$key].source]) {
+            $byKey[$key] = [ordered]@{
+                name     = $n
+                source   = $Source
+                idOrPath = [string]$IdOrPath
+            }
+        }
+    }
+
+    try {
+        $trayHwnd = [OmniDeskPersistentWin32]::FindWindow('Shell_TrayWnd', $null)
+        if ($trayHwnd -ne [IntPtr]::Zero) {
+            $trayEl = [System.Windows.Automation.AutomationElement]::FromHandle($trayHwnd)
+            if ($trayEl) {
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [System.Windows.Automation.ControlType]::Button
+                )
+                $btns = $trayEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+                for ($i = 0; $i -lt $btns.Count; $i++) {
+                    if ($sw.ElapsedMilliseconds -gt 600) { break }
+                    $el = $btns.Item($i)
+                    $autoId = [string]$el.Current.AutomationId
+                    if ($autoId -notlike 'Appid:*') { continue }
+                    $appId = ($autoId -replace '^Appid:\s*', '').Trim()
+                    $rawName = ([string]$el.Current.Name -replace '\s+pinned$', '').Trim()
+                    $baseName = ($rawName -replace '\s*[-–—]\s*\d+\s+running\s+windows?.*$', '').Trim()
+                    if ($baseName) { & $addApp $baseName 'taskbar' $appId }
+                }
+            }
+        }
+    } catch {}
+
+    $taskbarDir = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+    if ($taskbarDir -and (Test-Path -LiteralPath $taskbarDir)) {
+        try {
+            Get-ChildItem -LiteralPath $taskbarDir -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+                & $addApp $_.BaseName 'taskbar' $_.FullName
+            }
+        } catch {}
+    }
+
+    try {
+        [OmniDeskPersistentWin32]::ListTopWindows() | ForEach-Object {
+            $label = if ($_.ProcessName) { $_.ProcessName } else { $_.Title }
+            if ($label) { & $addApp $label 'running' $_.Title }
+        }
+    } catch {}
+
+    foreach ($dDir in (Get-DesktopShortcutDirs)) {
+        try {
+            Get-ChildItem -LiteralPath $dDir -ErrorAction SilentlyContinue | Where-Object {
+                $_.Extension -in @('.lnk', '.url')
+            } | ForEach-Object {
+                & $addApp $_.BaseName 'desktop' $_.FullName
+            }
+        } catch {}
+    }
+
+    try {
+        $startApps = Get-StartApps -ErrorAction SilentlyContinue
+        if ($startApps) {
+            foreach ($sa in $startApps) {
+                if ($sa.Name) { & $addApp $sa.Name 'installed' ([string]$sa.AppID) }
+            }
+        }
+    } catch {}
+
+    $smDirs = @(
+        "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
+        "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    foreach ($dir in $smDirs) {
+        try {
+            Get-ChildItem -Path $dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+                & $addApp $_.BaseName 'installed' $_.FullName
+            }
+        } catch {}
+    }
+
+    $localProgs = Join-Path $env:LOCALAPPDATA 'Programs'
+    if ($localProgs -and (Test-Path -LiteralPath $localProgs)) {
+        try {
+            Get-ChildItem -LiteralPath $localProgs -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                & $addApp $_.Name 'installed' $_.FullName
+            }
+        } catch {}
+    }
+
+    $all = @($byKey.Values)
+    if ($cleanQuery) {
+        $tokens = @($cleanQuery.ToLowerInvariant() -split '\s+' | Where-Object { $_ })
+        $all = @($all | Where-Object {
+            $hay = ("$($_.name) $($_.idOrPath)").ToLowerInvariant()
+            if ($hay.Contains($cleanQuery.ToLowerInvariant())) { return $true }
+            $matchedAll = $true
+            foreach ($t in $tokens) {
+                if (-not $hay.Contains($t)) { $matchedAll = $false; break }
+            }
+            return $matchedAll
+        })
+    }
+
+    return @($all | Sort-Object @{ Expression = { $priority[$_.source] } }, @{ Expression = { $_.name.ToLowerInvariant() } } | Select-Object -First 80)
+}
+
 function Resolve-AndLaunchNativeApp {
     param([string]$AppTarget)
     $clean = $AppTarget.Trim()
@@ -987,6 +1209,26 @@ function Resolve-AndLaunchNativeApp {
         return @{ ok = $true; summary = "Launched '$($Matches[1])' with arguments" }
     }
     try {
+        $tbDir = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+        $shortcutPool = @()
+        if ($tbDir -and (Test-Path -LiteralPath $tbDir)) {
+            $shortcutPool += @(Get-ChildItem -LiteralPath $tbDir -Filter '*.lnk' -ErrorAction SilentlyContinue)
+        }
+        foreach ($dDir in (Get-DesktopShortcutDirs)) {
+            $shortcutPool += @(Get-ChildItem -LiteralPath $dDir -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.lnk', '.url') })
+        }
+        if ($shortcutPool.Count -gt 0) {
+            $exactSc = $shortcutPool | Where-Object { $_.BaseName -ieq $clean } | Select-Object -First 1
+            $matchedSc = if ($exactSc) { $exactSc } else {
+                $shortcutPool | Where-Object { $_.BaseName -and $_.BaseName.IndexOf($clean, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | Sort-Object { $_.BaseName.Length } | Select-Object -First 1
+            }
+            if ($matchedSc) {
+                Start-Process -FilePath $matchedSc.FullName
+                return @{ ok = $true; summary = "Launched shortcut '$($matchedSc.BaseName)'"; windowTitle = $matchedSc.BaseName }
+            }
+        }
+    } catch {}
+    try {
         $startApps = Get-StartApps -ErrorAction SilentlyContinue
         if ($startApps) {
             $exact = $startApps | Where-Object { $_.Name -ieq $clean } | Select-Object -First 1
@@ -995,7 +1237,40 @@ function Resolve-AndLaunchNativeApp {
             }
             if ($matchedApp -and $matchedApp.AppID) {
                 Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\$($matchedApp.AppID)"
-                return @{ ok = $true; summary = "Launched native Windows app '$($matchedApp.Name)'" }
+                return @{ ok = $true; summary = "Launched native Windows app '$($matchedApp.Name)'"; windowTitle = $matchedApp.Name }
+            }
+        }
+    } catch {}
+    try {
+        $trayHwnd = [OmniDeskPersistentWin32]::FindWindow('Shell_TrayWnd', $null)
+        if ($trayHwnd -ne [IntPtr]::Zero) {
+            $trayEl = [System.Windows.Automation.AutomationElement]::FromHandle($trayHwnd)
+            if ($trayEl) {
+                $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [System.Windows.Automation.ControlType]::Button
+                )
+                $btns = $trayEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+                $bestBtn = $null
+                $bestLen = 9999
+                foreach ($el in $btns) {
+                    $autoId = [string]$el.Current.AutomationId
+                    if ($autoId -notlike 'Appid:*') { continue }
+                    $rawName = ([string]$el.Current.Name -replace '\s+pinned$', '').Trim()
+                    $baseName = ($rawName -replace '\s*[-–—]\s*\d+\s+running\s+windows?.*$', '').Trim()
+                    if ($baseName -ieq $clean) {
+                        $bestBtn = @{ name = $baseName; appId = ($autoId -replace '^Appid:\s*', '').Trim() }
+                        break
+                    }
+                    if ($baseName -and $baseName.IndexOf($clean, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and $baseName.Length -lt $bestLen) {
+                        $bestLen = $baseName.Length
+                        $bestBtn = @{ name = $baseName; appId = ($autoId -replace '^Appid:\s*', '').Trim() }
+                    }
+                }
+                if ($bestBtn -and $bestBtn.appId) {
+                    Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\$($bestBtn.appId)"
+                    return @{ ok = $true; summary = "Launched taskbar app '$($bestBtn.name)'"; windowTitle = $bestBtn.name }
+                }
             }
         }
     } catch {}
@@ -1010,7 +1285,31 @@ function Resolve-AndLaunchNativeApp {
             } | Sort-Object { $_.BaseName.Length } | Select-Object -First 1
             if ($lnk) {
                 Start-Process -FilePath $lnk.FullName
-                return @{ ok = $true; summary = "Launched Start Menu shortcut '$($lnk.BaseName)'" }
+                return @{ ok = $true; summary = "Launched Start Menu shortcut '$($lnk.BaseName)'"; windowTitle = $lnk.BaseName }
+            }
+        }
+    } catch {}
+    if ($clean -match 'spotify' -and $env:APPDATA) {
+        $spotifyExe = Join-Path $env:APPDATA 'Spotify\Spotify.exe'
+        if (Test-Path -LiteralPath $spotifyExe) {
+            Start-Process -FilePath $spotifyExe
+            return @{ ok = $true; summary = "Launched 'Spotify'"; windowTitle = 'Spotify' }
+        }
+    }
+    try {
+        $localProgs = Join-Path $env:LOCALAPPDATA 'Programs'
+        if ($localProgs -and (Test-Path -LiteralPath $localProgs)) {
+            $dirMatch = Get-ChildItem -LiteralPath $localProgs -Directory -ErrorAction SilentlyContinue | Where-Object {
+                $_.Name -ieq $clean -or $_.Name.IndexOf($clean, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+            } | Sort-Object { $_.Name.Length } | Select-Object -First 1
+            if ($dirMatch) {
+                $exe = Get-ChildItem -LiteralPath $dirMatch.FullName -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object {
+                    $_.BaseName -notmatch '(uninstall|update|helper|crash)'
+                } | Sort-Object @{ Expression = { if ($_.BaseName -ieq $clean) { 0 } elseif ($_.BaseName -ieq $dirMatch.Name) { 1 } else { 2 } } }, @{ Expression = { $_.BaseName.Length } } | Select-Object -First 1
+                if ($exe) {
+                    Start-Process -FilePath $exe.FullName
+                    return @{ ok = $true; summary = "Launched '$($exe.BaseName)'"; windowTitle = $exe.BaseName }
+                }
             }
         }
     } catch {}
@@ -1030,7 +1329,7 @@ function Resolve-AndLaunchNativeApp {
                 $exePath = (Get-ItemProperty -Path $regKey -ErrorAction SilentlyContinue).'(default)'
                 if ($exePath -and (Test-Path -LiteralPath $exePath.Trim('"'))) {
                     Start-Process -FilePath $exePath.Trim('"')
-                    return @{ ok = $true; summary = "Launched '$clean' via App Paths ($exePath)" }
+                    return @{ ok = $true; summary = "Launched '$clean' via App Paths ($exePath)"; windowTitle = $clean }
                 }
             } catch {}
         }
@@ -1041,11 +1340,11 @@ function Resolve-AndLaunchNativeApp {
             return @{ ok = $true; summary = "Launched '$($Matches[1])' with arguments" }
         }
         Start-Process -FilePath $aliasExe
-        return @{ ok = $true; summary = "Launched application '$clean'" }
+        return @{ ok = $true; summary = "Launched application '$clean'"; windowTitle = $clean }
     } catch {
         try {
             Start-Process -FilePath $clean
-            return @{ ok = $true; summary = "Launched application '$clean'" }
+            return @{ ok = $true; summary = "Launched application '$clean'"; windowTitle = $clean }
         } catch {
             return @{ ok = $false; summary = "Could not find installed app matching '$clean'." }
         }
@@ -1232,6 +1531,17 @@ function Invoke-DesktopAction {
             } else {
                 $launched = Resolve-AndLaunchNativeApp -AppTarget $appTarget
                 $actionOk = [bool]$launched.ok; $summary = [string]$launched.summary
+                if ($launched.windowTitle) { $resolvedWindowTitle = [string]$launched.windowTitle }
+            }
+        }
+        'list_apps' {
+            $query = if ($payload.query) { [string]$payload.query } elseif ($payload.text) { [string]$payload.text } else { '' }
+            $apps = @(Get-InstalledDesktopApps -Query $query)
+            $extraData = [ordered]@{ apps = $apps; count = $apps.Count }
+            $summary = if ($query) {
+                "Found $($apps.Count) PC app(s) matching '$query'"
+            } else {
+                "Listed $($apps.Count) PC apps (taskbar, running, desktop, and installed)"
             }
         }
         'get_foreground' {

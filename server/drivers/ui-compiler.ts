@@ -110,14 +110,15 @@ export class UiCompiler {
     });
 
     const sanitizedNodes = sanitizeUiNodesForPasswords(snapshot.uiTree);
+    const windowNodes = sanitizedNodes.filter((n) => n.className !== 'TaskbarButton');
 
     // Tier 2: WebView2 / Electron / Chromium detection
     ladderStepsUsed.push('detect_webview');
     const webview = detectWebViewSurface(snapshot);
 
-    // Tier 3: WinRT OCR if UI tree is sparse (< 3 interactive elements) or explicitly forced
+    // Tier 3: WinRT OCR if foreground window UI tree is sparse (< 3 elements) or explicitly forced
     let ocrBlocks: OcrTextBlock[] = [];
-    if (options.forceOcr || sanitizedNodes.length < 3) {
+    if (options.forceOcr || windowNodes.length < 3) {
       ladderStepsUsed.push('winrt_ocr');
       ocrBlocks = await provider.runWinrtOcr(options.windowTitle ?? snapshot.activeWindow);
     }
@@ -125,7 +126,7 @@ export class UiCompiler {
     // Tier 4: Screenshot strictly as last resort if both UIA & OCR yielded nothing
     if (
       options.allowScreenshotFallback &&
-      sanitizedNodes.length === 0 &&
+      windowNodes.length === 0 &&
       ocrBlocks.length === 0
     ) {
       if (visionDisabled) {

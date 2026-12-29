@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -142,6 +143,35 @@ export function buildWindowsPowerShellInvocation(command: string): {
   };
 }
 
+function resolveUserDesktopDir(subPath = ''): string {
+  const home = os.homedir();
+  const standardDesktop = path.join(home, 'Desktop');
+  if (process.platform === 'win32') {
+    const candidates = [
+      process.env.OneDrive ? path.join(process.env.OneDrive, 'Desktop') : '',
+      process.env.OneDriveConsumer ? path.join(process.env.OneDriveConsumer, 'Desktop') : '',
+    ].filter(Boolean);
+    const stdTarget = subPath ? path.resolve(standardDesktop, subPath) : standardDesktop;
+    if (fsSync.existsSync(stdTarget)) {
+      return stdTarget;
+    }
+    for (const odDesktop of candidates) {
+      const odTarget = subPath ? path.resolve(odDesktop, subPath) : odDesktop;
+      if (fsSync.existsSync(odTarget)) {
+        return odTarget;
+      }
+    }
+    if (!fsSync.existsSync(standardDesktop)) {
+      for (const odDesktop of candidates) {
+        if (fsSync.existsSync(odDesktop)) {
+          return subPath ? path.resolve(odDesktop, subPath) : odDesktop;
+        }
+      }
+    }
+  }
+  return subPath ? path.resolve(standardDesktop, subPath) : standardDesktop;
+}
+
 export function resolveLocalPath(rawPath: string): string {
   const cleaned = String(rawPath ?? '').trim();
   if (!cleaned) {
@@ -152,6 +182,10 @@ export function resolveLocalPath(rawPath: string): string {
   }
   if (cleaned === '~') {
     return os.homedir();
+  }
+  const desktopMatch = /^(?:~[\\/])?desktop(?:[\\/](.*))?$/i.exec(cleaned);
+  if (desktopMatch) {
+    return resolveUserDesktopDir(desktopMatch[1] ?? '');
   }
   if (cleaned.startsWith('~/') || cleaned.startsWith('~\\')) {
     return path.resolve(os.homedir(), cleaned.slice(2));

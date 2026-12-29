@@ -203,7 +203,13 @@ export function checkAiAssistantWindowGuard(params: {
   const isOwnOmniDeskWindow = /\bomnidesk\b/i.test(fg);
   if (promptText && !isOwnOmniDeskWindow) {
     // Allow native external AI apps when the user's prompt explicitly names that app
-    if (matchedPatterns.every((pattern) => pattern.test(promptText))) {
+    // or generally asks to inspect/use installed AI apps/applications/tools/assistants.
+    if (
+      matchedPatterns.every((pattern) => pattern.test(promptText)) ||
+      /\b(ai\s+apps?|ai\s+applications?|ai\s+tools?|ai\s+assistants?|installed\s+ai)\b/i.test(
+        promptText,
+      )
+    ) {
       return { blocked: false };
     }
   }

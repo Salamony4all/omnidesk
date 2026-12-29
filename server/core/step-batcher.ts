@@ -11,8 +11,15 @@ export type BatchableToolName =
   | 'browser_cdp_control'
   | 'clipboard_control'
   | 'compile_ui'
+  | 'find_element'
+  | 'observe_screen'
+  | 'get_desktop_state'
+  | 'file_system'
+  | 'run_command'
+  | 'switch_control_target'
   | 'android_phone_action'
   | 'android_phone_screen'
+  | 'run_custom_automation'
   | 'wait';
 
 export const ALLOWED_BATCH_TOOLS = new Set<string>([
@@ -21,23 +28,43 @@ export const ALLOWED_BATCH_TOOLS = new Set<string>([
   'browser_cdp_control',
   'clipboard_control',
   'compile_ui',
+  'find_element',
+  'observe_screen',
+  'get_desktop_state',
+  'file_system',
+  'run_command',
+  'switch_control_target',
   'android_phone_action',
   'android_phone_screen',
+  'run_custom_automation',
   'wait',
 ]);
 
 /**
- * Returns true when a batch targets only Android phone tools (plus optional waits).
+ * Returns true when a batch targets only Android phone tools (plus optional waits / target switch to phone).
  */
-export function isPhoneOnlyBatchSteps(steps: ReadonlyArray<{ tool: string }>): boolean {
+export function isPhoneOnlyBatchSteps(
+  steps: ReadonlyArray<{ tool: string; args?: Record<string, unknown> }>,
+): boolean {
   if (!Array.isArray(steps) || steps.length === 0) return false;
+  const isSwitchToPhone = (s: { tool: string; args?: Record<string, unknown> }) =>
+    s.tool === 'switch_control_target' &&
+    String(s.args?.target ?? '').trim().toLowerCase() === 'phone';
+  const hasPhoneStep = steps.some(
+    (s) =>
+      s.tool === 'android_phone_action' ||
+      s.tool === 'android_phone_screen' ||
+      isSwitchToPhone(s),
+  );
   return (
-    steps.some((s) => s.tool === 'android_phone_action' || s.tool === 'android_phone_screen') &&
+    hasPhoneStep &&
     steps.every(
       (s) =>
         s.tool === 'android_phone_action' ||
         s.tool === 'android_phone_screen' ||
-        s.tool === 'wait',
+        s.tool === 'wait' ||
+        s.tool === 'run_custom_automation' ||
+        isSwitchToPhone(s),
     )
   );
 }
@@ -49,7 +76,14 @@ export function isPhoneOnlyRunStepsArgs(args: Record<string, unknown>): boolean 
   if (!Array.isArray(args.steps) || args.steps.length === 0) return false;
   const simplified = args.steps
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-    .map((item) => ({ tool: String(item.tool || '').trim() }));
+    .map((item) => {
+      const nestedArgs =
+        item.args && typeof item.args === 'object' ? (item.args as Record<string, unknown>) : undefined;
+      return {
+        tool: String(item.tool || '').trim(),
+        args: nestedArgs ?? (item.target !== undefined ? { target: item.target } : undefined),
+      };
+    });
   return simplified.length === args.steps.length && isPhoneOnlyBatchSteps(simplified);
 }
 

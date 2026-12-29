@@ -484,7 +484,7 @@ export class BrowserCdpDriver {
     // 3) Isolated signed-out profile is a last resort and strictly opt-in.
     if (process.env.OMNIDESK_ALLOW_ISOLATED_BROWSER !== '1') {
       throw new Error(
-        'DEFAULT_BROWSER_CDP_UNAVAILABLE: no controllable session in your own browser. Enable chrome://inspect/#remote-debugging (or start it with --remote-debugging-port), or set OMNIDESK_ALLOW_ISOLATED_BROWSER=1 to allow a separate signed-out browser.',
+        'DEFAULT_BROWSER_CDP_UNAVAILABLE: no controllable session in your own browser. Do NOT retry browser_cdp_control — instead open URLs with desktop_action(action="open_url", url="...", browser="...") and interact with the browser window visually using observe_screen / compile_ui / smart_click / desktop_action (or enable chrome://inspect/#remote-debugging for DOM/CDP access).',
       );
     }
 

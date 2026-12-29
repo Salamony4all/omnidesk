@@ -173,4 +173,24 @@ test('step-batcher allows android phone tools and detects phone-only batches', (
     ],
   };
   assert.equal(isPhoneOnlyRunStepsArgs(mixed), false);
+
+  const crossUnlock = normalizeRunStepsInput({
+    steps: [
+      { tool: 'switch_control_target', args: { target: 'phone' } },
+      { tool: 'android_phone_action', args: { action: 'key', key: 'HOME' } },
+      { tool: 'android_phone_screen', args: {} },
+    ],
+  });
+  assert.equal(crossUnlock.steps.length, 3);
+  assert.equal(isPhoneOnlyBatchSteps(crossUnlock.steps), true);
+
+  const fileAndCmd = normalizeRunStepsInput({
+    steps: [
+      { tool: 'observe_screen', args: {} },
+      { tool: 'file_system', args: { action: 'write', path: '~/Desktop/note.txt', content: 'hi' } },
+      { tool: 'run_command', args: { command: 'echo ok' } },
+    ],
+  });
+  assert.equal(fileAndCmd.steps.length, 3);
+  assert.equal(isPhoneOnlyBatchSteps(fileAndCmd.steps), false);
 });

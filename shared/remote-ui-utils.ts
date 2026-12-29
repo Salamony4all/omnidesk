@@ -106,14 +106,14 @@ export function shouldProactivelyMinimizeForPrompt(prompt: string): boolean {
     /^(?:what|why|how|who|when|where|explain|summarize|tell me|can you explain|help me understand)\b/i.test(
       text,
     ) &&
-    !/\b(open|launch|click|type|create|make|build|edit|format|close|minimize|maximize|switch|go to|navigate|scroll|draw|design|move|run|excel|word|powerpoint|chrome|edge|notepad|vscode|code|figma|photoshop|blender|explorer|terminal)\b/i.test(
+    !/\b(open|launch|click|type|create|make|build|edit|format|close|minimize|maximize|switch|go to|navigate|scroll|draw|design|move|run|check|inspect|excel|word|powerpoint|chrome|edge|brave|firefox|notepad|vscode|code|antigravity|cursor|claude|chatgpt|spotify|discord|telegram|whatsapp|youtube|figma|photoshop|blender|explorer|terminal)\b/i.test(
       text,
     )
   ) {
     return false;
   }
 
-  return /\b(open|launch|start|click|tap|press|type|write|create|generate|make|build|edit|format|fill|save|export|close|switch|focus|go to|navigate|search|browse|scroll|drag|draw|design|excel|word|powerpoint|outlook|chrome|edge|firefox|notepad|calc|calculator|vscode|vs code|figma|photoshop|blender|explorer|folder|desktop|window|app|screen|table|spreadsheet|document|slide|presentation|email|gmail|youtube|github)\b/i.test(
+  return /\b(open|launch|start|click|tap|press|type|write|create|generate|make|build|edit|format|fill|save|export|close|switch|focus|go to|navigate|search|browse|scroll|drag|draw|design|check|inspect|excel|word|powerpoint|outlook|chrome|edge|brave|firefox|notepad|calc|calculator|vscode|vs code|antigravity|cursor|claude|chatgpt|spotify|discord|telegram|whatsapp|figma|photoshop|blender|explorer|folder|desktop|taskbar|window|windows|app|apps|application|applications|screen|table|spreadsheet|document|slide|presentation|email|gmail|youtube|github)\b/i.test(
     text,
   );
 }

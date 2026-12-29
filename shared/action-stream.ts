@@ -106,6 +106,14 @@ export function formatLiveActionLabel(
           const target = String(args.text || args.window_title || '').trim();
           return target ? `Launching "${truncate(target, 26)}"` : 'Launching app';
         }
+        case 'list_apps': {
+          const q = String(args.query || args.text || '').trim();
+          return q ? `Checking apps matching "${truncate(q, 22)}"` : 'Checking installed PC apps';
+        }
+        case 'open_url': {
+          const u = typeof args.url === 'string' ? args.url.trim() : '';
+          return u ? `Opening ${truncate(u.replace(/^https?:\/\//i, ''), 26)}` : 'Opening URL in browser';
+        }
         case 'wait': {
           const ms = Number(args.wait_ms) || 1000;
           return ms >= 1000 ? `Waiting ${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)}s` : `Waiting ${ms}ms`;

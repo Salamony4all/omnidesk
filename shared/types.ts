@@ -240,6 +240,7 @@ export interface DesktopSnapshot {
   activeWindow: string;
   activeWindowWrapped?: string;
   windows: WindowInfo[];
+  taskbarApps?: string[];
   uiTree: UIElementNode[];
   screenshotDataUrl?: string;
   screenshotSize?: { width: number; height: number };

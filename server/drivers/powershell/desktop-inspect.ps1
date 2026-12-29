@@ -48,6 +48,9 @@ public static class OmniDeskWin32Inspect {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
     [DllImport("user32.dll")]
     public static extern bool IsWindowVisible(IntPtr hWnd);
 
@@ -188,6 +191,74 @@ function Get-UiAutomationActions {
     return $actions
 }
 
+function Get-TaskbarInspectData {
+    $buttons = @()
+    $apps = @()
+    $seenApps = @{}
+    try {
+        $trayHwnd = [OmniDeskWin32Inspect]::FindWindow('Shell_TrayWnd', $null)
+        if ($trayHwnd -eq [IntPtr]::Zero) {
+            return @{ buttons = @(); apps = @() }
+        }
+        $trayEl = [System.Windows.Automation.AutomationElement]::FromHandle($trayHwnd)
+        if (-not $trayEl) {
+            return @{ buttons = @(); apps = @() }
+        }
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Button
+        )
+        $found = $trayEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+        $maxBtns = 36
+        for ($i = 0; $i -lt $found.Count -and $buttons.Count -lt $maxBtns; $i++) {
+            if ($sw.ElapsedMilliseconds -gt 600) { break }
+            $el = $found.Item($i)
+            $name = [string]$el.Current.Name
+            if ([string]::IsNullOrWhiteSpace($name)) { continue }
+            if ($name -match 'OmniDesk') { continue }
+            $rect = $el.Current.BoundingRectangle
+            if ($rect.Width -le 0 -or $rect.Height -le 0) { continue }
+            if ([double]::IsInfinity($rect.X) -or [double]::IsInfinity($rect.Y)) { continue }
+
+            $buttons += [ordered]@{
+                name        = $name
+                controlType = 'Button'
+                frameworkId = 'Taskbar'
+                className   = 'TaskbarButton'
+                isPassword  = $false
+                value       = $null
+                bounds      = [ordered]@{
+                    x      = [int]$rect.X
+                    y      = [int]$rect.Y
+                    width  = [int]$rect.Width
+                    height = [int]$rect.Height
+                }
+                enabled     = [bool]$el.Current.IsEnabled
+                focused     = $false
+                actions     = @()
+            }
+
+            $autoId = [string]$el.Current.AutomationId
+            $isNonApp = ($autoId -in @('SystemTrayIcon', 'WidgetsButton', 'StartButton', 'SearchButton', 'TaskViewButton'))
+            if (-not $isNonApp -and ($autoId -like 'Appid:*' -or $name -match '(pinned|running window)$')) {
+                $cleanName = ($name -replace '\s+pinned$', '').Trim()
+                $isRunning = ($cleanName -match 'running window')
+                $baseName = ($cleanName -replace '\s*[-–—]\s*\d+\s+running\s+windows?.*$', '').Trim()
+                if (-not [string]::IsNullOrWhiteSpace($baseName)) {
+                    $key = $baseName.ToLowerInvariant()
+                    if (-not $seenApps.ContainsKey($key)) {
+                        $seenApps[$key] = $true
+                        $apps += $(if ($isRunning) { "$baseName (running)" } else { $baseName })
+                    }
+                }
+            }
+        }
+    } catch {}
+    return @{ buttons = $buttons; apps = $apps }
+}
+
+$taskbarApps = @()
 $uiTree = @()
 if ($payload.include_ui_tree -ne $false) {
     $targetHandle = $fgHandle
@@ -275,6 +346,28 @@ if ($payload.include_ui_tree -ne $false) {
     } catch {
         # Graceful fallback if UIAutomation denies access to elevated window
     }
+
+    $taskbarData = Get-TaskbarInspectData
+    $taskbarApps = @($taskbarData.apps)
+    foreach ($tb in $taskbarData.buttons) {
+        $idx++
+        $uiTree += [ordered]@{
+            ref         = ('el_{0:D2}' -f $idx)
+            name        = $tb.name
+            controlType = $tb.controlType
+            frameworkId = $tb.frameworkId
+            className   = $tb.className
+            isPassword  = $false
+            value       = $null
+            bounds      = $tb.bounds
+            enabled     = $tb.enabled
+            focused     = $false
+            actions     = @()
+        }
+    }
+} else {
+    $taskbarData = Get-TaskbarInspectData
+    $taskbarApps = @($taskbarData.apps)
 }
 
 # Query full physical virtual desktop bounds (including the Windows taskbar & all monitors)
@@ -337,6 +430,7 @@ $result = [ordered]@{
     timestamp         = (Get-Date).ToUniversalTime().ToString('o')
     activeWindow      = $activeTitle
     windows           = $windows
+    taskbarApps       = $taskbarApps
     uiTree            = $uiTree
     screenshotDataUrl = $screenshotDataUrl
     screenshotSize    = $screenshotSize

@@ -1,4 +1,4 @@
-# OmniDesk MCP (v2.0.23)
+# OmniDesk MCP (v2.0.24)
 
 OmniDesk runs a local MCP server and desktop console for Windows — plus a full **Standalone Android Phone App** where pairing with a PC is optional. Directly voice (Gemini Live) and chat (Gemini REST + tool calling + 0ms offline Custom Actions & media controls) your phone without a PC, or optionally pair over Wi-Fi, Phone Hotspot, or 4G/5G via one-scan QR code to toggle live between **PC** and **Phone** with 30–60 FPS WebRTC desktop streaming and a system-wide Android Floating Voice Orb while minimized.
 
@@ -6,9 +6,9 @@ OmniDesk runs a local MCP server and desktop console for Windows — plus a full
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and automatic updates | [**`OmniDesk-MCP-Setup-2.0.23.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.23/OmniDesk-MCP-Setup-2.0.23.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-2.0.23.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.23/OmniDesk-MCP-Portable-2.0.23.exe) |
-| **Checksums** | SHA-256 verification for Windows executables and Android APKs | [**`SHA256SUMS.txt`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.23/SHA256SUMS.txt) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and automatic updates | [**`OmniDesk-MCP-Setup-2.0.24.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.24/OmniDesk-MCP-Setup-2.0.24.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-2.0.24.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.24/OmniDesk-MCP-Portable-2.0.24.exe) |
+| **Checksums** | SHA-256 verification for Windows executables and Android APKs | [**`SHA256SUMS.txt`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.24/SHA256SUMS.txt) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -29,14 +29,21 @@ Use this when you want a fresh PC app and a fresh phone app.
 
 1. Close OmniDesk on the PC. Uninstall **OmniDesk MCP** from Windows Settings → Apps.
 2. To clear saved settings, pairing, and provider keys, delete `%APPDATA%\OmniDesk MCP\` after the uninstall. Skip this step if you want the new installer to keep those files.
-3. Install [**`OmniDesk-MCP-Setup-2.0.23.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.23/OmniDesk-MCP-Setup-2.0.23.exe). On the SmartScreen prompt, click **More info → Run anyway**.
-4. On the phone, uninstall **OmniDesk Phone**, then install [**`OmniDeskPhone-0.5.23-omni-release.apk`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.23/OmniDeskPhone-0.5.23-omni-release.apk). Allow installs from the file manager if Android asks.
+3. Install [**`OmniDesk-MCP-Setup-2.0.24.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.24/OmniDesk-MCP-Setup-2.0.24.exe). On the SmartScreen prompt, click **More info → Run anyway**.
+4. On the phone, uninstall **OmniDesk Phone**, then install [**`OmniDeskPhone-0.5.24-omni-release.apk`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.24/OmniDeskPhone-0.5.24-omni-release.apk). Allow installs from the file manager if Android asks.
 5. **Standalone (no PC needed):** Open OmniDesk Phone — it launches directly into phone Voice & Chat. Enable **Accessibility → OmniDesk** when prompted, and add your Gemini API key under **Settings (⚙) → AI** for full Gemini chat & Live Voice (instant Actions, media controls, and basic `open <app>` commands work even without a key). *Optional PC pairing:* Open OmniDesk on the PC, turn on **Connect → Phone Remote** (the Hotspot / 5G HTTPS tunnel starts automatically on Windows), tap **Connect PC** on your phone, and scan the QR code. Developer options and wireless debugging are not required.
 6. Tap the target switch so it says **Phone**, or say **Hey Omni** or **switch to phone**. Commands then control the phone itself. Say **switch to PC** to control the computer again.
 7. Enable hands-free voice wake or tap the floating Voice Orb. Gemini Live starts with spoken replies on, stays connected even when OmniDesk Phone is minimized to Home or another app (showing a draggable floating Voice Orb capsule on screen), executes quick actions in under a second, and delegates complex multi-step workflows to your picked reasoning model.
 8. Open the phone Controls drawer to pick a **Live API** model such as `gemini-4-live`, copy your session code, or reconnect.
 
 An in-place update keeps settings. A clean reinstall after deleting the app data folder starts unpaired, with no saved keys.
+
+## What's New in v2.0.24
+
+- **Natural unrestricted PC/Phone control & live Windows 11 taskbar awareness.** Exposes `Shell_TrayWnd` taskbar buttons as clickable UIA elements (`TaskbarButton`) and `taskbarApps` in desktop snapshots; adds `desktop_action(action="list_apps")` (taskbar, running windows, User/OneDrive/Public Desktop shortcuts, `Get-StartApps`, Start Menu `.lnk`, `%LOCALAPPDATA%\Programs`) and `desktop_action(action="open_url", url, browser)`; upgrades `Resolve-AndLaunchNativeApp` to launch taskbar pins, Desktop shortcuts, live `Shell_TrayWnd` `Appid:*` entries (`ChatGPT`, `Claude`, `YouTube Music`), Spotify, and per-user installs; defers friendly app names cleanly in `desktop/main.ts`; injects 15s-cached pinned/desktop shortcuts into pre-turn chat context; and adds OneDrive-aware `~/Desktop/...` resolution plus smarter proactive auto-minimize and `checkAiAssistantWindowGuard` handling.
+- **Removed artificial taskbar, browser & batching restrictions.** Removes the prompt ban against clicking taskbar/desktop icons (keeping only top-right Close `X` and OmniDesk self-UI protection), enforces **Installed Apps First** and **Phone Home-Screen self-navigation** (`HOME` key before reading `android_phone_screen`), expands `run_steps` and `run_plan` (plus MCP schemas in `register-tools.ts`) to allow `switch_control_target`, `file_system`, `run_command`, `observe_screen`, `get_desktop_state`, `find_element`, `android_phone_*`, and `run_custom_automation`, and stops throwing on `controlAvailable === false` in `browser_cdp_control` / `runDelegatedBrowserLoop` when CDP remote debugging is off.
+- **Gemini Live direct wiring, `Live Only` guard & Hybrid delegation guide.** Wires `run_plan`, `desktop_action` (`list_apps`, `open_url`), full `file_system` (`mkdir`, `append`), and expanded `run_steps` directly into Gemini Live; adds an explicit `DIRECT vs DELEGATION GUIDE` across PC, standalone Android, and `README.md`; adds `{ includeDelegation?: boolean }` plus a runtime `Live Only` guard blocking unprompted `delegate_*` calls; upgrades delegated desktop/browser/phone workers (including seamless zero-CDP fallback from `delegate_browser_task` to visual/UIA control of the user's signed-in browser); and logs `reply.modelUsed` on fallback replies.
+- **Android 0.5.24 APKs.** Built and signed automatically in CI alongside Windows installers (`OmniDeskPhone-0.5.24-omni-release.apk` and `OmniDeskPhone-0.5.24-omni-debug.apk`).
 
 ## What's New in v2.0.23
 
@@ -205,10 +212,10 @@ An in-place update keeps settings. A clean reinstall after deleting the app data
 
 | Artifact | Install | Notes |
 | --- | --- | --- |
-| **Release APK** | [`OmniDeskPhone-0.5.23-omni-release.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.23/OmniDeskPhone-0.5.23-omni-release.apk) | Signed release key; standalone phone mode, background Live Voice, floating Voice Orb capsule & optional Wi-Fi/Hotspot/5G PC pairing |
-| **Debug APK** | [`OmniDeskPhone-0.5.23-omni-debug.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.23/OmniDeskPhone-0.5.23-omni-debug.apk) | Allows cleartext LAN HTTP for trusted-LAN testing |
+| **Release APK** | [`OmniDeskPhone-0.5.24-omni-release.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.24/OmniDeskPhone-0.5.24-omni-release.apk) | Signed release key; standalone phone mode, background Live Voice, floating Voice Orb capsule & optional Wi-Fi/Hotspot/5G PC pairing |
+| **Debug APK** | [`OmniDeskPhone-0.5.24-omni-debug.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.24/OmniDeskPhone-0.5.24-omni-debug.apk) | Allows cleartext LAN HTTP for trusted-LAN testing |
 
-Install with a file manager (allow unknown sources) or `adb install -r <apk>`. For a clean phone reinstall, uninstall the old OmniDesk Phone first, then install the 0.5.23 release APK. On launch, OmniDesk Phone opens directly in **Standalone Mode** with no PC required — add your Gemini API key under **Settings (⚙) → AI** for direct Gemini Live voice & tool-calling chat (offline Actions, media controls, and basic app launches work right away). Enable **Accessibility → OmniDesk** only when the phone asks. Developer options and wireless debugging are not required. To optionally pair with a PC, tap **Connect PC** and scan the QR code under **Connect → Phone Remote** on Windows. The pairing QR carries the PC LAN addresses, HTTPS tunnel URL, pairing token, and 6-digit code. On Wi-Fi, the phone tries LAN first (2.5s fast timeout) then HTTPS tunnel; on Phone Hotspot or 4G/5G mobile data, it connects over the HTTPS tunnel immediately. After pairing, the phone keeps the session code and does not ask for it again. Tap **PC | Phone**, or say *"switch to phone"* / *"switch to PC"*, to control either device smoothly. Enable hands-free voice wake or tap the floating Voice Orb to run fast Gemini Live voice commands and multi-step delegated workflows across screens—when OmniDesk Phone is minimized during an active conversation, the session stays live and a draggable Floating Voice Orb capsule appears over other apps. The APK is attached to the v2.0.23 GitHub release, and Connect → Phone Remote offers the same release APK with a download button and QR code.
+Install with a file manager (allow unknown sources) or `adb install -r <apk>`. For a clean phone reinstall, uninstall the old OmniDesk Phone first, then install the 0.5.24 release APK. On launch, OmniDesk Phone opens directly in **Standalone Mode** with no PC required — add your Gemini API key under **Settings (⚙) → AI** for direct Gemini Live voice & tool-calling chat (offline Actions, media controls, and basic app launches work right away). Enable **Accessibility → OmniDesk** only when the phone asks. Developer options and wireless debugging are not required. To optionally pair with a PC, tap **Connect PC** and scan the QR code under **Connect → Phone Remote** on Windows. The pairing QR carries the PC LAN addresses, HTTPS tunnel URL, pairing token, and 6-digit code. On Wi-Fi, the phone tries LAN first (2.5s fast timeout) then HTTPS tunnel; on Phone Hotspot or 4G/5G mobile data, it connects over the HTTPS tunnel immediately. After pairing, the phone keeps the session code and does not ask for it again. Tap **PC | Phone**, or say *"switch to phone"* / *"switch to PC"*, to control either device smoothly. Enable hands-free voice wake or tap the floating Voice Orb to run fast Gemini Live voice commands and multi-step delegated workflows across screens—when OmniDesk Phone is minimized during an active conversation, the session stays live and a draggable Floating Voice Orb capsule appears over other apps. The APK is attached to the v2.0.24 GitHub release, and Connect → Phone Remote offers the same release APK with a download button and QR code.
 
 ## What's New in v1.8.0
 
@@ -249,11 +256,24 @@ When an MCP host takes control, voice stops and an existing screen stream contin
 
 If a batch stops, its recovery details identify the last verified step, steps with uncertain results, and the first unattempted step. Inspect the current state before continuing to avoid repeating an action that already took effect.
 
+#### Gemini Live Direct Wiring vs. Hybrid Delegation Guide
+
+Gemini Live (`gemini-4-live` / `gemini-live-1`) is wired directly to native PC and Android tools with `NON_BLOCKING` function calls — no forced delegation is required for everyday control. Choose between **`Live Only`** (direct) and **`Hybrid`** (direct + background delegation) right from the Control Strip, Header model menu, Phone `Quick` tab, or **Settings → Voice**:
+
+| Mode | Best For | How It Executes |
+| --- | --- | --- |
+| **Direct Native Wiring** *(always active in both modes)* | Instant `<1s` control: app checks (`list_apps`), launching/focusing apps, clicking live taskbar & desktop icons (`smart_click`), opening URLs in your signed-in browser (`open_url`), native `file_system` (`~/Desktop/...`), media/volume keys, clipboard, `run_command`, `PC ⇄ Phone` switches (`switch_control_target`), `run_custom_automation`, and known multi-step `run_steps` (64 steps) / `run_plan` (32 steps) | Runs natively in-process through OmniDesk's tools without waking a second reasoning model. |
+| **`⚡ Live Only` ON** | Lowest latency & lowest token usage | Gemini Live executes 100% of single and multi-step workflows natively itself and refuses background `delegate_*` calls unless you explicitly say *"delegate"*. |
+| **`Hybrid` (Auto-Delegate ON)** | Complex, open-ended multi-screen workflows | Still executes direct actions & deterministic `run_steps`/`run_plan` batches directly in `<1s`, while handing off exploratory visual-reasoning loops (`delegate_desktop_task`, `delegate_browser_task`, `delegate_phone_task`) — or auto-escalating after 2 failures / repeated blind taps — to your selected top-bar reasoning model with live sub-step progress captions. |
+
+- **Installed Apps First & Free Taskbar Control:** Both Gemini Live and delegated workers see live Windows 11 `Shell_TrayWnd` taskbar buttons and Desktop shortcuts directly and can click or launch installed apps (ChatGPT, Claude, Antigravity, Cursor, Spotify, YouTube Music) without guessing website URLs.
+- **Phone Home-Screen Self-Navigation:** When asked what is on the phone Home screen while OmniDesk Phone or another app is open, the model presses `HOME` itself before reading `android_phone_screen`.
+
 ### Browser control
 
 OmniDesk first checks for a running Chrome, Edge, or Brave profile with remote debugging enabled. Approve the browser prompt only for a profile you want OmniDesk to control. Set `OMNIDESK_BROWSER_USER_DATA` to select a specific user data directory for profile discovery. OmniDesk also checks local debugging ports 9333 and 9222.
 
-Without a controllable session, navigation opens the URL in your default browser and reports `controlAvailable: false`. To allow OmniDesk to launch a separate signed-out browser when it cannot connect, set `OMNIDESK_ALLOW_ISOLATED_BROWSER=1` before starting the server.
+Without a controllable session, navigation opens the URL in your default signed-in browser (Brave, Chrome, Edge, or Firefox) and reports `controlAvailable: false`. Both direct tools (`desktop_action(action="open_url", url=..., browser=...)`) and `delegate_browser_task` work seamlessly without CDP by opening the URL in your real signed-in browser and automatically falling back to visual + UIA desktop control. To allow OmniDesk to launch a separate signed-out browser when it cannot connect, set `OMNIDESK_ALLOW_ISOLATED_BROWSER=1` before starting the server.
 
 ### Build Windows `.exe` & Connect MCP Clients
 ```powershell
@@ -266,4 +286,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1
 
 ## Publishing a Release
 
-Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v2.0.23` (or trigger **Release Windows (.exe) & Android (.apk)** via GitHub Actions). The release workflow automatically builds and signs both Windows executables (`latest.yml` + blockmap) and both Android APKs, generates `SHA256SUMS.txt`, and publishes everything to GitHub Releases so existing Windows and Android installs auto-detect the update.
+Keep the root and desktop package versions, server version, download links, and release notes in sync. Run the tests and build, then push a matching version tag such as `v2.0.24` (or trigger **Release Windows (.exe) & Android (.apk)** via GitHub Actions). The release workflow automatically builds and signs both Windows executables (`latest.yml` + blockmap) and both Android APKs, generates `SHA256SUMS.txt`, and publishes everything to GitHub Releases so existing Windows and Android installs auto-detect the update.

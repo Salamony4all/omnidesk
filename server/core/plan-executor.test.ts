@@ -308,3 +308,19 @@ test('executePlanWith reuses a previously verified step and still runs the rest'
   });
   assert.deepEqual(changed, ['open', 'save']);
 });
+
+test('normalizePlanInput allows file_system, switch_control_target, and android phone tools', () => {
+  const plan = normalizePlanInput({
+    goal: 'Cross-device notes',
+    steps: [
+      { id: 'doc', tool: 'file_system', args: { action: 'write', path: '~/Desktop/a.txt', content: 'ok' } },
+      { id: 'sw', tool: 'switch_control_target', args: { target: 'phone' }, depends_on: ['doc'] },
+      { id: 'home', tool: 'android_phone_action', args: { action: 'key', key: 'HOME' }, depends_on: ['sw'] },
+    ],
+  });
+  assert.deepEqual(plan.order, [0, 1, 2]);
+  assert.throws(
+    () => normalizePlanInput({ steps: [{ id: 'bad', tool: 'run_steps', args: {} }] }),
+    /unsupported tool/,
+  );
+});

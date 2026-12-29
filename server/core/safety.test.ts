@@ -127,6 +127,14 @@ test('AI Assistant Window Guard blocks typing into assistant windows unless expl
     userPrompt: 'Open Claude and paste this summary',
   });
   assert.equal(allowedExternalAiMentionedByUser.blocked, false);
+
+  const allowedGeneralInstalledAiCheck = checkAiAssistantWindowGuard({
+    action: 'hotkey',
+    activeWindow: 'ChatGPT - Desktop',
+    explicitlyTargetedWindow: null,
+    userPrompt: 'check all my installed AI application credit limits',
+  });
+  assert.equal(allowedGeneralInstalledAiCheck.blocked, false);
 });
 
 test('Self-pause interaction guard blocks AI from clicking its own pause card or status pill', () => {

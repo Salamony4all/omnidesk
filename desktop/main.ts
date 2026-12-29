@@ -848,6 +848,16 @@ app.whenReady().then(async () => {
       return { ok: true, summary: `Launched '${parsed.targetPath}'` };
     }
 
+    // On Windows, defer friendly app names (e.g. "Claude", "Antigravity IDE", "YouTube Music")
+    // to Resolve-AndLaunchNativeApp so they aren't split into executable + bogus CLI args.
+    if (
+      process.platform === 'win32' &&
+      !fs.existsSync(parsed.executable) &&
+      !/\.(exe|cmd|bat|com)$/i.test(parsed.executable)
+    ) {
+      return { ok: false, summary: 'Deferring friendly app name to Windows app resolver' };
+    }
+
     // Launch executable with parsed argv directly without a shell
     await new Promise<void>((resolve, reject) => {
       const child = spawn(parsed.executable, parsed.args, {

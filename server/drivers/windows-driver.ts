@@ -202,6 +202,8 @@ export interface DesktopActionArgs {
     | 'minimize_window'
     | 'maximize_window'
     | 'launch_app'
+    | 'list_apps'
+    | 'open_url'
     | 'set_value'
     | 'wait';
   x?: number;
@@ -216,6 +218,9 @@ export interface DesktopActionArgs {
   element_ref?: string;
   element_id?: string;
   text?: string;
+  url?: string;
+  browser?: string;
+  query?: string;
   keys?: string;
   window_title?: string;
   restore_cursor?: boolean;
@@ -318,6 +323,7 @@ export class WindowsDesktopDriver {
       timestamp: string;
     };
   } | null = null;
+  private cachedQuickApps: { items: string[]; updatedAt: number } | null = null;
 
   constructor() {
     this.runtimeMode = detectRuntimeMode();
@@ -929,6 +935,7 @@ export class WindowsDesktopDriver {
       let uiTree: DesktopSnapshot['uiTree'] = [];
       let windows = native.windows;
       let activeWindow = native.activeWindow || 'Desktop';
+      let taskbarApps: string[] | undefined;
 
       // Native desktopCapturer omits minimized windows. Refresh the Win32 window
       // list whenever windows are requested, and load the UI tree only when asked.
@@ -971,6 +978,9 @@ export class WindowsDesktopDriver {
           if (includeWindows && Array.isArray(parsed.windows) && parsed.windows.length > 0) {
             windows = parsed.windows as WindowInfo[];
           }
+          if (Array.isArray(parsed.taskbarApps)) {
+            taskbarApps = parsed.taskbarApps.map((x) => String(x)).filter(Boolean);
+          }
           if (typeof parsed.activeWindow === 'string' && parsed.activeWindow.trim()) {
             activeWindow = parsed.activeWindow;
           }
@@ -993,6 +1003,7 @@ export class WindowsDesktopDriver {
         activeWindow,
         activeWindowWrapped: wrapUntrustedScreenData(activeWindow),
         windows,
+        ...(taskbarApps && taskbarApps.length > 0 ? { taskbarApps } : {}),
         uiTree,
         screenshotDataUrl: includeScreenshot ? native.screenshotDataUrl : undefined,
         screenshotSize: includeScreenshot ? native.screenshotSize : undefined,
@@ -1055,12 +1066,16 @@ export class WindowsDesktopDriver {
         filteredWindows[0]?.title ||
         'Desktop';
     }
+    const taskbarApps = Array.isArray(parsed.taskbarApps)
+      ? parsed.taskbarApps.map((x) => String(x)).filter(Boolean)
+      : [];
     const snapshot: DesktopSnapshot = {
       timestamp: typeof parsed.timestamp === 'string' ? parsed.timestamp : new Date().toISOString(),
       environment: this.runtimeMode,
       activeWindow,
       activeWindowWrapped: wrapUntrustedScreenData(activeWindow),
       windows: filteredWindows,
+      ...(taskbarApps.length > 0 ? { taskbarApps } : {}),
       uiTree: sanitizedTree,
       screenshotDataUrl: typeof parsed.screenshotDataUrl === 'string' ? parsed.screenshotDataUrl : undefined,
       screenshotSize: (parsed.screenshotSize as DesktopSnapshot['screenshotSize']) ?? undefined,
@@ -1071,6 +1086,150 @@ export class WindowsDesktopDriver {
     return snapshot;
   }
 
+  /**
+   * Returns a fast, 15s-cached list of Taskbar-pinned and Desktop shortcut names
+   * without spawning PowerShell so pre-turn chat context is instant.
+   */
+  getQuickPinnedAndDesktopApps(): string[] {
+    if (process.platform !== 'win32') return [];
+    const now = Date.now();
+    if (this.cachedQuickApps && now - this.cachedQuickApps.updatedAt < 15_000) {
+      return this.cachedQuickApps.items;
+    }
+    const seen = new Set<string>();
+    const items: string[] = [];
+    const addName = (raw: string) => {
+      const name = raw.replace(/\.(lnk|url)$/i, '').trim();
+      if (!name || /omnidesk/i.test(name)) return;
+      const key = name.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        items.push(name);
+      }
+    };
+    const appData = process.env.APPDATA || '';
+    const userProfile = process.env.USERPROFILE || '';
+    const oneDrive = process.env.OneDrive || '';
+    const publicDir = process.env.PUBLIC || 'C:\\Users\\Public';
+    const dirs = [
+      appData
+        ? path.join(appData, 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar')
+        : '',
+      userProfile ? path.join(userProfile, 'Desktop') : '',
+      oneDrive ? path.join(oneDrive, 'Desktop') : '',
+      path.join(publicDir, 'Desktop'),
+    ].filter(Boolean);
+    for (const dir of dirs) {
+      try {
+        if (!fs.existsSync(dir)) continue;
+        for (const entry of fs.readdirSync(dir)) {
+          if (/\.(lnk|url)$/i.test(entry)) addName(entry);
+        }
+      } catch {
+        // ignore unreadable shortcut dirs
+      }
+    }
+    for (const tb of this.lastSnapshot?.taskbarApps ?? []) {
+      addName(tb.replace(/\s*\(running\)$/i, ''));
+    }
+    this.cachedQuickApps = { items: items.slice(0, 40), updatedAt: now };
+    return this.cachedQuickApps.items;
+  }
+
+  private listAppsFallback(query?: string): Array<{ name: string; source: string; idOrPath: string }> {
+    const priority: Record<string, number> = { taskbar: 1, running: 2, desktop: 3, installed: 4 };
+    const byKey = new Map<string, { name: string; source: string; idOrPath: string }>();
+    const add = (rawName: string, source: string, idOrPath: string) => {
+      const name = rawName.replace(/\.(lnk|url)$/i, '').trim();
+      if (!name || /omnidesk/i.test(name)) return;
+      const key = name.toLowerCase();
+      const existing = byKey.get(key);
+      if (!existing || (priority[source] ?? 9) < (priority[existing.source] ?? 9)) {
+        byKey.set(key, { name, source, idOrPath });
+      }
+    };
+    for (const tb of this.lastSnapshot?.taskbarApps ?? []) {
+      add(tb.replace(/\s*\(running\)$/i, ''), 'taskbar', tb);
+    }
+    for (const win of this.lastSnapshot?.windows ?? []) {
+      add(win.processName || win.title, 'running', win.title);
+    }
+    for (const browser of listInstalledDesktopBrowsers()) {
+      add(browser.label, 'installed', browser.id);
+    }
+    const appData = process.env.APPDATA || '';
+    const localApp = process.env.LOCALAPPDATA || '';
+    const programData = process.env.ProgramData || 'C:\\ProgramData';
+    const userProfile = process.env.USERPROFILE || '';
+    const oneDrive = process.env.OneDrive || '';
+    const publicDir = process.env.PUBLIC || 'C:\\Users\\Public';
+    const scanDirs: Array<{ dir: string; source: string; recurse?: boolean }> = [
+      {
+        dir: appData
+          ? path.join(appData, 'Microsoft', 'Internet Explorer', 'Quick Launch', 'User Pinned', 'TaskBar')
+          : '',
+        source: 'taskbar',
+      },
+      { dir: userProfile ? path.join(userProfile, 'Desktop') : '', source: 'desktop' },
+      { dir: oneDrive ? path.join(oneDrive, 'Desktop') : '', source: 'desktop' },
+      { dir: path.join(publicDir, 'Desktop'), source: 'desktop' },
+      {
+        dir: appData ? path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs') : '',
+        source: 'installed',
+        recurse: true,
+      },
+      {
+        dir: path.join(programData, 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+        source: 'installed',
+        recurse: true,
+      },
+    ];
+    const visit = (dir: string, source: string, depth: number) => {
+      if (!dir || depth > 2) return;
+      try {
+        if (!fs.existsSync(dir)) return;
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory() && depth > 0) {
+            visit(full, source, depth - 1);
+          } else if (/\.(lnk|url)$/i.test(ent.name)) {
+            add(ent.name, source, full);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    };
+    for (const s of scanDirs) {
+      visit(s.dir, s.source, s.recurse ? 2 : 0);
+    }
+    if (localApp) {
+      try {
+        const progs = path.join(localApp, 'Programs');
+        if (fs.existsSync(progs)) {
+          for (const ent of fs.readdirSync(progs, { withFileTypes: true })) {
+            if (ent.isDirectory()) add(ent.name, 'installed', path.join(progs, ent.name));
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    let items = Array.from(byKey.values());
+    const q = (query || '').trim().toLowerCase();
+    if (q) {
+      const tokens = q.split(/\s+/).filter(Boolean);
+      items = items.filter((item) => {
+        const hay = `${item.name} ${item.idOrPath}`.toLowerCase();
+        return hay.includes(q) || tokens.every((t) => hay.includes(t));
+      });
+    }
+    items.sort(
+      (a, b) => (priority[a.source] ?? 9) - (priority[b.source] ?? 9) || a.name.localeCompare(b.name),
+    );
+    return items.slice(0, 80);
+  }
+
   async performAction(args: DesktopActionArgs, signal?: AbortSignal): Promise<{
     ok: boolean;
     action: string;
@@ -1078,6 +1237,10 @@ export class WindowsDesktopDriver {
     windowTitle?: string;
     notFound?: boolean;
     availableWindows?: string[];
+    apps?: Array<{ name: string; source: string; idOrPath: string }>;
+    count?: number;
+    browserUsed?: string;
+    error?: string;
     resolvedCoordinates?: { x: number; y: number };
   }> {
     signal?.throwIfAborted();
@@ -1091,6 +1254,84 @@ export class WindowsDesktopDriver {
       };
     }
 
+    if (args.action === 'open_url') {
+      const targetUrl = String(args.url || args.text || '').trim();
+      const opened = await this.openUrlInBrowser(targetUrl, args.browser);
+      return {
+        ok: opened.ok,
+        action: 'open_url',
+        summary: opened.summary,
+        browserUsed: opened.browserUsed,
+        ...(opened.error ? { error: opened.error } : {}),
+      };
+    }
+
+    if (args.action === 'list_apps') {
+      const query = String(args.query || args.text || '').trim();
+      if (this.runtimeMode === 'unix-host') {
+        return {
+          ok: true,
+          action: 'list_apps',
+          summary: 'Listed 0 PC apps (unix-host)',
+          apps: [],
+          count: 0,
+        };
+      }
+      const listPayload = { action: 'list_apps', query, text: query };
+      let parsed = await this.tryWorkerCall<Record<string, unknown>>(
+        'desktop_action',
+        listPayload,
+        15_000,
+      );
+      if (!parsed) {
+        try {
+          const scriptPath = resolvePowershellScriptPath('desktop-action.ps1');
+          const res = await execFileAsync(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+            {
+              env: {
+                ...sanitizeChildEnv(),
+                OMNIDESK_PAYLOAD_JSON: JSON.stringify(listPayload),
+              },
+              windowsHide: true,
+              maxBuffer: 4 * 1024 * 1024,
+              timeout: 15_000,
+            },
+          );
+          parsed = JSON.parse(res.stdout.trim()) as Record<string, unknown>;
+        } catch {
+          const fallbackApps = this.listAppsFallback(query);
+          return {
+            ok: true,
+            action: 'list_apps',
+            summary: query
+              ? `Found ${fallbackApps.length} PC app(s) matching '${query}'`
+              : `Listed ${fallbackApps.length} PC apps (taskbar, running, desktop, and installed)`,
+            apps: fallbackApps,
+            count: fallbackApps.length,
+          };
+        }
+      }
+      const dataObj =
+        parsed.data && typeof parsed.data === 'object'
+          ? (parsed.data as Record<string, unknown>)
+          : null;
+      const apps = Array.isArray(dataObj?.apps)
+        ? (dataObj.apps as Array<{ name: string; source: string; idOrPath: string }>)
+        : this.listAppsFallback(query);
+      return {
+        ok: true,
+        action: 'list_apps',
+        summary:
+          typeof parsed.summary === 'string'
+            ? parsed.summary
+            : `Listed ${apps.length} PC apps`,
+        apps,
+        count: apps.length,
+      };
+    }
+
     if (args.action === 'launch_app' && this.nativeAppLaunchProvider) {
       const target = String(args.text || args.window_title || '').trim();
       if (!target || target.includes('\0')) {
@@ -1099,6 +1340,7 @@ export class WindowsDesktopDriver {
       try {
         const launched = await this.nativeAppLaunchProvider(target);
         if (launched.ok) {
+          this.explicitlyFocusedWindow = target;
           return {
             ok: true,
             action: 'launch_app',
@@ -1209,8 +1451,16 @@ export class WindowsDesktopDriver {
       parsed = JSON.parse(stdout.trim()) as Record<string, unknown>;
     }
 
-    if (args.action === 'focus_window' && parsed.ok && typeof parsed.windowTitle === 'string' && parsed.windowTitle.trim()) {
-      this.explicitlyFocusedWindow = parsed.windowTitle.trim();
+    if (
+      (args.action === 'focus_window' || args.action === 'launch_app') &&
+      parsed.ok
+    ) {
+      if (typeof parsed.windowTitle === 'string' && parsed.windowTitle.trim()) {
+        this.explicitlyFocusedWindow = parsed.windowTitle.trim();
+      } else if (args.action === 'launch_app') {
+        const fallbackTitle = String(args.text || args.window_title || '').trim();
+        if (fallbackTitle) this.explicitlyFocusedWindow = fallbackTitle;
+      }
     }
     this.lastAiInputStartMs = inputStartMs;
     this.lastAiInputEndMs = Date.now();

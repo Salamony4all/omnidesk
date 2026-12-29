@@ -17,6 +17,8 @@ if ($env:OMNIDESK_PAYLOAD_JSON) {
 $payload = $jsonText | ConvertFrom-Json
 
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
 
 Add-Type @"
 using System;
@@ -58,6 +60,9 @@ public static class OmniDeskWin32Input {
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
 
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -524,6 +529,143 @@ function Restore-UserCursorIfNeeded {
     }
 }
 
+function Get-DesktopShortcutDirs {
+    $dirs = @()
+    $userDesktop = [Environment]::GetFolderPath('Desktop')
+    if ($userDesktop -and (Test-Path -LiteralPath $userDesktop)) { $dirs += $userDesktop }
+    $commonDesktop = [Environment]::GetFolderPath('CommonDesktopDirectory')
+    if ($commonDesktop -and (Test-Path -LiteralPath $commonDesktop) -and ($dirs -notcontains $commonDesktop)) { $dirs += $commonDesktop }
+    if ($env:OneDrive) {
+        $odDesktop = Join-Path $env:OneDrive 'Desktop'
+        if ((Test-Path -LiteralPath $odDesktop) -and ($dirs -notcontains $odDesktop)) { $dirs += $odDesktop }
+    }
+    return $dirs
+}
+
+function Get-InstalledDesktopApps {
+    param([string]$Query = '')
+    $cleanQuery = ([string]$Query).Trim()
+    $priority = @{ 'taskbar' = 1; 'running' = 2; 'desktop' = 3; 'installed' = 4 }
+    $byKey = @{}
+
+    $addApp = {
+        param([string]$Name, [string]$Source, [string]$IdOrPath)
+        $n = ([string]$Name).Trim()
+        if ([string]::IsNullOrWhiteSpace($n)) { return }
+        if ($n -match 'OmniDesk') { return }
+        $key = $n.ToLowerInvariant()
+        if (-not $byKey.ContainsKey($key) -or $priority[$Source] -lt $priority[$byKey[$key].source]) {
+            $byKey[$key] = [ordered]@{
+                name     = $n
+                source   = $Source
+                idOrPath = [string]$IdOrPath
+            }
+        }
+    }
+
+    # 1. Live Taskbar buttons via Shell_TrayWnd UIA
+    try {
+        $trayHwnd = [OmniDeskWin32Input]::FindWindow('Shell_TrayWnd', $null)
+        if ($trayHwnd -ne [IntPtr]::Zero) {
+            $trayEl = [System.Windows.Automation.AutomationElement]::FromHandle($trayHwnd)
+            if ($trayEl) {
+                $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [System.Windows.Automation.ControlType]::Button
+                )
+                $btns = $trayEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+                for ($i = 0; $i -lt $btns.Count; $i++) {
+                    if ($sw.ElapsedMilliseconds -gt 600) { break }
+                    $el = $btns.Item($i)
+                    $autoId = [string]$el.Current.AutomationId
+                    if ($autoId -notlike 'Appid:*') { continue }
+                    $appId = ($autoId -replace '^Appid:\s*', '').Trim()
+                    $rawName = ([string]$el.Current.Name -replace '\s+pinned$', '').Trim()
+                    $baseName = ($rawName -replace '\s*[-–—]\s*\d+\s+running\s+windows?.*$', '').Trim()
+                    if ($baseName) { & $addApp $baseName 'taskbar' $appId }
+                }
+            }
+        }
+    } catch {}
+
+    # 1b. Taskbar pinned .lnk shortcuts
+    $taskbarDir = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+    if ($taskbarDir -and (Test-Path -LiteralPath $taskbarDir)) {
+        try {
+            Get-ChildItem -LiteralPath $taskbarDir -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+                & $addApp $_.BaseName 'taskbar' $_.FullName
+            }
+        } catch {}
+    }
+
+    # 2. Running top-level windows
+    try {
+        [OmniDeskWin32Input]::ListVisibleWindows() | ForEach-Object {
+            $label = if ($_.ProcessName) { $_.ProcessName } else { $_.Title }
+            if ($label) { & $addApp $label 'running' $_.Title }
+        }
+    } catch {}
+
+    # 3. Desktop shortcuts (.lnk and .url)
+    foreach ($dDir in (Get-DesktopShortcutDirs)) {
+        try {
+            Get-ChildItem -LiteralPath $dDir -ErrorAction SilentlyContinue | Where-Object {
+                $_.Extension -in @('.lnk', '.url')
+            } | ForEach-Object {
+                & $addApp $_.BaseName 'desktop' $_.FullName
+            }
+        } catch {}
+    }
+
+    # 4. Get-StartApps + Start Menu .lnk + LOCALAPPDATA\Programs
+    try {
+        $startApps = Get-StartApps -ErrorAction SilentlyContinue
+        if ($startApps) {
+            foreach ($sa in $startApps) {
+                if ($sa.Name) { & $addApp $sa.Name 'installed' ([string]$sa.AppID) }
+            }
+        }
+    } catch {}
+
+    $smDirs = @(
+        "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
+        "$env:ProgramData\Microsoft\Windows\Start Menu\Programs"
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    foreach ($dir in $smDirs) {
+        try {
+            Get-ChildItem -Path $dir -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+                & $addApp $_.BaseName 'installed' $_.FullName
+            }
+        } catch {}
+    }
+
+    $localProgs = Join-Path $env:LOCALAPPDATA 'Programs'
+    if ($localProgs -and (Test-Path -LiteralPath $localProgs)) {
+        try {
+            Get-ChildItem -LiteralPath $localProgs -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                & $addApp $_.Name 'installed' $_.FullName
+            }
+        } catch {}
+    }
+
+    $all = @($byKey.Values)
+    if ($cleanQuery) {
+        $tokens = @($cleanQuery.ToLowerInvariant() -split '\s+' | Where-Object { $_ })
+        $all = @($all | Where-Object {
+            $hay = ("$($_.name) $($_.idOrPath)").ToLowerInvariant()
+            if ($hay.Contains($cleanQuery.ToLowerInvariant())) { return $true }
+            $matchedAll = $true
+            foreach ($t in $tokens) {
+                if (-not $hay.Contains($t)) { $matchedAll = $false; break }
+            }
+            return $matchedAll
+        })
+    }
+
+    return @($all | Sort-Object @{ Expression = { $priority[$_.source] } }, @{ Expression = { $_.name.ToLowerInvariant() } } | Select-Object -First 80)
+}
+
 function Resolve-AndLaunchNativeApp {
     param([string]$AppTarget)
     $clean = $AppTarget.Trim()
@@ -547,7 +689,33 @@ function Resolve-AndLaunchNativeApp {
         return @{ ok = $true; summary = "Launched '$($Matches[1])' with arguments" }
     }
 
-    # 3. Native Windows Start Menu / Store / MSIX app lookup via Get-StartApps
+    # 3. Taskbar pinned & User/OneDrive/Public Desktop shortcuts (.lnk / .url)
+    try {
+        $tbDir = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+        $shortcutPool = @()
+        if ($tbDir -and (Test-Path -LiteralPath $tbDir)) {
+            $shortcutPool += @(Get-ChildItem -LiteralPath $tbDir -Filter '*.lnk' -ErrorAction SilentlyContinue)
+        }
+        foreach ($dDir in (Get-DesktopShortcutDirs)) {
+            $shortcutPool += @(Get-ChildItem -LiteralPath $dDir -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.lnk', '.url') })
+        }
+        if ($shortcutPool.Count -gt 0) {
+            $exactSc = $shortcutPool | Where-Object { $_.BaseName -ieq $clean } | Select-Object -First 1
+            $matchedSc = if ($exactSc) {
+                $exactSc
+            } else {
+                $shortcutPool | Where-Object {
+                    $_.BaseName -and $_.BaseName.IndexOf($clean, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+                } | Sort-Object { $_.BaseName.Length } | Select-Object -First 1
+            }
+            if ($matchedSc) {
+                Start-Process -FilePath $matchedSc.FullName
+                return @{ ok = $true; summary = "Launched shortcut '$($matchedSc.BaseName)'"; windowTitle = $matchedSc.BaseName }
+            }
+        }
+    } catch {}
+
+    # 4. Native Windows Start Menu / Store / MSIX app lookup via Get-StartApps
     try {
         $startApps = Get-StartApps -ErrorAction SilentlyContinue
         if ($startApps) {
@@ -561,12 +729,47 @@ function Resolve-AndLaunchNativeApp {
             }
             if ($matchedApp -and $matchedApp.AppID) {
                 Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\$($matchedApp.AppID)"
-                return @{ ok = $true; summary = "Launched native Windows app '$($matchedApp.Name)'" }
+                return @{ ok = $true; summary = "Launched native Windows app '$($matchedApp.Name)'"; windowTitle = $matchedApp.Name }
             }
         }
     } catch {}
 
-    # 4. Start Menu .lnk shortcuts
+    # 5. Live Shell_TrayWnd taskbar button lookup (catches MSIX/PWA pins like ChatGPT, Claude, YT Music)
+    try {
+        $trayHwnd = [OmniDeskWin32Input]::FindWindow('Shell_TrayWnd', $null)
+        if ($trayHwnd -ne [IntPtr]::Zero) {
+            $trayEl = [System.Windows.Automation.AutomationElement]::FromHandle($trayHwnd)
+            if ($trayEl) {
+                $btnCond = New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [System.Windows.Automation.ControlType]::Button
+                )
+                $btns = $trayEl.FindAll([System.Windows.Automation.TreeScope]::Descendants, $btnCond)
+                $bestBtn = $null
+                $bestLen = 9999
+                foreach ($el in $btns) {
+                    $autoId = [string]$el.Current.AutomationId
+                    if ($autoId -notlike 'Appid:*') { continue }
+                    $rawName = ([string]$el.Current.Name -replace '\s+pinned$', '').Trim()
+                    $baseName = ($rawName -replace '\s*[-–—]\s*\d+\s+running\s+windows?.*$', '').Trim()
+                    if ($baseName -ieq $clean) {
+                        $bestBtn = @{ name = $baseName; appId = ($autoId -replace '^Appid:\s*', '').Trim() }
+                        break
+                    }
+                    if ($baseName -and $baseName.IndexOf($clean, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -and $baseName.Length -lt $bestLen) {
+                        $bestLen = $baseName.Length
+                        $bestBtn = @{ name = $baseName; appId = ($autoId -replace '^Appid:\s*', '').Trim() }
+                    }
+                }
+                if ($bestBtn -and $bestBtn.appId) {
+                    Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\$($bestBtn.appId)"
+                    return @{ ok = $true; summary = "Launched taskbar app '$($bestBtn.name)'"; windowTitle = $bestBtn.name }
+                }
+            }
+        }
+    } catch {}
+
+    # 6. Start Menu .lnk shortcuts
     try {
         $shortcutDirs = @(
             "$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
@@ -578,12 +781,38 @@ function Resolve-AndLaunchNativeApp {
             } | Sort-Object { $_.BaseName.Length } | Select-Object -First 1
             if ($lnk) {
                 Start-Process -FilePath $lnk.FullName
-                return @{ ok = $true; summary = "Launched Start Menu shortcut '$($lnk.BaseName)'" }
+                return @{ ok = $true; summary = "Launched Start Menu shortcut '$($lnk.BaseName)'"; windowTitle = $lnk.BaseName }
             }
         }
     } catch {}
 
-    # 5. Friendly alias & Windows Registry App Paths
+    # 7. Common per-user install locations (Spotify, %LOCALAPPDATA%\Programs)
+    if ($clean -match 'spotify' -and $env:APPDATA) {
+        $spotifyExe = Join-Path $env:APPDATA 'Spotify\Spotify.exe'
+        if (Test-Path -LiteralPath $spotifyExe) {
+            Start-Process -FilePath $spotifyExe
+            return @{ ok = $true; summary = "Launched 'Spotify'"; windowTitle = 'Spotify' }
+        }
+    }
+    try {
+        $localProgs = Join-Path $env:LOCALAPPDATA 'Programs'
+        if ($localProgs -and (Test-Path -LiteralPath $localProgs)) {
+            $dirMatch = Get-ChildItem -LiteralPath $localProgs -Directory -ErrorAction SilentlyContinue | Where-Object {
+                $_.Name -ieq $clean -or $_.Name.IndexOf($clean, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+            } | Sort-Object { $_.Name.Length } | Select-Object -First 1
+            if ($dirMatch) {
+                $exe = Get-ChildItem -LiteralPath $dirMatch.FullName -Filter '*.exe' -ErrorAction SilentlyContinue | Where-Object {
+                    $_.BaseName -notmatch '(uninstall|update|helper|crash)'
+                } | Sort-Object @{ Expression = { if ($_.BaseName -ieq $clean) { 0 } elseif ($_.BaseName -ieq $dirMatch.Name) { 1 } else { 2 } } }, @{ Expression = { $_.BaseName.Length } } | Select-Object -First 1
+                if ($exe) {
+                    Start-Process -FilePath $exe.FullName
+                    return @{ ok = $true; summary = "Launched '$($exe.BaseName)'"; windowTitle = $exe.BaseName }
+                }
+            }
+        }
+    } catch {}
+
+    # 8. Friendly alias & Windows Registry App Paths
     $aliasExe = switch ($clean.ToLowerInvariant()) {
         'google chrome' { 'chrome.exe' }
         'chrome' { 'chrome.exe' }
@@ -606,24 +835,24 @@ function Resolve-AndLaunchNativeApp {
                 $exePath = (Get-ItemProperty -Path $regKey -ErrorAction SilentlyContinue).'(default)'
                 if ($exePath -and (Test-Path -LiteralPath $exePath.Trim('"'))) {
                     Start-Process -FilePath $exePath.Trim('"')
-                    return @{ ok = $true; summary = "Launched '$clean' via App Paths ($exePath)" }
+                    return @{ ok = $true; summary = "Launched '$clean' via App Paths ($exePath)"; windowTitle = $clean }
                 }
             } catch {}
         }
     }
 
-    # 6. Fallback direct Start-Process (executable with or without args)
+    # 9. Fallback direct Start-Process (executable with or without args)
     try {
         if ($clean -match '^(\S+\.(?:exe|cmd|bat|lnk))\s+(.+)$') {
             Start-Process -FilePath $Matches[1] -ArgumentList $Matches[2]
             return @{ ok = $true; summary = "Launched '$($Matches[1])' with arguments" }
         }
         Start-Process -FilePath $aliasExe
-        return @{ ok = $true; summary = "Launched application '$clean'" }
+        return @{ ok = $true; summary = "Launched application '$clean'"; windowTitle = $clean }
     } catch {
         try {
             Start-Process -FilePath $clean
-            return @{ ok = $true; summary = "Launched application '$clean'" }
+            return @{ ok = $true; summary = "Launched application '$clean'"; windowTitle = $clean }
         } catch {
             return @{ ok = $false; summary = "Could not find installed app matching '$clean'." }
         }
@@ -805,6 +1034,17 @@ switch ($action) {
             $launched = Resolve-AndLaunchNativeApp -AppTarget $appTarget
             $actionOk = [bool]$launched.ok
             $summary = [string]$launched.summary
+            if ($launched.windowTitle) { $resolvedWindowTitle = [string]$launched.windowTitle }
+        }
+    }
+    'list_apps' {
+        $query = if ($payload.query) { [string]$payload.query } elseif ($payload.text) { [string]$payload.text } else { '' }
+        $apps = @(Get-InstalledDesktopApps -Query $query)
+        $extraData = [ordered]@{ apps = $apps; count = $apps.Count }
+        $summary = if ($query) {
+            "Found $($apps.Count) PC app(s) matching '$query'"
+        } else {
+            "Listed $($apps.Count) PC apps (taskbar, running, desktop, and installed)"
         }
     }
     'get_foreground' {
@@ -845,4 +1085,4 @@ if ($notFoundFlag) {
 if ($null -ne $availableWindowTitles) {
     $output.availableWindows = $availableWindowTitles
 }
-$output | ConvertTo-Json -Compress
+$output | ConvertTo-Json -Depth 6 -Compress

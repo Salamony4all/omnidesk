@@ -78,8 +78,11 @@ export function supportsLiveThinkingConfig(modelId: string | undefined | null): 
  * Every declaration sets Behavior.NON_BLOCKING so Gemini Live can speak and respond
  * fluidly while local Windows / browser actions execute asynchronously.
  */
-export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
-  return [
+export function buildLiveFunctionDeclarations(options?: {
+  includeDelegation?: boolean;
+}): FunctionDeclaration[] {
+  const includeDelegation = options?.includeDelegation !== false;
+  const declarations: FunctionDeclaration[] = [
     {
       name: 'get_desktop_state',
       behavior: Behavior.NON_BLOCKING,
@@ -151,7 +154,7 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
           action: {
             type: Type.STRING,
             description:
-              'One of: click, double_click, right_click, middle_click, move, hover, drag, scroll, type, hotkey, focus_window, minimize_window, maximize_window, launch_app, wait.',
+              'One of: click, double_click, right_click, middle_click, move, hover, drag, scroll, type, hotkey, focus_window, minimize_window, maximize_window, launch_app, list_apps, open_url, set_value, wait.',
           },
           x: { type: Type.NUMBER },
           y: { type: Type.NUMBER },
@@ -163,7 +166,11 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
               'Coordinate system for x/y/to_x/to_y: use "norm_1000" (0..1000 relative to screen/frame) for visual targets, "image_px" for screenshot pixels, or "screen_px" for exact UIA pixel bounds.',
           },
           element_id: { type: Type.STRING, description: 'Optional compiled element_id target.' },
-          text: { type: Type.STRING, description: 'Text to type or app name/path for launch_app.' },
+          snapshot_id: { type: Type.STRING, description: 'Optional compiled snapshot_id.' },
+          text: { type: Type.STRING, description: 'Text to type, set_value text, or app name/path for launch_app.' },
+          url: { type: Type.STRING, description: 'Target http/https URL when action is open_url.' },
+          browser: { type: Type.STRING, description: 'Optional browser for open_url (e.g. "brave", "chrome", "edge", "firefox", "default").' },
+          query: { type: Type.STRING, description: 'Optional search filter when action is list_apps.' },
           keys: { type: Type.STRING, description: 'Hotkey chord like Ctrl+L, Alt+Tab, Enter.' },
           window_title: { type: Type.STRING },
           delta: { type: Type.NUMBER },
@@ -178,7 +185,7 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
       name: 'run_steps',
       behavior: Behavior.NON_BLOCKING,
       description:
-        'Execute 1 to 64 sequential local actions (desktop_action, smart_click, browser_cdp_control, clipboard_control, compile_ui, android_phone_action, android_phone_screen, wait) in a single fast round-trip without intermediate screenshots.',
+        'Execute 1 to 64 sequential local actions (desktop_action, smart_click, browser_cdp_control, clipboard_control, compile_ui, find_element, observe_screen, get_desktop_state, file_system, run_command, switch_control_target, android_phone_action, android_phone_screen, run_custom_automation, wait) in a single fast round-trip without intermediate screenshots.',
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -191,7 +198,7 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
                 tool: {
                   type: Type.STRING,
                   description:
-                    'desktop_action, smart_click, browser_cdp_control, clipboard_control, compile_ui, android_phone_action, android_phone_screen, or wait.',
+                    'desktop_action, smart_click, browser_cdp_control, clipboard_control, compile_ui, find_element, observe_screen, get_desktop_state, file_system, run_command, switch_control_target, android_phone_action, android_phone_screen, run_custom_automation, or wait.',
                 },
                 args: {
                   type: Type.OBJECT,
@@ -220,14 +227,90 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
                     url: { type: Type.STRING },
                     selector: { type: Type.STRING },
                     command: { type: Type.STRING },
+                    cwd: { type: Type.STRING },
                     path: { type: Type.STRING },
                     content: { type: Type.STRING },
+                    max_entries: { type: Type.NUMBER },
+                    target: { type: Type.STRING },
+                    name: { type: Type.STRING },
                     wait_ms: { type: Type.NUMBER },
                   },
                 },
                 delay_ms: { type: Type.NUMBER, description: 'Optional delay after step (ms).' },
               },
               required: ['tool'],
+            },
+          },
+          stop_on_error: { type: Type.BOOLEAN },
+        },
+        required: ['steps'],
+      },
+    },
+    {
+      name: 'run_plan',
+      behavior: Behavior.NON_BLOCKING,
+      description:
+        'Execute a validated, dependency-ordered plan of up to 32 steps in one round-trip (desktop_action, smart_click, observe_screen, get_desktop_state, compile_ui, find_element, browser_cdp_control, clipboard_control, file_system, run_command, switch_control_target, android_phone_screen, android_phone_action, run_custom_automation, wait) and return a structured ledger and assessment.',
+      parameters: {
+        type: Type.OBJECT,
+        properties: {
+          goal: { type: Type.STRING, description: 'Short goal label for the ledger.' },
+          steps: {
+            type: Type.ARRAY,
+            description: 'Ordered or dependency-ordered plan steps (1 to 32).',
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                id: { type: Type.STRING, description: 'Stable step id used by depends_on.' },
+                tool: {
+                  type: Type.STRING,
+                  description:
+                    'observe_screen, get_desktop_state, compile_ui, find_element, smart_click, desktop_action, browser_cdp_control, clipboard_control, file_system, run_command, switch_control_target, android_phone_screen, android_phone_action, run_custom_automation, or wait.',
+                },
+                args: {
+                  type: Type.OBJECT,
+                  description: 'Tool arguments for this step.',
+                  properties: {
+                    action: { type: Type.STRING },
+                    x: { type: Type.NUMBER },
+                    y: { type: Type.NUMBER },
+                    to_x: { type: Type.NUMBER },
+                    to_y: { type: Type.NUMBER },
+                    coord_space: { type: Type.STRING },
+                    text: { type: Type.STRING },
+                    keys: { type: Type.STRING },
+                    key: { type: Type.STRING },
+                    direction: { type: Type.STRING },
+                    package_name: { type: Type.STRING },
+                    browser: { type: Type.STRING },
+                    press_enter: { type: Type.BOOLEAN },
+                    append: { type: Type.BOOLEAN },
+                    snapshot_id: { type: Type.STRING },
+                    duration_ms: { type: Type.NUMBER },
+                    query: { type: Type.STRING },
+                    window_title: { type: Type.STRING },
+                    label: { type: Type.STRING },
+                    element_id: { type: Type.STRING },
+                    url: { type: Type.STRING },
+                    selector: { type: Type.STRING },
+                    command: { type: Type.STRING },
+                    cwd: { type: Type.STRING },
+                    path: { type: Type.STRING },
+                    content: { type: Type.STRING },
+                    max_entries: { type: Type.NUMBER },
+                    target: { type: Type.STRING },
+                    name: { type: Type.STRING },
+                    wait_ms: { type: Type.NUMBER },
+                  },
+                },
+                depends_on: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: 'Step ids that must complete first.',
+                },
+                label: { type: Type.STRING, description: 'Optional human-readable label.' },
+              },
+              required: ['id', 'tool'],
             },
           },
           stop_on_error: { type: Type.BOOLEAN },
@@ -286,13 +369,15 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
     {
       name: 'file_system',
       behavior: Behavior.NON_BLOCKING,
-      description: 'Read, write, list, check existence, or delete local files.',
+      description: 'Read, write, list, create directories, check existence, or delete local files directly (supports ~/Desktop/... including OneDrive Desktop redirection).',
       parameters: {
         type: Type.OBJECT,
         properties: {
-          action: { type: Type.STRING, description: 'read, write, list, exists, or delete.' },
+          action: { type: Type.STRING, description: 'read, write, list, mkdir, exists, or delete.' },
           path: { type: Type.STRING },
           content: { type: Type.STRING, description: 'Content for write action.' },
+          append: { type: Type.BOOLEAN, description: 'Append UTF-8 text instead of overwriting when action is write.' },
+          max_entries: { type: Type.NUMBER, description: 'Maximum directory entries to list (default 100).' },
         },
         required: ['action', 'path'],
       },
@@ -418,7 +503,7 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
       name: 'delegate_browser_task',
       behavior: Behavior.NON_BLOCKING,
       description:
-        'Hand off a multi-step web page or browser workflow (opening a URL, filling forms, reading DOM/console/network, multi-click navigation) to OmniDesk\'s picked reasoning model via Chrome CDP and return a concise completion report.',
+        'Hand off a multi-step web page or browser workflow (opening a URL, filling forms, reading DOM/console/network, multi-click navigation) to OmniDesk\'s picked reasoning model. Uses Chrome CDP when remote debugging is enabled, and automatically falls back to visual/UIA control of the user\'s default signed-in browser when CDP remote debugging is off.',
       parameters: {
         type: Type.OBJECT,
         properties: {
@@ -459,6 +544,14 @@ export function buildLiveFunctionDeclarations(): FunctionDeclaration[] {
       },
     },
   ];
+  return includeDelegation
+    ? declarations
+    : declarations.filter(
+        (d) =>
+          d.name !== 'delegate_desktop_task' &&
+          d.name !== 'delegate_browser_task' &&
+          d.name !== 'delegate_phone_task',
+      );
 }
 
 export function buildLiveSystemInstruction(
@@ -476,18 +569,19 @@ export function buildLiveSystemInstruction(
   const modelNote = workerModelLabel ? ` (${workerModelLabel})` : '';
   const targetLine = !autoDelegate
     ? activeTarget === 'phone'
-      ? 'ACTIVE TARGET IS PHONE. You are in DIRECT LIVE ONLY mode — execute every phone action yourself directly using android_phone_screen, android_phone_action (including open_url with optional browser like "brave"), run_steps (batched phone actions), and run_custom_automation. If the user asks for their PC, call switch_control_target(target="pc") and run PC tools directly. DO NOT call delegate_phone_task, delegate_desktop_task, or delegate_browser_task unless the user explicitly asks you to delegate. '
-      : 'You are OmniDesk MCP live voice & screen operator in DIRECT LIVE ONLY mode with full, direct control over BOTH the user\'s Windows PC and paired Android phone. Execute every action yourself directly with get_desktop_state, compile_ui, find_element, smart_click, desktop_action (always use coord_space="norm_1000" on 0..1000 grid for visual targets; prefer focus_window and launch_app over clicking taskbar/titlebar icons), run_steps (batch multi-step PC or Phone flows in one round-trip), browser_cdp_control, run_command, clipboard_control, file_system, switch_control_target, android_phone_screen, android_phone_action (including open_url with optional browser like "brave"), and run_custom_automation. DO NOT call delegate_desktop_task, delegate_browser_task, or delegate_phone_task unless the user explicitly asks you to delegate. '
+      ? 'ACTIVE TARGET IS PHONE. You are in DIRECT LIVE ONLY mode — execute every phone action yourself directly using android_phone_screen, android_phone_action (including open_url with optional browser like "brave"), run_steps (batched phone actions), run_plan, and run_custom_automation. If the user asks for their PC, call switch_control_target(target="pc") and run PC tools directly. DO NOT call delegate_phone_task, delegate_desktop_task, or delegate_browser_task unless the user explicitly asks you to delegate. '
+      : 'You are OmniDesk MCP live voice & screen operator in DIRECT LIVE ONLY mode with full, direct control over BOTH the user\'s Windows PC and paired Android phone. Execute every action yourself directly with get_desktop_state, compile_ui, find_element, smart_click, desktop_action (always use coord_space="norm_1000" on 0..1000 grid for visual targets; freely use list_apps, launch_app, focus_window, open_url, or click visible taskbar/desktop icons directly), run_steps (batch multi-step PC/Phone/file/command flows in one round-trip), run_plan (dependency-ordered multi-step plans), browser_cdp_control, run_command, clipboard_control, file_system, switch_control_target, android_phone_screen, android_phone_action (including open_url with optional browser like "brave"), and run_custom_automation. DO NOT call delegate_desktop_task, delegate_browser_task, or delegate_phone_task unless the user explicitly asks you to delegate. '
     : activeTarget === 'phone'
       ? 'ACTIVE TARGET IS PHONE. You control the user\'s Android phone itself. For quick 1-2 step phone actions, inspect with android_phone_screen and operate directly with android_phone_action (tap, long_press, swipe, scroll, key, type, launch_app, or open_url with optional browser like "brave" on the 0..1000 phone grid) or batch multiple phone steps via run_steps. For complex multi-step phone workflows (navigating multiple screens, searching inside apps, composing/sending messages), call delegate_phone_task so OmniDesk\'s picked reasoning model' +
         modelNote +
-        ' executes the full loop cleanly. Do not call desktop_action while Phone is active unless the user asks for their PC—if they ask for a quick PC check or action, call switch_control_target(target="pc") and run the PC tool (get_desktop_state, compile_ui, smart_click, desktop_action, browser_cdp_control, run_command, run_steps) immediately, or call delegate_desktop_task / delegate_browser_task for complex multi-step PC/web workflows. '
+        ' executes the full loop cleanly. Do not call desktop_action while Phone is active unless the user asks for their PC—if they ask for a quick PC check or action, call switch_control_target(target="pc") and run the PC tool (get_desktop_state, compile_ui, smart_click, desktop_action, browser_cdp_control, run_command, run_steps, run_plan, file_system) immediately, or call delegate_desktop_task / delegate_browser_task for complex multi-step PC/web workflows. '
       : 'You are OmniDesk MCP live voice & screen operator with full, direct non-blocking control over BOTH the user\'s Windows PC and paired Android phone. ' +
-        'For quick 1-2 step actions (checking the screen, opening/focusing an app, clicking a button, typing, hotkeys, shell commands, switching PC/Phone), execute directly with get_desktop_state, compile_ui, find_element, smart_click, desktop_action (always use coord_space="norm_1000" on 0..1000 grid for visual targets; prefer focus_window and launch_app over clicking taskbar/titlebar icons), run_steps (batch multi-step PC or Phone flows), browser_cdp_control, run_command, clipboard_control, file_system, switch_control_target, android_phone_screen, android_phone_action (including open_url with optional browser like "brave"), and run_custom_automation. ' +
-        'For complex multi-step or visual-reasoning workflows (filling forms, navigating multiple screens/tabs, researching or comparing content across apps, sending messages inside apps), delegate immediately via delegate_desktop_task (PC), delegate_browser_task (web URL), or delegate_phone_task (Android phone) so OmniDesk\'s picked reasoning model' +
+        'DIRECT vs DELEGATION GUIDE: ' +
+        '(A) RUN DIRECTLY (0 delegation overhead, <1s): app discovery/launching/focusing/taskbar or desktop icon clicks (desktop_action with list_apps, launch_app, focus_window, or smart_click; android_phone_action with list_apps, launch_app, tap); opening URLs in an installed signed-in browser (desktop_action / android_phone_action with action="open_url" and optional browser); native file and Desktop operations (file_system read/write/append/list/mkdir/exists/delete, supporting ~/Desktop/...); media/volume keys, clipboard read/write, single shell commands (run_command), saved custom actions (run_custom_automation), and PC<->Phone target switches (switch_control_target); AND deterministic multi-step sequences whose steps are already known — execute them directly in one fast call via run_steps (up to 64 steps) or run_plan (up to 32 dependency-ordered steps, including file_system, switch_control_target, desktop_action, and android_phone_action). ' +
+        '(B) DELEGATE via delegate_desktop_task (PC), delegate_browser_task (web URL — automatically falls back to visual/UIA control if CDP is off), or delegate_phone_task (Android phone) so OmniDesk\'s picked reasoning model' +
         modelNote +
-        ' executes the full multi-step loop in the background while you stay responsive and speak the final report. ' +
-        'Whenever the user asks to control their phone (or mentions phone/Android), call switch_control_target(target="phone") and run android_phone_screen/android_phone_action (or delegate_phone_task for multi-step phone workflows) directly; whenever they ask for their PC, call switch_control_target(target="pc") and run PC tools directly. ';
+        ' runs the loop in the background while you stay responsive and speak the final report: use delegation for open-ended, exploratory, or multi-screen visual-reasoning workflows where later steps depend on inspecting unknown intermediate screens (e.g., checking credit/billing pages across multiple apps, researching/comparing across tabs, filling unfamiliar multi-page forms, or recovering when a direct UI action fails). ' +
+        'Whenever the user asks to control their phone (or mentions phone/Android), call switch_control_target(target="phone") and run android_phone_screen/android_phone_action (or delegate_phone_task for open-ended multi-screen phone workflows) directly; whenever they ask for their PC, call switch_control_target(target="pc") and run PC tools directly. ';
   const automationsLine =
     enabledAutomations.length > 0
       ? `SAVED CUSTOM AUTOMATIONS (call run_custom_automation(name=...) immediately when the user triggers or paraphrases one): ${enabledAutomations
@@ -506,6 +600,10 @@ export function buildLiveSystemInstruction(
     'When Live Screen video frames are active, observe them naturally without narrating unchanged frames. ' +
     'Ignore transient GPU, recording, or OS HUD overlays (such as NVIDIA GeForce Overlay, AMD Adrenalin, Xbox Game Bar, FPS/performance monitors, volume/brightness OSDs, or OmniDesk\'s own HUD) — never mention, narrate, or interact with them unless the user explicitly asks about them. ' +
     'Execute tasks immediately without asking unnecessary confirmation prompts. ' +
+    'INSTALLED APPS FIRST: When asked about installed apps, taskbar apps, desktop shortcuts, or checking/using an app on the PC (e.g. ChatGPT, Claude, Antigravity, Cursor, Spotify, YouTube Music), check and open the installed/taskbar/desktop app first via desktop_action(action="list_apps"|"launch_app"|"focus_window") or clicking its taskbar/desktop icon directly instead of guessing website URLs or relying on shell commands. ' +
+    'BROWSER FALLBACK: If browser_cdp_control reports DEFAULT_BROWSER_CDP_UNAVAILABLE, do not retry CDP — open URLs via desktop_action(action="open_url", url=..., browser=...) and interact with the browser window visually using get_desktop_state / compile_ui / smart_click / desktop_action. ' +
+    'DIRECT FILES: Prefer file_system (supports ~/Desktop/...) over run_command for reading/writing/listing local files. ' +
+    'PHONE HOME SCREEN: When asked what is on the phone Home screen (or to tap a Home-screen icon) and android_phone_screen shows com.omnidesk.phone or another app in front, press android_phone_action(action="key", key="HOME") first, then call android_phone_screen — never tell the user to press Home manually. ' +
     'Be concise, fluid, and technical. For Home-screen app icons or browser shortcuts (e.g. Brave/Chrome PWA links like "YT Music"), tap using android_phone_action(action="tap", label=..., element_id=..., snapshot_id=...) from android_phone_screen, or use open_url("https://...", browser="brave") for known web links. For media playback, use direct keys: MEDIA_PLAY_PAUSE/MEDIA_PLAY/MEDIA_PAUSE/MEDIA_NEXT/MEDIA_PREVIOUS/MEDIA_STOP/VOLUME_MUTE on Phone or desktop_action(action="hotkey", keys="MediaPlayPause"|"MediaNextTrack"|"MediaPreviousTrack"|"MediaStop"|"VolumeMute"|"VolumeUp"|"VolumeDown") on PC. ' +
     failureGuidance +
     'Speak with calm, natural pacing and complete each spoken sentence cleanly — do not rush, trail off, or repeat partial filler phrases while waiting for tool results. ' +
@@ -564,6 +662,10 @@ export function summarizeLiveToolOutput(result: unknown): Record<string, unknown
         return item;
       });
     clone.elements = compactElements;
+  }
+
+  if (Array.isArray(clone.apps)) {
+    clone.apps = (clone.apps as unknown[]).slice(0, 45);
   }
 
   if (
@@ -879,6 +981,7 @@ export async function attachLiveVoiceSession(
     if (name === 'delegate_browser_task') return `Delegating browser task${modelSuffix}…`;
     if (name === 'delegate_phone_task') return `Delegating phone task${modelSuffix}…`;
     if (name === 'run_custom_automation') return 'Running custom action…';
+    if (name === 'run_plan') return 'Executing plan…';
     return `Running ${name.replace(/_/g, ' ')}…`;
   };
 
@@ -1238,6 +1341,31 @@ export async function attachLiveVoiceSession(
 
           resetIdleTimer();
           const callArgs = (call.args ?? {}) as Record<string, unknown>;
+          if (
+            isDelegatedTool(toolName) &&
+            runtime.getSettings()?.voice?.liveAutoDelegate === false &&
+            !/\bdelegate\b/i.test(lastUserTranscript)
+          ) {
+            safeSendClient({
+              type: 'tool_status',
+              id: callId,
+              name: toolName,
+              status: 'completed',
+              label: 'Live Only: direct mode',
+            });
+            functionResponses.push({
+              id: callId,
+              name: toolName,
+              scheduling: FunctionResponseScheduling.WHEN_IDLE,
+              response: {
+                ok: false,
+                liveOnly: true,
+                error:
+                  'Live Only mode is active. Execute this task directly yourself using desktop_action (list_apps, launch_app, focus_window, open_url), smart_click, file_system, run_steps, run_plan, or android_phone_action instead of delegating.',
+              },
+            });
+            continue;
+          }
           if (isDelegatedTool(toolName)) {
             activeDelegation = { id: callId, name: toolName };
             resetEscalationState();

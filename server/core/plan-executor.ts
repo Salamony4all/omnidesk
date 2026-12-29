@@ -12,6 +12,12 @@ export const PLAN_TOOL_NAMES = [
   'desktop_action',
   'browser_cdp_control',
   'clipboard_control',
+  'file_system',
+  'run_command',
+  'switch_control_target',
+  'android_phone_screen',
+  'android_phone_action',
+  'run_custom_automation',
   'wait',
 ] as const;
 

@@ -348,5 +348,14 @@ describe('remote-ui-utils', () => {
       'Listening · PC',
     );
   });
+
+  it('proactively minimizes for installed AI app checks and app-name prompts while keeping greetings open', () => {
+    assert.equal(
+      shouldProactivelyMinimizeForPrompt('check all my installed AI application credit limits'),
+      true,
+    );
+    assert.equal(shouldProactivelyMinimizeForPrompt('Spotify?'), true);
+    assert.equal(shouldProactivelyMinimizeForPrompt('hi'), false);
+  });
 });
 

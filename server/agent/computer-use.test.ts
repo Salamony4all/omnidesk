@@ -187,6 +187,8 @@ test('tool builders emit valid schemas matching WindowsDesktopDriver and Browser
   const deskActions = (deskSpec?.parameters.properties.action as { enum?: string[] })?.enum ?? [];
   assert.ok(
     deskActions.includes('launch_app') &&
+      deskActions.includes('list_apps') &&
+      deskActions.includes('open_url') &&
       deskActions.includes('wait') &&
       deskActions.includes('move') &&
       deskActions.includes('hover') &&
@@ -201,14 +203,32 @@ test('tool builders emit valid schemas matching WindowsDesktopDriver and Browser
   assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'clipboard_control'));
   assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'file_system'));
   assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'android_phone_screen'));
-    assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'android_phone_action'));
-    assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'run_plan'));
-    const runPlanSpec = OMNIDESK_AGENT_TOOL_SPECS.find((t) => t.name === 'run_plan');
-    const planSteps = runPlanSpec?.parameters.properties.steps as {
+  assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'android_phone_action'));
+  assert.ok(OMNIDESK_AGENT_TOOL_SPECS.some((t) => t.name === 'run_plan'));
+  const runStepsSpec = OMNIDESK_AGENT_TOOL_SPECS.find((t) => t.name === 'run_steps');
+  const stepTools =
+    (runStepsSpec?.parameters.properties.steps as {
       items?: { properties?: { tool?: { enum?: string[] } } };
-    };
-    const planTools = planSteps?.items?.properties?.tool?.enum ?? [];
-    assert.ok(planTools.includes('desktop_action') && planTools.includes('wait') && planTools.includes('observe_screen'));
+    })?.items?.properties?.tool?.enum ?? [];
+  assert.ok(
+    stepTools.includes('switch_control_target') &&
+      stepTools.includes('file_system') &&
+      stepTools.includes('run_command') &&
+      stepTools.includes('observe_screen'),
+  );
+  const runPlanSpec = OMNIDESK_AGENT_TOOL_SPECS.find((t) => t.name === 'run_plan');
+  const planSteps = runPlanSpec?.parameters.properties.steps as {
+    items?: { properties?: { tool?: { enum?: string[] } } };
+  };
+  const planTools = planSteps?.items?.properties?.tool?.enum ?? [];
+  assert.ok(
+    planTools.includes('desktop_action') &&
+      planTools.includes('wait') &&
+      planTools.includes('observe_screen') &&
+      planTools.includes('file_system') &&
+      planTools.includes('switch_control_target') &&
+      planTools.includes('android_phone_action'),
+  );
 });
 
 test('buildBackendSystemInstruction forbids self-introductions and slash commands while explaining live vision', () => {
@@ -221,6 +241,9 @@ test('buildBackendSystemInstruction forbids self-introductions and slash command
   assert.match(sys, /NEVER introduce yourself/i);
   assert.match(sys, /NEVER tell the user to type slash commands/i);
   assert.match(sys, /live observation of the user’s screen/i);
+  assert.match(sys, /Installed Apps First/i);
+  assert.match(sys, /com\.omnidesk\.phone/);
+  assert.doesNotMatch(sys, /over clicking titlebar\/taskbar icons/i);
 
   const phoneSys = buildBackendSystemInstruction({
     environment: 'packaged-exe',

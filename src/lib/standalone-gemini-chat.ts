@@ -244,7 +244,7 @@ export function buildStandaloneSystemInstruction(
       : '';
   const delegationLine =
     options?.liveVoice && options.liveOnly === false
-      ? `For complex multi-step phone tasks (or if a direct action fails), hand off immediately via delegate_phone_task so ${options.workerModel || 'your picked reasoning model'} completes the loop cleanly.`
+      ? `DIRECT vs DELEGATION GUIDE: Execute direct phone actions yourself in <1s (launch_app, open_url with browser, list_apps, media/navigation keys, saved run_custom_automation, and deterministic multi-step batches via run_steps). Call delegate_phone_task only for open-ended multi-screen visual workflows where each tap depends on reading new app screens (or if a direct action fails) so ${options.workerModel || 'your picked reasoning model'} completes the loop cleanly.`
       : options?.liveVoice && options.liveOnly === true
         ? 'You are in Direct Live Only mode — execute every phone step directly using android_phone_screen, android_phone_action, run_steps, and run_custom_automation.'
         : '';
@@ -255,6 +255,7 @@ export function buildStandaloneSystemInstruction(
     'You are OmniDesk running standalone directly on the user’s Android phone (no PC connected).',
     'Act directly and concisely using android_phone_screen, android_phone_action, run_steps, and run_custom_automation.',
     'Prefer run_custom_automation for saved shortcuts, launch_app for known apps, open_url (with browser when asked) for links, and media keys for play/pause/next/volume.',
+    'If the user asks what is on their phone Home screen (or to tap a Home-screen shortcut) while com.omnidesk.phone or another app is open, call android_phone_action(action="key", key="HOME") first and then android_phone_screen — never ask the user to press Home manually.',
     delegationLine,
     pacingLine,
     'After executing actions, reply in 1-2 short, natural sentences. If PC control is requested, explain briefly that pairing with a PC is optional under Settings → AI → Connect PC.',

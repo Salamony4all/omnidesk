@@ -118,6 +118,9 @@ test('Live system instruction switches to phone self-control when the phone is t
   assert.match(pc, /android_phone_screen/);
   assert.match(pc, /desktop_action/);
   assert.match(pc, /NVIDIA GeForce Overlay/i);
+  assert.match(pc, /INSTALLED APPS FIRST/i);
+  assert.match(pc, /PHONE HOME SCREEN/i);
+  assert.doesNotMatch(pc, /over clicking taskbar\/titlebar icons/i);
   assert.doesNotMatch(pc, /ACTIVE TARGET IS PHONE/);
 });
 
@@ -131,6 +134,7 @@ test('Live function declarations expose full control surface with aligned schema
     'smart_click',
     'desktop_action',
     'run_steps',
+    'run_plan',
     'browser_cdp_control',
     'run_command',
     'clipboard_control',
@@ -145,12 +149,19 @@ test('Live function declarations expose full control surface with aligned schema
   const desktop = decls.find((d) => d.name === 'desktop_action');
   assert.match(String(desktop?.parameters?.properties?.coord_space?.description), /norm_1000/);
   assert.doesNotMatch(String(desktop?.parameters?.properties?.coord_space?.description), /normalized_1000/);
+  assert.match(String(desktop?.parameters?.properties?.action?.description), /\blist_apps\b/);
+  assert.match(String(desktop?.parameters?.properties?.action?.description), /\bopen_url\b/);
+  const fsDecl = decls.find((d) => d.name === 'file_system');
+  assert.match(String(fsDecl?.parameters?.properties?.action?.description), /\bmkdir\b/);
+  assert.ok(fsDecl?.parameters?.properties?.append);
   const cdp = decls.find((d) => d.name === 'browser_cdp_control');
   assert.match(String(cdp?.parameters?.properties?.action?.description), /\bfill\b/);
   assert.match(String(cdp?.parameters?.properties?.action?.description), /\bevaluate\b/);
   assert.ok(cdp?.parameters?.properties?.script);
 
   const runSteps = decls.find((d) => d.name === 'run_steps');
+  assert.match(String(runSteps?.description), /\bswitch_control_target\b/);
+  assert.match(String(runSteps?.description), /\bfile_system\b/);
   const stepArgsProps = (
     runSteps?.parameters?.properties?.steps as {
       items?: { properties?: { args?: { properties?: Record<string, unknown> } } };
@@ -159,6 +170,16 @@ test('Live function declarations expose full control surface with aligned schema
   assert.ok(
     stepArgsProps && Object.keys(stepArgsProps).length > 0,
     'run_steps.steps[].args must define non-empty properties for Gemini schema validation',
+  );
+  const runPlan = decls.find((d) => d.name === 'run_plan');
+  const planArgsProps = (
+    runPlan?.parameters?.properties?.steps as {
+      items?: { properties?: { args?: { properties?: Record<string, unknown> } } };
+    }
+  )?.items?.properties?.args?.properties;
+  assert.ok(
+    planArgsProps && Object.keys(planArgsProps).length > 0,
+    'run_plan.steps[].args must define non-empty properties for Gemini schema validation',
   );
 });
 
@@ -1004,6 +1025,102 @@ test('toggling liveAutoDelegate mid-session pushes updated systemInstruction via
   runtimeBus.emit('sse', { type: 'settings', data: {} });
   assert.equal(contextUpdates.length, 2);
   assert.doesNotMatch(contextUpdates[1], /DIRECT LIVE ONLY/i);
+});
+
+test('Live Only mode omits delegation tools when requested and blocks unprompted delegate calls at runtime', async (t) => {
+  const directOnlyDecls = buildLiveFunctionDeclarations({ includeDelegation: false });
+  const directNames = new Set(directOnlyDecls.map((d) => d.name));
+  assert.equal(directNames.has('delegate_desktop_task'), false);
+  assert.equal(directNames.has('delegate_browser_task'), false);
+  assert.equal(directNames.has('delegate_phone_task'), false);
+  for (const kept of [
+    'desktop_action',
+    'file_system',
+    'run_steps',
+    'run_plan',
+    'switch_control_target',
+    'android_phone_action',
+  ]) {
+    assert.ok(directNames.has(kept), `Expected direct declaration: ${kept}`);
+  }
+
+  const hybridPrompt = buildLiveSystemInstruction('pc', 'gemini-2.5-pro', { autoDelegate: true });
+  assert.match(hybridPrompt, /DIRECT vs DELEGATION GUIDE/);
+  assert.match(hybridPrompt, /run_steps/);
+  assert.match(hybridPrompt, /run_plan/);
+  assert.match(hybridPrompt, /file_system/);
+  assert.match(hybridPrompt, /list_apps/);
+  assert.match(hybridPrompt, /open_url/);
+
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+  const sent: Array<Record<string, unknown>> = [];
+  const toolResponses: Array<{ functionResponses?: Array<{ name?: string; response?: Record<string, unknown> }> }> = [];
+  const executedTools: string[] = [];
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    send(data: string) {
+      sent.push(JSON.parse(data));
+    },
+    close() {
+      this.readyState = 3;
+      socket.emit('close');
+    },
+  });
+  t.after(() => socket.close());
+
+  let invoke!: (message: Pick<LiveServerMessage, 'toolCall' | 'serverContent'>) => void;
+  const runtime = {
+    arbiter,
+    getSettings: () => ({
+      voice: {
+        liveModel: 'test',
+        idleTimeoutSec: 60,
+        liveToolControl: true,
+        liveAutoDelegate: false,
+      },
+      customAutomations: [],
+    }),
+    windowsDriver: { getRuntimeMode: () => 'windows-host', hasNativeCaptureProvider: () => false },
+    pushSystemMessage() {},
+    pushVoiceTranscript() {},
+    executeTool: async (name: string) => {
+      executedTools.push(name);
+      return { ok: true };
+    },
+  } as unknown as OmniDeskRuntime;
+
+  const ai = {
+    live: {
+      connect: async ({ callbacks }: any) => {
+        invoke = callbacks.onmessage;
+        return {
+          close() {},
+          sendToolResponse(resp: { functionResponses?: Array<{ name?: string; response?: Record<string, unknown> }> }) {
+            toolResponses.push(resp);
+          },
+          sendRealtimeInput() {},
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai);
+  socket.emit('message', JSON.stringify({ type: 'voice', enabled: true }));
+  invoke({
+    serverContent: { inputTranscription: { text: 'check my installed apps' } },
+    toolCall: {
+      functionCalls: [{ id: 'del_1', name: 'delegate_desktop_task', args: { goal: 'check apps' } }],
+    },
+  });
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.deepEqual(executedTools, []);
+  const delResp = toolResponses[0]?.functionResponses?.[0];
+  assert.equal(delResp?.name, 'delegate_desktop_task');
+  assert.equal(delResp?.response?.ok, false);
+  assert.equal(delResp?.response?.liveOnly, true);
+  assert.ok(sent.some((m) => m.type === 'tool_status' && m.label === 'Live Only: direct mode'));
 });
 
 
