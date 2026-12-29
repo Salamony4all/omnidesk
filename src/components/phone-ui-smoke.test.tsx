@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { PhonePairingCard } from './phone/PhonePairingCard.tsx';
 import { PhoneControlsDrawer } from './phone/PhoneControlsDrawer.tsx';
 import { ChatCompletedStepsCard, ChatWorkingCard } from './ChatWorkingCard.tsx';
+import { RemoteScreenStage } from './RemoteScreenStage.tsx';
 
 test('PhonePairingCard renders saved session recovery, refresh throbber, and standalone option', () => {
   const html = renderToStaticMarkup(
@@ -317,4 +318,28 @@ test('ChatWorkingCard and ChatCompletedStepsCard render active Live model, colla
   assert.match(completedHtml, /collapsed-step-group/);
   assert.match(completedHtml, /Completed 2 steps/);
   assert.match(completedHtml, /Pressed Play/);
+});
+
+test('RemoteScreenStage shows a signal-lost overlay instead of leaving a black frame', () => {
+  const html = renderToStaticMarkup(
+    <RemoteScreenStage
+      screenFrame={null}
+      screenNotice="PC screen is off or locked — chat and 1-click revive stay active until unlocked."
+      screenStreaming={false}
+      streamMode="fluid"
+      streamTransport="ws"
+      annotations={[]}
+      touchBusy={false}
+      touchFeedback={null}
+      fullscreen={false}
+      onToggleFullscreen={() => {}}
+      onToggleStreaming={() => {}}
+      onChangeStreamMode={() => {}}
+      onRefreshFrame={() => {}}
+      onReconnect={() => {}}
+      onSendTouchAction={async () => {}}
+    />,
+  );
+  assert.match(html, /PC screen is off or locked/);
+  assert.match(html, /Reconnect/);
 });

@@ -154,6 +154,8 @@ export function RemoteScreenStage({
     initialMidY: number;
   } | null>(null);
   const hasLiveVisual = Boolean((rtcStream && videoReady) || screenFrame);
+  const lastFrameAtRef = useRef<number>(0);
+  const [signalLost, setSignalLost] = useState(false);
   const dragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -199,6 +201,27 @@ export function RemoteScreenStage({
     }, 1000);
     return () => clearInterval(timer);
   }, [onCancelDrag]);
+
+  // A frame that stops arriving (PC locked/asleep, bridge dropped, WS dead) must not
+  // leave a black or frozen image on screen with no explanation.
+  useEffect(() => {
+    if (!screenFrame) return;
+    lastFrameAtRef.current = Date.now();
+    setSignalLost(false);
+  }, [screenFrame]);
+
+  useEffect(() => {
+    if (!hasLiveVisual) {
+      setSignalLost(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (lastFrameAtRef.current && Date.now() - lastFrameAtRef.current > 6000) {
+              setSignalLost(true);
+            }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasLiveVisual, screenFrame]);
 
   // Attach hardware-accelerated WebRTC MediaStream to <video> whenever available or after fullscreen remount
   useEffect(() => {
@@ -734,11 +757,26 @@ export function RemoteScreenStage({
           />
         )}
 
-        {!hasLiveVisual && (
-          <div className="absolute inset-0 flex items-center justify-center px-5 text-center text-xs text-zinc-400">
-            {screenNotice || 'Waiting for live PC stream...'}
-          </div>
-        )}
+        {signalLost || disconnected || (!hasLiveVisual && screenNotice) ? (
+                          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-zinc-950/95 px-5 text-center">
+                            <p className="text-xs font-medium leading-relaxed text-zinc-200">
+                              {screenNotice || 'Stream stalled — waiting for frames.'}
+                            </p>
+                    {onReconnect && (
+                      <button
+                        type="button"
+                        onClick={onReconnect}
+                        className="min-h-[36px] rounded-lg border border-white/15 bg-white/5 px-3 text-xs font-semibold text-zinc-100"
+                      >
+                        Reconnect
+                      </button>
+                    )}
+                  </div>
+                ) : !hasLiveVisual ? (
+                  <div className="absolute inset-0 flex items-center justify-center px-5 text-center text-xs text-zinc-400">
+                    Waiting for live PC stream...
+                  </div>
+                ) : null}
 
         {annotationOverlay}
 

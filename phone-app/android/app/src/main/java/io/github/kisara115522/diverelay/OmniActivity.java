@@ -213,6 +213,12 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService decodeExecutor = Executors.newSingleThreadExecutor();
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private long lastDrawnSeq = -1L;
+    private long lastFrameAt = 0L;
+    private long lastSignalOverlayAt = 0L;
+    private boolean hasDrawnFrame = false;
+    private boolean placeholderDrawn = false;
 
     private OmniLink link;
     private volatile boolean shouldReconnect = false;
@@ -1845,7 +1851,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, options);
             if (bitmap == null) return;
             latestBitmap.set(bitmap);
-            latestMeta.set(new FrameMeta(bitmap.getWidth(), bitmap.getHeight(), seq));
+                        latestMeta.set(new FrameMeta(bitmap.getWidth(), bitmap.getHeight(), seq));
+                        lastFrameAt = System.currentTimeMillis();
         } catch (Exception e) {
             Log.d(TAG, "Frame decode failed", e);
         }
@@ -2646,29 +2653,75 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     // ---- renderer ----
 
-    private final class Renderer implements Runnable {
-        @Override
-        public void run() {
-            while (rendererRunning) {
-                Bitmap bitmap = latestBitmap.get();
-                FrameMeta meta = latestMeta.get();
-                if (bitmap != null && meta != null) {
-                    Canvas canvas = surfaceView.getHolder().lockCanvas();
-                    if (canvas != null) {
-                        Rect rect = displayRect();
-                        canvas.drawColor(Color.BLACK);
-                        canvas.drawBitmap(bitmap, null, rect, paint);
-                        surfaceView.getHolder().unlockCanvasAndPost(canvas);
+        private void resetSurfaceRendering() {
+            lastDrawnSeq = -1L;
+            lastSignalOverlayAt = 0L;
+            hasDrawnFrame = false;
+            placeholderDrawn = false;
+        }
+
+        private void drawSurfacePlaceholder(String message) {
+            Canvas canvas = surfaceView.getHolder().lockCanvas();
+            if (canvas == null) return;
+            canvas.drawColor(0xFF05080A);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setColor(0xFFB9C7C4);
+            textPaint.setTextSize(15f);
+            canvas.drawText(message, surfaceView.getWidth() / 2f, surfaceView.getHeight() / 2f, textPaint);
+            surfaceView.getHolder().unlockCanvasAndPost(canvas);
+            placeholderDrawn = true;
+        }
+
+        private void drawSurfaceOverlay(String message) {
+            Canvas canvas = surfaceView.getHolder().lockCanvas();
+            if (canvas == null) return;
+            paint.setARGB(180, 0, 0, 0);
+            canvas.drawRect(0, 0, surfaceView.getWidth(), surfaceView.getHeight(), paint);
+            paint.setARGB(255, 0, 0, 0);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setColor(0xFFFFFFFF);
+            textPaint.setTextSize(15f);
+            canvas.drawText(message, surfaceView.getWidth() / 2f, surfaceView.getHeight() / 2f, textPaint);
+            surfaceView.getHolder().unlockCanvasAndPost(canvas);
+        }
+
+        private final class Renderer implements Runnable {
+            @Override
+            public void run() {
+                while (rendererRunning) {
+                    Bitmap bitmap = latestBitmap.get();
+                    FrameMeta meta = latestMeta.get();
+                    long now = System.currentTimeMillis();
+                    if (bitmap != null && meta != null) {
+                        if (meta.seq != lastDrawnSeq) {
+                            Canvas canvas = surfaceView.getHolder().lockCanvas();
+                            if (canvas != null) {
+                                Rect rect = displayRect();
+                                canvas.drawColor(Color.BLACK);
+                                canvas.drawBitmap(bitmap, null, rect, paint);
+                                surfaceView.getHolder().unlockCanvasAndPost(canvas);
+                                lastDrawnSeq = meta.seq;
+                                hasDrawnFrame = true;
+                                placeholderDrawn = false;
+                            }
+                        }
+                        // Frames stopped (PC locked/asleep/bridge dropped): don't leave a black
+                        // frame with no explanation; overlay a status over the last frame.
+                        if (now - lastFrameAt > 6000L && now - lastSignalOverlayAt > 1000L) {
+                            drawSurfaceOverlay("Signal lost — reconnecting…");
+                            lastSignalOverlayAt = now;
+                        }
+                    } else if (!hasDrawnFrame && !placeholderDrawn) {
+                        drawSurfacePlaceholder("Waiting for PC stream…");
                     }
-                }
-                try {
-                    Thread.sleep(16L);
-                } catch (InterruptedException e) {
-                    break;
+                    try {
+                        Thread.sleep(16L);
+                    } catch (InterruptedException e) {
+                        break;
+                    }
                 }
             }
         }
-    }
 
     private static final class FrameMeta {
         final int width;
@@ -2682,13 +2735,19 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     // ---- lifecycle ----
 
     @Override
-    public void surfaceCreated(SurfaceHolder holder) { }
+        public void surfaceCreated(SurfaceHolder holder) {
+            resetSurfaceRendering();
+        }
 
-    @Override
-    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
+        @Override
+        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            resetSurfaceRendering();
+        }
 
-    @Override
-    public void surfaceDestroyed(SurfaceHolder holder) { }
+        @Override
+        public void surfaceDestroyed(SurfaceHolder holder) {
+            resetSurfaceRendering();
+        }
 
     @Override
     protected void onResume() {

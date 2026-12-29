@@ -203,42 +203,31 @@ public class AutoControlService extends AccessibilityService {
     }
 
     @Override
-    protected void onServiceConnected() {
-        super.onServiceConnected();
-        instance = this;
-        OmniActivity.notifyAccessibilityStateChanged(true);
-        // Never call startForegroundService from a background AccessibilityService bind
-        // (Android 14-16 throws ForegroundServiceStartNotAllowedException in-process, which
-        // causes AccessibilityManagerService to mark the service as malfunctioning).
-        // Only start PhoneBridgeService when the UI is already resumed and PC auto-connect is active.
-        try {
-            if (OmniActivity.isActivityResumed()
-                    && OmniPairing.shouldAutoConnectPc(this)
-                    && !PhoneBridgeService.isServiceRunning()) {
-                Intent bridgeIntent = new Intent(this, PhoneBridgeService.class);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(bridgeIntent);
-                } else {
-                    startService(bridgeIntent);
-                }
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "Skipped optional PhoneBridgeService start on accessibility bind", t);
+        protected void onServiceConnected() {
+            super.onServiceConnected();
+            instance = this;
+            OmniActivity.notifyAccessibilityStateChanged(true);
+            // Do not start PhoneBridgeService from here. Starting a foreground service from an
+            // accessibility bind can hit the background-start restriction and make
+            // AccessibilityManagerService mark this service as malfunctioning (which disables it).
+            // OmniActivity.startPhoneBridge() starts it when the UI is resumed, and BootReceiver
+            // covers boot/package-replaced.
         }
-    }
 
-    @Override
-    public boolean onUnbind(Intent intent) {
-        cancelActiveGesture();
-        FloatingVoiceOrbOverlay overlay = voiceOverlay;
-        voiceOverlay = null;
-        if (overlay != null) {
-            overlay.hideImmediateSafe();
+        @Override
+        public boolean onUnbind(Intent intent) {
+            cancelActiveGesture();
+            FloatingVoiceOrbOverlay overlay = voiceOverlay;
+            voiceOverlay = null;
+            if (overlay != null) {
+                overlay.hideImmediateSafe();
+            }
+            instance = null;
+            OmniActivity.notifyAccessibilityStateChanged(false);
+            // Return false: returning true triggers onRebind on the next bind and can cause
+            // bind/unbind churn, which reads as a flapping/malfunctioning accessibility service.
+            return false;
         }
-        instance = null;
-        OmniActivity.notifyAccessibilityStateChanged(false);
-        return true;
-    }
 
     @Override
     public void onRebind(Intent intent) {
@@ -384,8 +373,17 @@ public class AutoControlService extends AccessibilityService {
                 return out;
             }
             final CountDownLatch latch = new CountDownLatch(1);
-            final JSONObject holder = new JSONObject();
-            takeScreenshot(
+                        final JSONObject holder = new JSONObject();
+                        if (Looper.myLooper() == Looper.getMainLooper()) {
+                            // Never block the accessibility/UI thread: takeScreenshot's callback is delivered
+                            // on the main executor, so waiting here would deadlock until the timeout and
+                            // can make Android flag the service as not responding.
+                            out.put("ok", false);
+                            out.put("status", 503);
+                            out.put("error", "Screenshot busy on the main thread; retry.");
+                            return out;
+                        }
+                        takeScreenshot(
                     Display.DEFAULT_DISPLAY,
                     getMainExecutor(),
                     new TakeScreenshotCallback() {

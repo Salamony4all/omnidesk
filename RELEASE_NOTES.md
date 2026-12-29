@@ -1,3 +1,12 @@
+## OmniDesk MCP v2.0.28
+
+### Fixed Black/Frozen Remote Screen and Accessibility Malfunctions (Android 0.5.28)
+
+- **Black/frozen screen fixed:** the phone's native renderer draws only new frames, shows “Waiting for PC stream…” before the first frame, and overlays “Signal lost — reconnecting…” after 6s without a frame instead of leaving a black/frozen surface. The phone web screen stage shows a full-screen signal-lost overlay (reason + Reconnect) when frames stop >6s, the socket drops, or a locked/unavailable notice arrives.
+- **Accessibility malfunctioning fixed:** removed the foreground-service start from the accessibility bind (the known trigger for Android marking the service malfunctioning), stopped `onUnbind` rebind churn, and made screenshots return immediately instead of blocking the accessibility/UI thread for up to 8s.
+- **Android 0.5.28 / v2.0.28:** versionCode 39, versionName `0.5.28-omni`. Same signing key, so existing installs update in place; if accessibility was already disabled before this update, re-enable it (or toggle it off/on once) in Android Settings. Settings and pairing are preserved.
+
+### Included from v2.0.27
 ## OmniDesk MCP v2.0.27
 
 ### Robust Live Setup Fallback, Correct Custom-Vocabulary Routing and a Shared Chat Working Card (PC & Phone)
