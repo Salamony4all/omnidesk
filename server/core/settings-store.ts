@@ -38,7 +38,7 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
     liveScreenResolution: 'low',
     liveScreenDiffThreshold: 0.025,
     liveToolControl: true,
-    liveAutoDelegate: true,
+    liveAutoDelegate: false,
     liveOutputMuted: true,
     liveThinkingLevel: 'minimal',
     liveGoogleSearch: true,
@@ -95,7 +95,7 @@ export class SettingsStore {
       customAutomations: sanitizeCustomAutomations(this.persisted.customAutomations ?? []),
       voice: {
         ...this.persisted.voice,
-        liveAutoDelegate: this.persisted.voice.liveAutoDelegate !== false,
+        liveAutoDelegate: Boolean(this.persisted.voice.liveAutoDelegate),
         liveThinkingLevel:
           this.persisted.voice.liveThinkingLevel === 'low' ||
           this.persisted.voice.liveThinkingLevel === 'medium' ||
@@ -188,7 +188,7 @@ export class SettingsStore {
       ? Math.min(Math.max(Number(rawDiff.toFixed(3)), 0.005), 0.25)
       : 0.025;
     next.voice.liveToolControl = next.voice.liveToolControl !== false;
-    next.voice.liveAutoDelegate = next.voice.liveAutoDelegate !== false;
+    next.voice.liveAutoDelegate = Boolean(next.voice.liveAutoDelegate);
     next.voice.liveOutputMuted = Boolean(next.voice.liveOutputMuted);
     next.voice.liveThinkingLevel =
       next.voice.liveThinkingLevel === 'low' ||

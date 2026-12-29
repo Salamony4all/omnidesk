@@ -84,7 +84,9 @@ export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropd
           {activeProvider.badge}
         </span>
         <span className="font-mono text-[11px] truncate">
-          {state.activeModel || 'Model'}
+          {isGoogle && liveOnly
+            ? liveModel || state.activeModel || 'gemini-4-live'
+            : state.activeModel || 'Model'}
         </span>
         {isGoogle && liveOnly && (
           <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-300 px-1.5 py-0.5 text-[10px] font-semibold shrink-0">

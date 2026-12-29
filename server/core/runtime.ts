@@ -111,6 +111,12 @@ import {
   type PlanStepRecord,
 } from './plan-executor.ts';
 import { LocalAsrManager } from '../voice/local-asr.ts';
+import {
+  hasActiveLiveSession,
+  isLiveAiAvailable,
+  runActiveLiveTextTurn,
+  runSilentLiveChatTurn,
+} from '../voice/live-voice-bridge.ts';
 import { VisionDeltaTracker } from '../drivers/vision-optimizer.ts';
 import { shouldProactivelyMinimizeForPrompt } from '../../shared/remote-ui-utils.ts';
 import type { CompiledElement, CompiledUiSnapshot } from '../../shared/types.ts';
@@ -261,7 +267,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        `OmniDesk MCP v${OMNIDESK_VERSION} — Full Gemini 4 Live & Gemini Live 1 capabilities across PC and Phone: chat history seeding, selectable Live Thinking depth, native Live Google Search grounding, Proactive Screen Watch Mode (Co-Pilot), custom ASR vocabulary, GoAway/SessionResumption zero-drop rotation, 85s keepalive, and Android 0.5.25.`,
+        `OmniDesk MCP v${OMNIDESK_VERSION} — Default Live Only mode across PC & Mobile, silent Text-to-Live execution (AI voice muted on typed text turns, resuming spoken audio on mic turns), live model badge clarity, and Android 0.5.26.`,
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,
@@ -3681,6 +3687,54 @@ export class OmniDeskRuntime extends EventEmitter {
       });
     }
 
+    // If an interactive Gemini Live Voice/Screen session is already open,
+    // route typed text straight into it with AI voice muted for this turn.
+    if (hasActiveLiveSession(this)) {
+      const liveSettings = this.getSettings();
+      const liveNoVision = isVisionDisabled(liveSettings.noVision);
+      const liveUseBuffer = Boolean(liveSettings.localScreenBufferEnabled) && !liveNoVision;
+      let liveSnap = liveNoVision ? null : this.windowsDriver.getLastSnapshot();
+      let liveScreenCtx = '';
+      if (
+        this.activeControlTarget !== 'phone' &&
+        shouldProactivelyMinimizeForPrompt(prompt) &&
+        this.windowsDriver.getRuntimeMode() !== 'unix-host'
+      ) {
+        await this.ensureAutoMinimizedForWorkflow({ source: 'text_chat' }, 'desktop_action');
+      }
+      if (this.activeControlTarget !== 'phone' && liveSettings.autoObserveScreen && !liveNoVision) {
+        try {
+          const observed = await this.captureChatScreenContext(liveNoVision, liveUseBuffer);
+          liveSnap = observed.snapshot;
+          liveScreenCtx = observed.contextText;
+        } catch {
+          // Continue without fresh screen context
+        }
+      }
+      try {
+        const activeRes = await runActiveLiveTextTurn(this, {
+          prompt,
+          attachments,
+          snapshotDataUrl: liveSnap?.screenshotDataUrl,
+          screenContextText: liveScreenCtx,
+        });
+        return this.pushMessage({
+          role: 'assistant',
+          text: activeRes.text,
+        });
+      } catch (activeErr) {
+        const activeMsg = activeErr instanceof Error ? activeErr.message : String(activeErr);
+        this.auditLogger.record({
+          source: 'text_chat',
+          toolName: 'live_text_turn',
+          status: 'error',
+          argsSummary: prompt.slice(0, 120),
+          resultSummary: `Active Live session unavailable (${activeMsg}); falling back.`,
+        });
+        this.broadcast('audit', this.auditLogger.list(80));
+      }
+    }
+
     const lock = this.arbiter.acquire({
       source: 'text_chat',
       taskGoal: prompt.slice(0, 80),
@@ -3753,6 +3807,64 @@ export class OmniDeskRuntime extends EventEmitter {
       await this.refreshPhoneControlStatus();
       const controlTargetState = this.getControlTargetState();
       const phoneControl = this.getPhoneControlStatus();
+
+      // Live Only (default) executes typed text chat directly via Gemini Live
+      // with AI audio output 100% muted, falling back to REST only on pre-tool connect failure.
+      const useSilentLiveOnly =
+        provPub.activeProvider === 'google' &&
+        settings.voice.liveAutoDelegate === false &&
+        isLiveAiAvailable(this);
+      if (useSilentLiveOnly) {
+        try {
+          const liveReply = await runSilentLiveChatTurn(this, {
+            prompt,
+            attachments,
+            snapshotDataUrl: snapshot?.screenshotDataUrl,
+            screenContextText,
+            parentTaskId: lock.taskId,
+            seededContext: { history, memoryBlock: sessionMemory },
+            signal: lock.signal,
+          });
+          if (lock.signal.aborted) {
+            return {
+              id: `aborted_${Date.now()}`,
+              timestamp: new Date().toISOString(),
+              role: 'system',
+              text: '',
+            };
+          }
+          return this.pushMessage({
+            role: 'assistant',
+            text: liveReply.text,
+          });
+        } catch (liveErr) {
+          if (lock.signal.aborted) {
+            return {
+              id: `aborted_${Date.now()}`,
+              timestamp: new Date().toISOString(),
+              role: 'system',
+              text: '',
+            };
+          }
+          const toolsRan = (liveErr as { toolsExecuted?: number })?.toolsExecuted ?? 0;
+          const liveMsg = liveErr instanceof Error ? liveErr.message : String(liveErr);
+          if (toolsRan > 0) {
+            return this.pushMessage({
+              role: 'assistant',
+              text: liveMsg,
+            });
+          }
+          this.auditLogger.record({
+            source: 'text_chat',
+            toolName: 'live_text_turn',
+            status: 'completed',
+            argsSummary: prompt.slice(0, 120),
+            resultSummary: `Gemini Live setup unavailable (${liveMsg}); fell back to ${activeModel}.`,
+          });
+          this.broadcast('audit', this.auditLogger.list(80));
+        }
+      }
+
       const systemInstruction = buildBackendSystemInstruction({
         environment: this.windowsDriver.getRuntimeMode(),
         noVision,

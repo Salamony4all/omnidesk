@@ -21,7 +21,7 @@ export interface StandalonePhoneSettings {
 export const DEFAULT_STANDALONE_SETTINGS: StandalonePhoneSettings = {
   chatModel: 'gemini-2.5-flash',
   liveModel: 'gemini-4-live',
-  liveOnly: false,
+  liveOnly: true,
   liveThinkingLevel: 'minimal',
   liveGoogleSearch: true,
   liveProactiveVideo: false,
@@ -59,7 +59,7 @@ function normalizeSettings(raw: unknown): StandalonePhoneSettings {
   return {
     chatModel,
     liveModel,
-    liveOnly: obj.liveOnly === true,
+    liveOnly: obj.liveOnly !== false,
     liveThinkingLevel:
       obj.liveThinkingLevel === 'low' ||
       obj.liveThinkingLevel === 'medium' ||

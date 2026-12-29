@@ -13,6 +13,7 @@ import {
 } from './standalone-phone-bridge.ts';
 import {
   clearStandaloneMessages,
+  DEFAULT_STANDALONE_SETTINGS,
   loadStandaloneApiKey,
   loadStandaloneMessages,
   saveStandaloneApiKey,
@@ -26,8 +27,10 @@ import {
 import {
   buildStandaloneLiveAudioMessage,
   buildStandaloneLiveSetupMessage,
+  buildStandaloneLiveTextTurnMessage,
   buildStandaloneLiveToolResponseMessage,
   parseStandaloneLiveServerMessages,
+  runStandaloneGeminiLiveTextTurn,
   StandaloneGeminiLiveSession,
 } from './standalone-gemini-live.ts';
 
@@ -522,6 +525,153 @@ test('StandaloneGeminiLiveSession.updateConfig updates liveOnly, chatModel, and 
     assert.equal(internal.chatModel, 'gemini-2.5-pro');
     assert.equal(internal.liveOnly, false);
     assert.equal(internal.customAutomations.length, 1);
+    session.close();
+  } finally {
+    if (prevWebSocket === undefined) {
+      delete (globalThis as { WebSocket?: unknown }).WebSocket;
+    } else {
+      (globalThis as { WebSocket?: unknown }).WebSocket = prevWebSocket;
+    }
+  }
+});
+
+test('DEFAULT_STANDALONE_SETTINGS defaults liveOnly to true and runStandaloneGeminiLiveTextTurn executes tools silently', async () => {
+  assert.equal(DEFAULT_STANDALONE_SETTINGS.liveOnly, true);
+  assert.deepEqual(buildStandaloneLiveTextTurnMessage('Hi', true), {
+    clientContent: { turns: [{ role: 'user', parts: [{ text: 'Hi' }] }], turnComplete: true },
+  });
+  assert.deepEqual(buildStandaloneLiveTextTurnMessage('Hi', false), {
+    realtimeInput: { text: 'Hi' },
+  });
+
+  const prevWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+  const audioChunks: string[] = [];
+  let wsInstance: { onmessage?: ((ev: { data: unknown }) => void) | null } | null = null;
+  const getWs = () => wsInstance;
+  const setWs = (w: { onmessage?: ((ev: { data: unknown }) => void) | null }) => {
+    wsInstance = w;
+  };
+  class FakeTextWs {
+    static OPEN = 1;
+    readyState = 1;
+    binaryType = 'arraybuffer';
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: { data: unknown }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+    sent: string[] = [];
+    constructor() {
+      setWs(this);
+      setTimeout(() => {
+        this.onopen?.();
+        setTimeout(() => {
+          this.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) });
+        }, 2);
+      }, 2);
+    }
+    send(payload: string) {
+      this.sent.push(payload);
+      const parsed = JSON.parse(payload) as {
+        clientContent?: { turnComplete?: boolean };
+        toolResponse?: unknown;
+      };
+      if (parsed.clientContent?.turnComplete === true) {
+        setTimeout(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              toolCall: {
+                functionCalls: [{ id: 'p1', name: 'android_phone_action', args: { action: 'press_key', key: 'HOME' } }],
+              },
+            }),
+          });
+        }, 2);
+      } else if (parsed.toolResponse) {
+        setTimeout(() => {
+          this.onmessage?.({
+            data: JSON.stringify({
+              serverContent: {
+                modelTurn: { parts: [{ inlineData: { data: 'MUTED', mimeType: 'audio/pcm' } }] },
+                outputTranscription: { text: 'Returned to phone Home screen.' },
+                turnComplete: true,
+              },
+            }),
+          });
+        }, 2);
+      }
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.({ code: 1000, reason: '' });
+    }
+  }
+  (globalThis as { WebSocket?: unknown }).WebSocket = FakeTextWs;
+  const { caller } = createMockBridge(() => ({ body: { ok: true, result: 'HOME pressed' } }));
+
+  try {
+    const res = await runStandaloneGeminiLiveTextTurn({
+      prompt: 'Check what is on my phone home screen',
+      apiKey: 'AIzaTest',
+      liveModel: 'gemini-4-live',
+      liveOnly: true,
+      history: [],
+      customAutomations: [],
+      caller,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.reply, 'Returned to phone Home screen.');
+    assert.equal(res.toolSteps.length, 1);
+    assert.equal(audioChunks.length, 0);
+    assert.ok(wsInstance !== null);
+
+    // Also verify reusing an already-open interactive session mutes audio only during the text turn
+    let resolveReady!: () => void;
+    const sessionReady = new Promise<void>((resolve) => {
+      resolveReady = resolve;
+    });
+    const session = new StandaloneGeminiLiveSession({
+      apiKey: 'AIzaTest',
+      model: 'gemini-4-live',
+      liveOnly: true,
+      customAutomations: [],
+      caller,
+      callbacks: {
+        onReady() {
+          resolveReady();
+        },
+        onAudio(chunk) {
+          audioChunks.push(chunk);
+        },
+        onInputTranscript() {},
+        onOutputTranscript() {},
+        onInterrupted() {},
+        onToolStatus() {},
+        onError() {},
+        onClose() {},
+      },
+    });
+    await sessionReady;
+    const reusedRes = await runStandaloneGeminiLiveTextTurn({
+      prompt: 'Check my phone home screen again',
+      apiKey: 'AIzaTest',
+      liveModel: 'gemini-4-live',
+      liveOnly: true,
+      history: [],
+      customAutomations: [],
+      caller,
+      activeSession: session,
+    });
+    assert.equal(reusedRes.ok, true);
+    assert.equal(reusedRes.reply, 'Returned to phone Home screen.');
+    assert.equal(audioChunks.length, 0);
+    // Subsequent voice audio flows normally
+    getWs()?.onmessage?.({
+      data: JSON.stringify({
+        serverContent: {
+          modelTurn: { parts: [{ inlineData: { data: 'VOICE_OK', mimeType: 'audio/pcm' } }] },
+        },
+      }),
+    });
+    assert.deepEqual(audioChunks, ['VOICE_OK']);
     session.close();
   } finally {
     if (prevWebSocket === undefined) {

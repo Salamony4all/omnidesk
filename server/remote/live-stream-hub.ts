@@ -190,7 +190,7 @@ export class RemoteLiveStreamHub {
             data: {
               noVision: Boolean(s.noVision),
               customAutomations: Array.isArray(s.customAutomations) ? s.customAutomations : [],
-              liveAutoDelegate: s.voice?.liveAutoDelegate !== false,
+              liveAutoDelegate: Boolean(s.voice?.liveAutoDelegate),
             },
           });
           for (const client of this.clients) {

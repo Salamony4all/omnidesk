@@ -10,6 +10,8 @@ import {
   buildLiveFunctionDeclarations,
   buildLiveSystemInstruction,
   resolveLiveSessionModel,
+  runActiveLiveTextTurn,
+  runSilentLiveChatTurn,
   summarizeLiveToolOutput,
   supportsLiveThinkingConfig,
 } from './live-voice-bridge.ts';
@@ -1273,6 +1275,209 @@ test('gemini-4-live unlocks history seeding, thinkingLevel without scheduling, g
   assert.deepEqual(connectCalls[1].config.sessionResumption, { handle: 'handle_abc123' });
   assert.equal(socket.readyState, 1);
   assert.ok(sentClient.some((m) => m.type === 'session_resumed' && m.timeLeft === '45s'));
+});
+
+test('runSilentLiveChatTurn executes tools under text_chat parentTaskId, seeds history once, emits zero audio, and returns final text', async () => {
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+  const lock = arbiter.acquire({
+    source: 'text_chat',
+    taskGoal: 'check apps',
+    device: 'pc',
+  });
+  const seedCalls: Array<Record<string, unknown>> = [];
+  const clientCalls: Array<Record<string, unknown>> = [];
+  const execContexts: Array<Record<string, unknown>> = [];
+  const transcripts: string[] = [];
+
+  const runtime = Object.assign(new EventEmitter(), {
+    arbiter,
+    getSettings: () => ({
+      noVision: false,
+      geminiModel: 'gemini-4-hydrogen',
+      customAutomations: [],
+      voice: {
+        liveModel: 'gemini-4-live',
+        liveToolControl: true,
+        liveAutoDelegate: false,
+        liveOutputMuted: false,
+        liveHistorySeeding: true,
+        idleTimeoutSec: 60,
+        voiceName: 'Zephyr',
+      },
+    }),
+    providerStore: {
+      getPublicState: () => ({ activeProvider: 'google', activeModel: 'gemini-4-hydrogen' }),
+    },
+    getControlTargetState: () => ({ activeTarget: 'pc' as const, androidConnected: false }),
+    windowsDriver: {
+      getRuntimeMode: () => 'windows-host',
+      hasNativeCaptureProvider: () => false,
+      getQuickPinnedAndDesktopApps: () => ['Spotify'],
+    },
+    pushSystemMessage() {},
+    pushVoiceTranscript(role: string, text: string) {
+      transcripts.push(`${role}:${text}`);
+    },
+    async executeTool(_name: string, _args: Record<string, unknown>, ctx: Record<string, unknown>) {
+      execContexts.push(ctx);
+      return { ok: true, summary: 'Found Spotify.' };
+    },
+  }) as unknown as OmniDeskRuntime;
+
+  let onMsg!: (m: LiveServerMessage) => void;
+  const ai = {
+    live: {
+      connect: async ({ callbacks }: any) => {
+        onMsg = callbacks.onmessage;
+        return {
+          close() {},
+          sendToolResponse() {
+            setTimeout(() => {
+              onMsg({
+                serverContent: {
+                  modelTurn: { parts: [{ inlineData: { data: 'AAAA', mimeType: 'audio/pcm' } }] },
+                  outputTranscription: { text: 'Spotify is installed.' },
+                  turnComplete: true,
+                },
+              } as unknown as LiveServerMessage);
+            }, 5);
+          },
+          sendRealtimeInput() {},
+          sendClientContent(payload: Record<string, unknown>) {
+            if (payload.turnComplete === false) {
+              seedCalls.push(payload);
+            } else {
+              clientCalls.push(payload);
+              setTimeout(() => {
+                onMsg({
+                  toolCall: {
+                    functionCalls: [{ id: 't1', name: 'desktop_action', args: { action: 'list_apps' } }],
+                  },
+                } as unknown as LiveServerMessage);
+              }, 5);
+            }
+          },
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  try {
+    const result = await runSilentLiveChatTurn(
+      runtime,
+      {
+        prompt: 'Is Spotify installed?',
+        parentTaskId: lock.taskId,
+        seededContext: {
+          history: [
+            { role: 'user', text: 'Hi' },
+            { role: 'assistant', text: 'Hello!' },
+          ],
+          memoryBlock: '',
+        },
+        signal: lock.signal,
+      },
+      ai,
+    );
+    assert.equal(result.text, 'Spotify is installed.');
+    assert.equal(result.toolsExecuted, 1);
+    assert.equal(seedCalls.length, 1);
+    assert.equal(clientCalls.length, 1);
+    assert.equal(execContexts.length, 1);
+    assert.equal(execContexts[0].source, 'text_chat');
+    assert.equal(execContexts[0].parentTaskId, lock.taskId);
+    assert.deepEqual(transcripts, []);
+  } finally {
+    lock.release();
+  }
+});
+
+test('runActiveLiveTextTurn mutes audio packets during text turn and resumes audio on next spoken turn', async (t) => {
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+  const sent: Array<Record<string, unknown>> = [];
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    send(data: string) {
+      sent.push(JSON.parse(data));
+    },
+    close() {
+      this.readyState = 3;
+      socket.emit('close');
+    },
+  });
+  t.after(() => socket.close());
+
+  const runtime = Object.assign(new EventEmitter(), {
+    arbiter,
+    getSettings: () => ({
+      noVision: false,
+      customAutomations: [],
+      voice: {
+        liveModel: 'gemini-4-live',
+        liveToolControl: true,
+        liveAutoDelegate: false,
+        liveOutputMuted: false,
+        idleTimeoutSec: 60,
+        voiceName: 'Zephyr',
+      },
+    }),
+    providerStore: {
+      getPublicState: () => ({ activeProvider: 'google', activeModel: 'gemini-4-hydrogen' }),
+    },
+    getControlTargetState: () => ({ activeTarget: 'pc' as const, androidConnected: false }),
+    windowsDriver: {
+      getRuntimeMode: () => 'windows-host',
+      hasNativeCaptureProvider: () => false,
+    },
+    pushSystemMessage() {},
+    pushVoiceTranscript() {},
+    async executeTool() {
+      return { ok: true };
+    },
+  }) as unknown as OmniDeskRuntime;
+
+  let onMsg!: (m: LiveServerMessage) => void;
+  const ai = {
+    live: {
+      connect: async ({ callbacks }: any) => {
+        onMsg = callbacks.onmessage;
+        return {
+          close() {},
+          sendToolResponse() {},
+          sendRealtimeInput() {},
+          sendClientContent() {
+            setTimeout(() => {
+              onMsg({
+                serverContent: {
+                  modelTurn: { parts: [{ inlineData: { data: 'MUTED_PCM', mimeType: 'audio/pcm' } }] },
+                  outputTranscription: { text: 'Silent reply.' },
+                  turnComplete: true,
+                },
+              } as unknown as LiveServerMessage);
+            }, 5);
+          },
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai, { autoEnableVoice: true });
+  const textRes = await runActiveLiveTextTurn(runtime, { prompt: 'Hello via text' });
+  assert.equal(textRes.text, 'Silent reply.');
+  assert.equal(sent.filter((m) => m.type === 'audio').length, 0);
+
+  // Subsequent spoken voice turn resumes audio normally because outputMuted stayed false
+  onMsg({
+    serverContent: {
+      modelTurn: { parts: [{ inlineData: { data: 'SPOKEN_PCM', mimeType: 'audio/pcm' } }] },
+      outputTranscription: { text: 'Spoken reply.' },
+      turnComplete: true,
+    },
+  } as unknown as LiveServerMessage);
+  const audioPackets = sent.filter((m) => m.type === 'audio');
+  assert.equal(audioPackets.length, 1);
+  assert.equal(audioPackets[0].data, 'SPOKEN_PCM');
 });
 
 

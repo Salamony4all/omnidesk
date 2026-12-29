@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import {
   Behavior,
   EndSensitivity,
@@ -15,7 +16,12 @@ import {
   type ProactivityConfig,
 } from '@google/genai';
 import type { WebSocket } from 'ws';
-import type { CustomAutomation, LiveScreenResolution, LiveThinkingLevel } from '../../shared/types.ts';
+import type {
+  ChatImageAttachment,
+  CustomAutomation,
+  LiveScreenResolution,
+  LiveThinkingLevel,
+} from '../../shared/types.ts';
 import {
   findCustomAutomationByNameOrId,
   matchCustomAutomation,
@@ -30,6 +36,60 @@ import { AdaptiveFrameGate } from './frame-diff-gate.ts';
 const SILENT_KEEPALIVE_PCM16 = createSilentPcm16Base64(1600);
 const MEDIA_KEEPALIVE_CHECK_MS = 25_000;
 const MEDIA_KEEPALIVE_IDLE_MS = 85_000;
+const LIVE_TEXT_TURN_TIMEOUT_MS = 90_000;
+
+export interface LiveTextTurnParams {
+  prompt: string;
+  attachments?: ChatImageAttachment[];
+  snapshotDataUrl?: string;
+  screenContextText?: string;
+  signal?: AbortSignal;
+}
+
+export interface ActiveLiveSessionHandle {
+  isScreenStreaming: () => boolean;
+  runTextTurn: (params: LiveTextTurnParams) => Promise<{ text: string; toolsExecuted: number }>;
+}
+
+const activeLiveSessions = new WeakMap<OmniDeskRuntime, Set<ActiveLiveSessionHandle>>();
+
+export function hasActiveLiveSession(runtime: OmniDeskRuntime): boolean {
+  const set = activeLiveSessions.get(runtime);
+  return Boolean(set && set.size > 0);
+}
+
+export async function runActiveLiveTextTurn(
+  runtime: OmniDeskRuntime,
+  params: LiveTextTurnParams,
+): Promise<{ text: string; toolsExecuted: number }> {
+  const set = activeLiveSessions.get(runtime);
+  if (!set || set.size === 0) {
+    throw new Error('No active Gemini Live session.');
+  }
+  const handles = Array.from(set);
+  const handle = handles[handles.length - 1];
+  return handle.runTextTurn(params);
+}
+
+export function isLiveAiAvailable(runtime: OmniDeskRuntime): boolean {
+  return Boolean(getLiveAiClient(runtime));
+}
+
+function parseDataUrlBase64(
+  input: string | undefined,
+  fallbackMimeType = 'image/jpeg',
+): { data: string; mimeType: string } | null {
+  if (!input || typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/^data:([^;]+);base64,(.+)$/s);
+  if (match) {
+    const mimeType = match[1].trim() || fallbackMimeType;
+    const data = match[2].trim();
+    return data ? { data, mimeType } : null;
+  }
+  return { data: trimmed, mimeType: fallbackMimeType };
+}
 
 // Dedicated module-scope v1beta client required for Gemini Live API (BidiGenerateContent)
 let liveAiClient: GoogleGenAI | null = null;
@@ -916,7 +976,16 @@ export async function attachLiveVoiceSession(
   clientWs: WebSocket,
   runtime: OmniDeskRuntime,
   liveAi = getLiveAiClient(runtime),
-  options?: { autoEnableVoice?: boolean },
+  options?: {
+    autoEnableVoice?: boolean;
+    silentChatTurn?: {
+      parentTaskId: string;
+      seededContext?: {
+        history: Array<{ role: 'user' | 'assistant'; text: string }>;
+        memoryBlock: string;
+      };
+    };
+  },
 ): Promise<void> {
   const settings = runtime.getSettings();
   if (runtime.arbiter.getState().hardStopped) {
@@ -956,17 +1025,20 @@ export async function attachLiveVoiceSession(
   let screenResolution: LiveScreenResolution = initialResolution;
   let nativeScreenTimer: ReturnType<typeof setInterval> | null = null;
   let captureInFlight = false;
+  const isSilentChat = Boolean(options?.silentChatTurn);
   let closed = false;
-  let voiceEnabled = Boolean(options?.autoEnableVoice);
-  let outputMuted = Boolean(settings.voice.liveOutputMuted);
+  let voiceEnabled = Boolean(options?.autoEnableVoice) || isSilentChat;
+  let outputMuted = isSilentChat ? true : Boolean(settings.voice.liveOutputMuted);
   let receivedAudio = false;
-  if (voiceEnabled) {
+  if (voiceEnabled && !isSilentChat) {
     runtime.arbiter.setLiveVoiceActive(true);
   }
 
-  runtime.pushSystemMessage(
-    `Live session opened (${settings.voice.liveModel} · idle timeout ${settings.voice.idleTimeoutSec}s${liveToolControl ? ' · non-blocking tools ON' : ''}).`,
-  );
+  if (!isSilentChat) {
+    runtime.pushSystemMessage(
+      `Live session opened (${settings.voice.liveModel} · idle timeout ${settings.voice.idleTimeoutSec}s${liveToolControl ? ' · non-blocking tools ON' : ''}).`,
+    );
+  }
 
   let idleTimer: ReturnType<typeof setTimeout> | null = null;
   let geminiSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
@@ -1137,7 +1209,9 @@ export async function attachLiveVoiceSession(
 
   const historySeedingEnabled = runtime.getSettings()?.voice?.liveHistorySeeding !== false;
   let seededSessionCtx: { history: Array<{ role: 'user' | 'assistant'; text: string }>; memoryBlock: string } | undefined;
-  if (historySeedingEnabled) {
+  if (options?.silentChatTurn?.seededContext) {
+    seededSessionCtx = options.silentChatTurn.seededContext;
+  } else if (historySeedingEnabled) {
     try {
       const ctx = runtime.sessionStore?.prepareModelContext?.({ autoCompact: false });
       if (ctx) {
@@ -1261,8 +1335,9 @@ export async function attachLiveVoiceSession(
       const nextGoogleSearch = curVoice?.liveGoogleSearch !== false;
       const nextProactiveVideo = Boolean(curVoice?.liveProactiveVideo);
       const nextAutomationsSig = computeAutomationsSig();
+      const autoDelegateChanged = nextAutoDelegate !== lastAutoDelegate;
       if (
-        nextAutoDelegate !== lastAutoDelegate ||
+        autoDelegateChanged ||
         nextGoogleSearch !== lastGoogleSearch ||
         nextProactiveVideo !== lastProactiveVideo ||
         nextAutomationsSig !== lastAutomationsSig
@@ -1276,12 +1351,24 @@ export async function attachLiveVoiceSession(
           typeof (geminiSession as { sendContextUpdate?: unknown }).sendContextUpdate === 'function'
         ) {
           try {
+            const nextTools =
+              autoDelegateChanged && liveToolControl
+                ? ([
+                    {
+                      functionDeclarations: buildLiveFunctionDeclarations({
+                        includeDelegation: nextAutoDelegate,
+                      }),
+                    },
+                    ...(nextGoogleSearch ? [{ googleSearch: {} }] : []),
+                  ] as LiveConnectConfig['tools'])
+                : undefined;
             geminiSession.sendContextUpdate({
               systemInstruction: buildLiveSystemInstruction(
                 currentControlTarget,
                 getWorkerModelLabel(),
                 getInstructionOptions(),
               ),
+              ...(nextTools ? { tools: { tools: nextTools } } : {}),
             });
           } catch {
             // Ignore if upstream session is closing or does not support mid-session context updates
@@ -1401,11 +1488,13 @@ export async function attachLiveVoiceSession(
         lastUserTranscript = trimmed;
         resetEscalationState();
       }
-      runtime.pushVoiceTranscript(flushedSpeaker, trimmed);
+      if (!isSilentChat) {
+        runtime.pushVoiceTranscript(flushedSpeaker, trimmed);
+      }
     }
     speaker = null;
     transcript = '';
-    if (triggerAutomations && flushedSpeaker === 'user' && trimmed && !toolCallRunning) {
+    if (!isSilentChat && triggerAutomations && flushedSpeaker === 'user' && trimmed && !toolCallRunning) {
       void maybeRunCustomAutomationForUtterance(trimmed, true);
     }
   }
@@ -1421,10 +1510,77 @@ export async function attachLiveVoiceSession(
   }
 
   let mediaKeepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  let activeHandle: ActiveLiveSessionHandle | null = null;
+  let silentToolsExecuted = 0;
+  let silentFallbackText = '';
+  const silentToolSummaries: string[] = [];
+
+  interface ActiveTextTurnState {
+    resolve: (res: { text: string; toolsExecuted: number }) => void;
+    reject: (err: Error) => void;
+    buffer: string;
+    fallbackPartText: string;
+    toolSummaries: string[];
+    toolsExecuted: number;
+    timer: ReturnType<typeof setTimeout>;
+    cleanupAbort?: () => void;
+  }
+  let activeTextTurn: ActiveTextTurnState | null = null;
+
+  const resolveActiveTextTurn = () => {
+    if (!activeTextTurn) return;
+    const turn = activeTextTurn;
+    activeTextTurn = null;
+    clearTimeout(turn.timer);
+    turn.cleanupAbort?.();
+    const finalText =
+      turn.buffer.trim() ||
+      turn.fallbackPartText.trim() ||
+      turn.toolSummaries[turn.toolSummaries.length - 1] ||
+      'Done.';
+    turn.resolve({ text: finalText, toolsExecuted: turn.toolsExecuted });
+  };
+
+  const rejectActiveTextTurn = (err: Error) => {
+    if (!activeTextTurn) return;
+    const turn = activeTextTurn;
+    activeTextTurn = null;
+    clearTimeout(turn.timer);
+    turn.cleanupAbort?.();
+    turn.reject(err);
+  };
+
+  const touchActiveTextTurnTimer = () => {
+    if (!activeTextTurn) return;
+    clearTimeout(activeTextTurn.timer);
+    activeTextTurn.timer = setTimeout(() => {
+      if (!activeTextTurn) return;
+      if (activeTextTurn.buffer.trim() || activeTextTurn.toolsExecuted > 0) {
+        resolveActiveTextTurn();
+      } else {
+        rejectActiveTextTurn(new Error('Gemini Live text turn timed out.'));
+      }
+    }, LIVE_TEXT_TURN_TIMEOUT_MS);
+  };
 
   const cleanup = (reason?: string) => {
     if (closed) return;
     closed = true;
+    if (activeHandle) {
+      const set = activeLiveSessions.get(runtime);
+      if (set) {
+        set.delete(activeHandle);
+        if (set.size === 0) activeLiveSessions.delete(runtime);
+      }
+      activeHandle = null;
+    }
+    if (activeTextTurn) {
+      if (activeTextTurn.buffer.trim() || activeTextTurn.toolsExecuted > 0) {
+        resolveActiveTextTurn();
+      } else {
+        rejectActiveTextTurn(new Error(reason || 'Live session closed before text turn finished.'));
+      }
+    }
     flushTranscript();
     stopNativeScreenPump();
     if (toolKeepAliveTimer) {
@@ -1453,11 +1609,13 @@ export async function attachLiveVoiceSession(
     if (typeof (runtime as { off?: unknown }).off === 'function') {
       runtime.off('sse', onRuntimeSse);
     }
-    if (voiceEnabled && runtime.arbiter.getState().activeController === 'live_voice') {
-      runtime.arbiter.abortActive('Voice session ended', true);
-    } else if (voiceEnabled) runtime.arbiter.setLiveVoiceActive(false);
-    if (reason) {
-      runtime.pushSystemMessage(reason);
+    if (!isSilentChat) {
+      if (voiceEnabled && runtime.arbiter.getState().activeController === 'live_voice') {
+        runtime.arbiter.abortActive('Voice session ended', true);
+      } else if (voiceEnabled) runtime.arbiter.setLiveVoiceActive(false);
+      if (reason) {
+        runtime.pushSystemMessage(reason);
+      }
     }
   };
 
@@ -1495,7 +1653,7 @@ export async function attachLiveVoiceSession(
   if (typeof (runtime as { on?: unknown }).on === 'function') {
     runtime.on('sse', onRuntimeSse);
   }
-  clientWs.once('close', () => cleanup('Live session closed.'));
+  clientWs.once('close', () => cleanup(isSilentChat ? undefined : 'Live session closed.'));
   resetIdleTimer();
 
   const targetModel = resolveLiveSessionModel(settings.voice.liveModel);
@@ -1536,7 +1694,7 @@ export async function attachLiveVoiceSession(
       name === 'switch_control_target';
 
     const isControlBlocked = (name?: string) =>
-      !voiceEnabled ||
+      (isSilentChat ? false : !voiceEnabled && !activeTextTurn) ||
       !liveToolControl ||
       runtime.getSettings().voice.liveToolControl === false ||
       runtime.arbiter.getState().hardStopped ||
@@ -1681,11 +1839,19 @@ export async function attachLiveVoiceSession(
               const delResult = await runtime.executeTool(
                 delegateTool,
                 { goal },
-                {
-                  source: 'live_voice',
-                  hostName: 'Gemini Live',
-                  userPrompt: lastUserTranscript,
-                },
+                isSilentChat
+                  ? {
+                      source: 'text_chat',
+                      mode: runtime.arbiter.getState().hostMode,
+                      parentTaskId: options!.silentChatTurn!.parentTaskId,
+                      hostName: 'Gemini Live',
+                      userPrompt: lastUserTranscript,
+                    }
+                  : {
+                      source: 'live_voice',
+                      hostName: 'Gemini Live',
+                      userPrompt: lastUserTranscript,
+                    },
               );
               if (closed || !geminiSession) return null;
               const delObj =
@@ -1744,14 +1910,27 @@ export async function attachLiveVoiceSession(
           }
 
           try {
+            if (isSilentChat) silentToolsExecuted += 1;
+            if (activeTextTurn) {
+              activeTextTurn.toolsExecuted += 1;
+              touchActiveTextTurnTimer();
+            }
             const toolResult = await runtime.executeTool(
               toolName,
               callArgs,
-              {
-                source: 'live_voice',
-                hostName: 'Gemini Live',
-                ...(lastUserTranscript ? { userPrompt: lastUserTranscript } : {}),
-              },
+              isSilentChat
+                ? {
+                    source: 'text_chat',
+                    mode: runtime.arbiter.getState().hostMode,
+                    parentTaskId: options!.silentChatTurn!.parentTaskId,
+                    hostName: 'Gemini Live',
+                    ...(lastUserTranscript ? { userPrompt: lastUserTranscript } : {}),
+                  }
+                : {
+                    source: 'live_voice',
+                    hostName: 'Gemini Live',
+                    ...(lastUserTranscript ? { userPrompt: lastUserTranscript } : {}),
+                  },
             );
             if (closed || !geminiSession) return;
 
@@ -1762,6 +1941,15 @@ export async function attachLiveVoiceSession(
             const isOk = resultObj && typeof resultObj.ok === 'boolean' ? resultObj.ok : true;
             const errorText =
               resultObj && typeof resultObj.error === 'string' ? resultObj.error : undefined;
+            const briefSummary =
+              (typeof resultObj?.summary === 'string' && resultObj.summary.trim()) ||
+              (typeof resultObj?.report === 'string' && resultObj.report.trim()) ||
+              errorText ||
+              '';
+            if (briefSummary) {
+              if (isSilentChat) silentToolSummaries.push(briefSummary);
+              if (activeTextTurn) activeTextTurn.toolSummaries.push(briefSummary);
+            }
 
             safeSendClient({
               type: 'tool_status',
@@ -1930,7 +2118,11 @@ export async function attachLiveVoiceSession(
   };
 
   try {
-    const functionDeclarations = liveToolControl ? buildLiveFunctionDeclarations() : [];
+    const functionDeclarations = liveToolControl
+      ? buildLiveFunctionDeclarations({
+          includeDelegation: settings.voice?.liveAutoDelegate !== false,
+        })
+      : [];
 
     const openUpstreamSession = async (opts?: {
       minimalFallback?: boolean;
@@ -2065,7 +2257,7 @@ export async function attachLiveVoiceSession(
               }
             }
 
-            if (!voiceEnabled) return;
+            if (!voiceEnabled && !activeTextTurn) return;
             const content = message.serverContent;
             let flushIdleTranscript = false;
             if (content?.interactionStatus) {
@@ -2101,24 +2293,62 @@ export async function attachLiveVoiceSession(
               });
             }
             if (content?.outputTranscription?.text) {
-              addTranscript('assistant', content.outputTranscription.text);
-              safeSendClient({
-                type: 'output_transcript',
-                text: content.outputTranscription.text,
-              });
-            }
-            for (const part of content?.modelTurn?.parts ?? []) {
-              if (!outputMuted && part.inlineData?.data) {
-                safeSendClient({ type: 'audio', data: part.inlineData.data });
+              if (activeTextTurn) {
+                activeTextTurn.buffer += content.outputTranscription.text;
+                touchActiveTextTurnTimer();
+              } else {
+                addTranscript('assistant', content.outputTranscription.text);
+                safeSendClient({
+                  type: 'output_transcript',
+                  text: content.outputTranscription.text,
+                });
               }
             }
+            for (const part of content?.modelTurn?.parts ?? []) {
+              const typedPart = part as {
+                thought?: boolean;
+                text?: string;
+                inlineData?: { data?: string };
+              };
+              if (!typedPart.thought && typeof typedPart.text === 'string' && typedPart.text.trim()) {
+                if (activeTextTurn) {
+                  activeTextTurn.fallbackPartText += typedPart.text;
+                  touchActiveTextTurnTimer();
+                } else if (isSilentChat) {
+                  silentFallbackText += typedPart.text;
+                }
+              }
+              if (!outputMuted && !activeTextTurn && typedPart.inlineData?.data) {
+                safeSendClient({ type: 'audio', data: typedPart.inlineData.data });
+              }
+            }
+            const turnFinishedSignal =
+              flushIdleTranscript ||
+              (Boolean(content?.turnComplete) && (!thinkingEnabled || !sawInteractionStatus));
+            const isTurnDone =
+              turnFinishedSignal && !toolCallRunning && pendingToolBatches.length === 0;
             if (content?.interrupted) {
               flushTranscript(false);
               safeSendClient({ type: 'interrupted' });
-            } else if (
-              flushIdleTranscript ||
-              (content?.turnComplete && (!thinkingEnabled || !sawInteractionStatus))
-            ) {
+              if (activeTextTurn) {
+                resolveActiveTextTurn();
+              }
+            } else if (isTurnDone) {
+              flushTranscript(true);
+              if (activeTextTurn) {
+                resolveActiveTextTurn();
+              }
+              if (isSilentChat) {
+                safeSendClient({
+                  type: 'silent_turn_complete',
+                  fallbackText:
+                    silentFallbackText.trim() ||
+                    silentToolSummaries[silentToolSummaries.length - 1] ||
+                    '',
+                  toolsExecuted: silentToolsExecuted,
+                });
+              }
+            } else if (turnFinishedSignal && !isSilentChat && !activeTextTurn) {
               flushTranscript(true);
             }
           },
@@ -2191,6 +2421,118 @@ export async function attachLiveVoiceSession(
       geminiSession.close();
       return;
     }
+
+    if (!isSilentChat) {
+      activeHandle = {
+        isScreenStreaming: () => screenStreaming,
+        runTextTurn: (params: LiveTextTurnParams) => {
+          if (closed || !geminiSession) {
+            return Promise.reject(new Error('Live session is no longer connected.'));
+          }
+          if (activeTextTurn) {
+            return Promise.reject(new Error('Another text turn is already running in the active Live session.'));
+          }
+          const cleanPrompt = params.prompt.trim();
+          resetIdleTimer();
+          flushTranscript();
+          if (cleanPrompt !== lastUserTranscript) {
+            lastUserTranscript = cleanPrompt;
+            resetEscalationState();
+          }
+
+          if (!isVisionDisabled(runtime.getSettings().noVision)) {
+            for (const att of params.attachments ?? []) {
+              const parsed = parseDataUrlBase64(att.dataUrl, att.mimeType || 'image/jpeg');
+              if (parsed) {
+                try {
+                  geminiSession.sendRealtimeInput({
+                    video: { data: parsed.data, mimeType: parsed.mimeType },
+                  });
+                } catch {
+                  // Ignore optional image send failure
+                }
+              }
+            }
+            if (params.snapshotDataUrl) {
+              const parsedSnap = parseDataUrlBase64(params.snapshotDataUrl, 'image/jpeg');
+              if (parsedSnap) {
+                try {
+                  geminiSession.sendRealtimeInput({
+                    video: { data: parsedSnap.data, mimeType: parsedSnap.mimeType },
+                  });
+                } catch {
+                  // Ignore optional screenshot send failure
+                }
+              }
+            }
+          }
+
+          const effectivePrompt = params.screenContextText
+            ? `${params.screenContextText}\n\nUser request: ${cleanPrompt}`
+            : cleanPrompt;
+
+          const activeSession = geminiSession;
+          return new Promise<{ text: string; toolsExecuted: number }>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              if (!activeTextTurn) return;
+              if (activeTextTurn.buffer.trim() || activeTextTurn.toolsExecuted > 0) {
+                resolveActiveTextTurn();
+              } else {
+                rejectActiveTextTurn(new Error('Gemini Live text turn timed out.'));
+              }
+            }, LIVE_TEXT_TURN_TIMEOUT_MS);
+
+            let cleanupAbort: (() => void) | undefined;
+            if (params.signal) {
+              const onSigAbort = () => {
+                rejectActiveTextTurn(new Error('Aborted'));
+              };
+              if (params.signal.aborted) {
+                clearTimeout(timer);
+                reject(new Error('Aborted'));
+                return;
+              }
+              params.signal.addEventListener('abort', onSigAbort, { once: true });
+              cleanupAbort = () => params.signal?.removeEventListener('abort', onSigAbort);
+            }
+
+            activeTextTurn = {
+              resolve,
+              reject,
+              buffer: '',
+              fallbackPartText: '',
+              toolSummaries: [],
+              toolsExecuted: 0,
+              timer,
+              cleanupAbort,
+            };
+
+            try {
+              if (
+                supportsLiveHistorySeeding(targetModel) &&
+                typeof (activeSession as { sendClientContent?: unknown }).sendClientContent === 'function'
+              ) {
+                activeSession.sendClientContent({
+                  turns: [{ role: 'user', parts: [{ text: effectivePrompt }] }],
+                  turnComplete: true,
+                });
+              } else {
+                activeSession.sendRealtimeInput({ text: effectivePrompt });
+              }
+            } catch (err) {
+              rejectActiveTextTurn(err instanceof Error ? err : new Error(String(err)));
+            }
+          });
+        },
+      };
+      let set = activeLiveSessions.get(runtime);
+      if (!set) {
+        set = new Set();
+        activeLiveSessions.set(runtime, set);
+      }
+      set.add(activeHandle);
+    }
+
     safeSendClient({
       type: 'status',
       connected: true,
@@ -2226,6 +2568,7 @@ export async function attachLiveVoiceSession(
       if (closed || msg.type === 'ping') return;
 
       if (msg.type === 'output_mute') {
+        if (isSilentChat) return;
         outputMuted = msg.muted === true;
         safeSendClient({ type: 'output_mute_status', muted: outputMuted });
         return;
@@ -2292,6 +2635,20 @@ export async function attachLiveVoiceSession(
           reason: decision.reason,
           stats: decision.stats,
         });
+      } else if (msg.type === 'inline_image' && geminiSession) {
+        if (isVisionDisabled(runtime.getSettings().noVision)) return;
+        const imgPayload = msg as { data?: string; dataUrl?: string; mimeType?: string };
+        const parsed = parseDataUrlBase64(
+          imgPayload.dataUrl || imgPayload.data,
+          imgPayload.mimeType || 'image/jpeg',
+        );
+        if (parsed) {
+          lastMediaSentAt = Date.now();
+          resetIdleTimer();
+          geminiSession.sendRealtimeInput({
+            video: { data: parsed.data, mimeType: parsed.mimeType },
+          });
+        }
       } else if (msg.type === 'text_turn' && typeof msg.text === 'string' && msg.text.trim() && geminiSession) {
         const nextText = msg.text.trim();
         resetIdleTimer();
@@ -2300,8 +2657,13 @@ export async function attachLiveVoiceSession(
           lastUserTranscript = nextText;
           resetEscalationState();
         }
-        runtime.pushVoiceTranscript('user', nextText);
-        if (typeof (geminiSession as { sendClientContent?: unknown }).sendClientContent === 'function') {
+        if (!isSilentChat) {
+          runtime.pushVoiceTranscript('user', nextText);
+        }
+        if (
+          supportsLiveHistorySeeding(targetModel) &&
+          typeof (geminiSession as { sendClientContent?: unknown }).sendClientContent === 'function'
+        ) {
           geminiSession.sendClientContent({
             turns: [{ role: 'user', parts: [{ text: nextText }] }],
             turnComplete: (msg as { immediate?: boolean }).immediate !== false,
@@ -2317,7 +2679,9 @@ export async function attachLiveVoiceSession(
           lastUserTranscript = nextText;
           resetEscalationState();
         }
-        runtime.pushVoiceTranscript('user', msg.text);
+        if (!isSilentChat) {
+          runtime.pushVoiceTranscript('user', msg.text);
+        }
         const handledByAutomation = await maybeRunCustomAutomationForUtterance(nextText, true);
         if (!handledByAutomation) {
           geminiSession.sendRealtimeInput({ text: msg.text });
@@ -2327,4 +2691,213 @@ export async function attachLiveVoiceSession(
       // Ignore malformed frames
     }
   });
+}
+
+/**
+ * Executes a single typed text-chat turn directly through Gemini Live
+ * (`BidiGenerateContent`) with AI audio output 100% muted, re-entering
+ * `handleConsoleChat`'s arbiter lock via `parentTaskId`.
+ */
+export async function runSilentLiveChatTurn(
+  runtime: OmniDeskRuntime,
+  params: LiveTextTurnParams & {
+    parentTaskId: string;
+    seededContext?: {
+      history: Array<{ role: 'user' | 'assistant'; text: string }>;
+      memoryBlock: string;
+    };
+  },
+  liveAiOverride?: GoogleGenAI,
+): Promise<{ text: string; toolsExecuted: number }> {
+  const aiClient = liveAiOverride ?? getLiveAiClient(runtime);
+  if (!aiClient) {
+    throw new Error('Google AI API key required for Gemini Live.');
+  }
+  if (params.signal?.aborted) {
+    throw new Error('Aborted');
+  }
+
+  let outputText = '';
+  let toolsExecuted = 0;
+  const toolSummaries: string[] = [];
+  let finished = false;
+  let resolveTurn!: (res: { text: string; toolsExecuted: number }) => void;
+  let rejectTurn!: (err: Error) => void;
+  let turnTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const donePromise = new Promise<{ text: string; toolsExecuted: number }>((resolve, reject) => {
+    resolveTurn = resolve;
+    rejectTurn = reject;
+  });
+
+  const loopbackEmitter = new EventEmitter();
+  const loopbackSocket = Object.assign(loopbackEmitter, {
+    OPEN: 1,
+    readyState: 1,
+    send(raw: string) {
+      if (finished) return;
+      try {
+        const msg = JSON.parse(raw) as {
+          type?: string;
+          text?: string;
+          message?: string;
+          status?: string;
+          name?: string;
+          label?: string;
+          error?: string;
+          fallbackText?: string;
+          toolsExecuted?: number;
+        };
+        if (msg.type === 'output_transcript' && typeof msg.text === 'string') {
+          outputText += msg.text;
+          resetTimer();
+        } else if (msg.type === 'interaction_status') {
+          resetTimer();
+        } else if (msg.type === 'tool_status') {
+          resetTimer();
+          if (msg.status === 'completed') {
+            toolsExecuted += 1;
+            if (typeof msg.label === 'string' && msg.label.trim()) {
+              toolSummaries.push(msg.label.trim());
+            }
+          } else if (msg.status === 'error') {
+            toolsExecuted += 1;
+            if (typeof msg.error === 'string' && msg.error.trim()) {
+              toolSummaries.push(msg.error.trim());
+            }
+          }
+        } else if (msg.type === 'error') {
+          if (!outputText.trim() && toolsExecuted === 0) {
+            finished = true;
+            const err = new Error(msg.message || 'Gemini Live error.') as Error & {
+              toolsExecuted?: number;
+            };
+            err.toolsExecuted = toolsExecuted;
+            rejectTurn(err);
+          }
+        } else if (msg.type === 'aborted') {
+          finished = true;
+          const err = new Error(
+            (msg as { reason?: string }).reason || msg.message || 'Aborted',
+          ) as Error & { toolsExecuted?: number };
+          err.toolsExecuted = toolsExecuted;
+          rejectTurn(err);
+        } else if (msg.type === 'silent_turn_complete') {
+          finished = true;
+          const totalTools =
+            typeof msg.toolsExecuted === 'number' ? msg.toolsExecuted : toolsExecuted;
+          const fallback = typeof msg.fallbackText === 'string' ? msg.fallbackText.trim() : '';
+          resolveTurn({
+            text:
+              outputText.trim() ||
+              fallback ||
+              toolSummaries[toolSummaries.length - 1] ||
+              'Done.',
+            toolsExecuted: totalTools,
+          });
+        }
+      } catch {
+        // Ignore malformed loopback frames
+      }
+    },
+    close() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      loopbackEmitter.emit('close');
+      if (!finished) {
+        finished = true;
+        if (outputText.trim() || toolsExecuted > 0) {
+          resolveTurn({
+            text: outputText.trim() || toolSummaries[toolSummaries.length - 1] || 'Done.',
+            toolsExecuted,
+          });
+        } else {
+          rejectTurn(new Error('Gemini Live session closed before replying.'));
+        }
+      }
+    },
+  });
+
+  const resetTimer = () => {
+    if (turnTimer) clearTimeout(turnTimer);
+    turnTimer = setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      if (outputText.trim() || toolsExecuted > 0) {
+        resolveTurn({
+          text: outputText.trim() || toolSummaries[toolSummaries.length - 1] || 'Done.',
+          toolsExecuted,
+        });
+      } else {
+        rejectTurn(new Error('Gemini Live text turn timed out.'));
+      }
+    }, LIVE_TEXT_TURN_TIMEOUT_MS);
+  };
+
+  const onAbort = () => {
+    if (!finished) {
+      finished = true;
+      rejectTurn(new Error('Aborted'));
+    }
+    loopbackSocket.close();
+  };
+  params.signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    resetTimer();
+    await attachLiveVoiceSession(loopbackSocket as unknown as WebSocket, runtime, aiClient, {
+      autoEnableVoice: true,
+      silentChatTurn: {
+        parentTaskId: params.parentTaskId,
+        seededContext: params.seededContext,
+      },
+    });
+    if (finished || loopbackSocket.readyState !== loopbackSocket.OPEN) {
+      return await donePromise;
+    }
+
+    if (!isVisionDisabled(runtime.getSettings().noVision)) {
+      for (const att of params.attachments ?? []) {
+        loopbackSocket.emit(
+          'message',
+          JSON.stringify({
+            type: 'inline_image',
+            dataUrl: att.dataUrl,
+            mimeType: att.mimeType || 'image/jpeg',
+          }),
+        );
+      }
+      if (params.snapshotDataUrl) {
+        loopbackSocket.emit(
+          'message',
+          JSON.stringify({
+            type: 'inline_image',
+            dataUrl: params.snapshotDataUrl,
+            mimeType: 'image/jpeg',
+          }),
+        );
+      }
+    }
+
+    const effectivePrompt = params.screenContextText
+      ? `${params.screenContextText}\n\nUser request: ${params.prompt.trim()}`
+      : params.prompt.trim();
+    loopbackSocket.emit(
+      'message',
+      JSON.stringify({
+        type: 'text_turn',
+        text: effectivePrompt,
+        immediate: true,
+      }),
+    );
+
+    return await donePromise;
+  } finally {
+    if (turnTimer) {
+      clearTimeout(turnTimer);
+      turnTimer = null;
+    }
+    params.signal?.removeEventListener('abort', onAbort);
+    loopbackSocket.close();
+  }
 }

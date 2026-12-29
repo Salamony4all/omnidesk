@@ -95,6 +95,7 @@ import {
   fetchStandaloneGoogleModels,
   runStandaloneGeminiChat,
 } from '../lib/standalone-gemini-chat.ts';
+import { runStandaloneGeminiLiveTextTurn } from '../lib/standalone-gemini-live.ts';
 
 interface RemoteBootstrapPayload {
   ok: boolean;
@@ -2086,36 +2087,53 @@ export function PhoneRemoteView() {
       const controller = new AbortController();
       standaloneAbortRef.current = controller;
       try {
-        const result = await runStandaloneGeminiChat({
-          prompt: text,
-          apiKey: standaloneApiKey,
-          model: standaloneSettings.chatModel,
-          history: priorHistory,
-          customAutomations: standaloneSettings.customAutomations,
-          includeScreenshot: standaloneSettings.includeScreenshotInChat,
-          signal: controller.signal,
-          onToolEvent: (ev) => {
-            if (ev.status === 'running') {
-              setStandaloneRunningLabel(ev.summary);
-              return;
-            }
-            setStandaloneMessages((prev) => [
-              ...prev.slice(-79),
-              {
-                id: `sa_t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                timestamp: new Date().toISOString(),
-                role: 'system',
-                text: ev.summary,
-                toolCall: {
-                  name: ev.name,
-                  args: {},
-                  status: ev.status === 'completed' ? 'completed' : 'error',
-                },
+        const useLiveText = standaloneSettings.liveOnly || phoneLive.active;
+        const onToolEvent = (ev: { name: string; status: 'running' | 'completed' | 'error'; summary: string }) => {
+          if (ev.status === 'running') {
+            setStandaloneRunningLabel(ev.summary);
+            return;
+          }
+          setStandaloneMessages((prev) => [
+            ...prev.slice(-79),
+            {
+              id: `sa_t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              timestamp: new Date().toISOString(),
+              role: 'system',
+              text: ev.summary,
+              toolCall: {
+                name: ev.name,
+                args: {},
+                status: ev.status === 'completed' ? 'completed' : 'error',
               },
-            ]);
-            setStandaloneRunningLabel('Finishing…');
-          },
-        });
+            },
+          ]);
+          setStandaloneRunningLabel('Finishing…');
+        };
+        const result = useLiveText
+          ? await runStandaloneGeminiLiveTextTurn({
+              prompt: text,
+              apiKey: standaloneApiKey,
+              liveModel: standaloneSettings.liveModel,
+              chatModel: standaloneSettings.chatModel,
+              liveOnly: standaloneSettings.liveOnly,
+              thinkingLevel: standaloneSettings.liveThinkingLevel,
+              googleSearch: standaloneSettings.liveGoogleSearch,
+              history: priorHistory,
+              customAutomations: standaloneSettings.customAutomations,
+              activeSession: phoneLive.getStandaloneSession(),
+              signal: controller.signal,
+              onToolEvent,
+            })
+          : await runStandaloneGeminiChat({
+              prompt: text,
+              apiKey: standaloneApiKey,
+              model: standaloneSettings.chatModel,
+              history: priorHistory,
+              customAutomations: standaloneSettings.customAutomations,
+              includeScreenshot: standaloneSettings.includeScreenshotInChat,
+              signal: controller.signal,
+              onToolEvent,
+            });
         if (!result.ok && result.error && result.error !== 'Stopped') {
           setActionError(result.error);
         }
@@ -2341,7 +2359,7 @@ export function PhoneRemoteView() {
     ? standaloneSettings.customAutomations
     : (boot?.customAutomations ?? []);
   const enabledAutomations = savedAutomations.filter((a) => a.enabled);
-  const liveAutoDelegate = isStandalone ? !standaloneSettings.liveOnly : boot?.liveAutoDelegate !== false;
+  const liveAutoDelegate = isStandalone ? !standaloneSettings.liveOnly : Boolean(boot?.liveAutoDelegate);
   const liveOnly = !liveAutoDelegate;
 
   const showQuickFeedback = useCallback((text: string) => {

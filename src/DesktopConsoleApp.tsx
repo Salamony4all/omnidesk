@@ -816,7 +816,7 @@ export default function DesktopConsoleApp() {
     setLiveSetup(null);
     void (screen ? voice.toggleLiveScreen() : voice.toggleLiveVoice());
   };
-  const liveOnly = bootstrap.settings.voice.liveAutoDelegate === false;
+  const liveOnly = !Boolean(bootstrap.settings.voice.liveAutoDelegate);
   const watchMode = Boolean(bootstrap.settings.voice.liveProactiveVideo);
   const handleSetLiveOnly = async (enabled: boolean) => {
     await handleSaveSettings({

@@ -83,7 +83,7 @@ export function SettingsView({
     Boolean(settings.voice.liveScreenEnabled),
   );
   const [liveToolControl, setLiveToolControl] = useState(settings.voice.liveToolControl !== false);
-  const [liveAutoDelegate, setLiveAutoDelegate] = useState(settings.voice.liveAutoDelegate !== false);
+  const [liveAutoDelegate, setLiveAutoDelegate] = useState(Boolean(settings.voice.liveAutoDelegate));
   const [liveThinkingLevel, setLiveThinkingLevel] = useState<LiveThinkingLevel>(
     settings.voice.liveThinkingLevel ?? 'minimal',
   );
@@ -143,7 +143,7 @@ export function SettingsView({
     setLiveScreenDiffThreshold(String(settings.voice.liveScreenDiffThreshold ?? 0.025));
     setLiveScreenEnabled(Boolean(settings.voice.liveScreenEnabled));
     setLiveToolControl(settings.voice.liveToolControl !== false);
-    setLiveAutoDelegate(settings.voice.liveAutoDelegate !== false);
+    setLiveAutoDelegate(Boolean(settings.voice.liveAutoDelegate));
     setLiveThinkingLevel(settings.voice.liveThinkingLevel ?? 'minimal');
     setLiveGoogleSearch(settings.voice.liveGoogleSearch !== false);
     setLiveProactiveVideo(Boolean(settings.voice.liveProactiveVideo));
@@ -848,10 +848,10 @@ export function SettingsView({
                     >
                       <div className="space-y-0.5">
                         <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
-                          Gemini Live Only Mode (Fastest · Skip Model Delegation)
+                          Gemini Live Only Mode (Default · Direct Voice &amp; Silent Text Chat)
                         </div>
                         <p className="text-xs text-zinc-500">
-                          Execute PC, Phone, batched run_steps, and custom actions directly through Gemini Live with lowest latency. Uncheck to allow auto-delegating complex or failed steps to your picked reasoning model.
+                          On by default: executes Voice and silent Text Chat directly through Gemini Live (AI voice stays muted for typed text turns) with lowest latency. Uncheck to enable Hybrid mode and allow delegating complex or failed steps to your picked reasoning model.
                         </p>
                       </div>
                       <input

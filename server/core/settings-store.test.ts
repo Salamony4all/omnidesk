@@ -18,15 +18,15 @@ test('SettingsStore defaults planToolEnabled to true and persists false', () => 
   }
 });
 
-test('SettingsStore persists liveAutoDelegate and sanitizes customAutomations', () => {
+test('SettingsStore defaults liveAutoDelegate to false (Live Only) and persists changes + customAutomations', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnidesk-settings-'));
   try {
     const store = new SettingsStore(dir);
-    assert.equal(store.get().voice.liveAutoDelegate, true);
+    assert.equal(store.get().voice.liveAutoDelegate, false);
     assert.deepEqual(store.get().customAutomations, []);
 
     store.update({
-      voice: { ...store.get().voice, liveAutoDelegate: false },
+      voice: { ...store.get().voice, liveAutoDelegate: true },
       customAutomations: [
         {
           id: 'play_yt',
@@ -44,6 +44,13 @@ test('SettingsStore persists liveAutoDelegate and sanitizes customAutomations', 
           ],
         },
       ],
+    });
+
+    const hybrid = new SettingsStore(dir).get();
+    assert.equal(hybrid.voice.liveAutoDelegate, true);
+
+    store.update({
+      voice: { ...hybrid.voice, liveAutoDelegate: false },
     });
 
     const reloaded = new SettingsStore(dir).get();

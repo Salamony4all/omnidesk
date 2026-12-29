@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.26
+
+### Default Live Only Mode, Silent Text-to-Live Execution (PC & Mobile) and Android 0.5.26
+
+- **`⚡ Live Only` enabled by default across PC & Mobile:** Defaults `liveAutoDelegate` to `false` on Windows PC / Paired Mobile and `liveOnly` to `true` on Standalone Android Phone, showing the active Live model (`gemini-4-live` / `gemini-live-1`) on the top-bar and phone `Quick` model chips whenever `Live Only` is active.
+- **Silent Text-to-Live chat execution:** Routes typed chat directly through Gemini Live across PC, Paired Mobile (`runSilentLiveChatTurn` / `runActiveLiveTextTurn`), and Standalone Android Phone (`runStandaloneGeminiLiveTextTurn`) with full tool execution, history seeding, and screen/image attachment forwarding—keeping **AI voice audio 100% muted** on typed text turns (even while an unmuted Voice session is open, resuming spoken audio automatically on the next microphone turn).
+- **Safe mid-session updates & REST fallback:** Guards turn completion while tools are in flight, updates live `tools` cleanly on mid-session `Live Only` ↔ `Hybrid` toggles, runs 0ms offline phone commands first, and falls back to the REST text model only if initial Live setup fails before any tool executes.
+- **Updater feed & Android 0.5.26 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.26.exe`, and the release attaches `OmniDeskPhone-0.5.26-omni-release.apk` and `OmniDeskPhone-0.5.26-omni-debug.apk`.
+
+### Included from v2.0.25
 ## OmniDesk MCP v2.0.25
 
 ### Full Gemini 4 Live & Gemini Live 1 Capabilities (PC & Standalone Phone) and Android 0.5.25

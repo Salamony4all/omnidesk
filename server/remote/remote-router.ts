@@ -241,7 +241,7 @@ export function createRemoteControlRouter(
         sendEvent('remote_settings', {
           noVision: Boolean(s.noVision),
           customAutomations: Array.isArray(s.customAutomations) ? s.customAutomations : [],
-          liveAutoDelegate: s.voice?.liveAutoDelegate !== false,
+          liveAutoDelegate: Boolean(s.voice?.liveAutoDelegate),
         });
         return;
       }
@@ -318,7 +318,7 @@ export function createRemoteControlRouter(
       androidBridge: boot.androidBridge,
       phoneControl: boot.phoneControl,
       customAutomations: boot.settings.customAutomations ?? [],
-      liveAutoDelegate: boot.settings.voice.liveAutoDelegate !== false,
+      liveAutoDelegate: Boolean(boot.settings.voice.liveAutoDelegate),
     });
   });
 
@@ -328,7 +328,7 @@ export function createRemoteControlRouter(
     res.json({
       ok: true,
       customAutomations: settings.customAutomations ?? [],
-      liveAutoDelegate: settings.voice.liveAutoDelegate !== false,
+      liveAutoDelegate: Boolean(settings.voice.liveAutoDelegate),
     });
   });
 
@@ -349,7 +349,7 @@ export function createRemoteControlRouter(
       res.json({
         ok: true,
         customAutomations: updated.customAutomations ?? [],
-        liveAutoDelegate: updated.voice.liveAutoDelegate !== false,
+        liveAutoDelegate: Boolean(updated.voice.liveAutoDelegate),
       });
     } catch (err) {
       res.status(400).json({

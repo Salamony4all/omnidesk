@@ -208,7 +208,9 @@ export function PhoneControlsDrawer({
               className="flex-1 min-w-0 min-h-[36px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] px-2.5 text-left"
             >
               <span className="font-mono text-[11px] font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                {activeModel || 'AI Model'}
+                {liveOnly
+                  ? activeLiveModel || activeModel || 'gemini-4-live'
+                  : activeModel || 'AI Model'}
               </span>
               <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
             </button>

@@ -895,6 +895,8 @@ export function usePhoneLiveVoice({
     return () => stop(true, false);
   }, [stop]);
 
+  const getStandaloneSession = useCallback(() => standaloneSessionRef.current, []);
+
   return {
     active,
     activeRef,
@@ -911,5 +913,6 @@ export function usePhoneLiveVoice({
     stop,
     enableHandsFree,
     toggleAiMute,
+    getStandaloneSession,
   };
 }
