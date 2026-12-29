@@ -28,10 +28,72 @@
     <link
       href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
+    <script>
+      (function () {
+        var RELOAD_KEY = 'omnidesk_chunk_reload_once';
+        function purgeCachesAndSw() {
+          try {
+            if ('serviceWorker' in navigator && navigator.serviceWorker.getRegistrations) {
+              navigator.serviceWorker.getRegistrations().then(function (regs) {
+                regs.forEach(function (r) { r.unregister().catch(function () {}); });
+              }).catch(function () {});
+            }
+            if (window.caches && window.caches.keys) {
+              window.caches.keys().then(function (keys) {
+                keys.forEach(function (k) { window.caches.delete(k).catch(function () {}); });
+              }).catch(function () {});
+            }
+          } catch (_) {}
+        }
+        function isChunkErr(msg) {
+          var s = String(msg || '');
+          return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|MIME type/i.test(s);
+        }
+        function tryReloadOnce() {
+          try {
+            if (sessionStorage.getItem(RELOAD_KEY) === '1') return;
+            sessionStorage.setItem(RELOAD_KEY, '1');
+            purgeCachesAndSw();
+            var url = new URL(window.location.href);
+            url.searchParams.set('_r', String(Date.now()));
+            window.location.replace(url.toString());
+          } catch (_) {}
+        }
+        var search = window.location.search || '';
+        var isDesktop = search.indexOf('desktopConsole=1') !== -1 || /Electron\//i.test(navigator.userAgent || '');
+        var isAndroidWebView = window.location.hostname === 'omnidesk.local' || Boolean(window.OmniPhoneLiveNative);
+        if (isDesktop || isAndroidWebView) {
+          purgeCachesAndSw();
+        }
+        window.addEventListener('vite:preloadError', function (ev) {
+          if (ev && ev.preventDefault) ev.preventDefault();
+          tryReloadOnce();
+        });
+        window.addEventListener('error', function (ev) {
+          if (ev && isChunkErr(ev.message)) tryReloadOnce();
+        });
+        window.addEventListener('unhandledrejection', function (ev) {
+          var reason = ev && ev.reason;
+          if (isChunkErr(reason && reason.message ? reason.message : reason)) tryReloadOnce();
+        });
+      })();
+    </script>
   </head>
   <body class="bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 antialiased selection:bg-zinc-900/10 dark:selection:bg-white/15">
-    <div id="root"></div>
+    <div id="root">
+      <div style="min-height:100dvh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;font-size:12px;opacity:.7">
+        Loading OmniDesk…
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

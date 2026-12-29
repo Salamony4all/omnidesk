@@ -324,8 +324,38 @@ function showMainConsole(): void {
   }
 }
 
+async function cleanOlderDesktopCachesOnUpgrade(): Promise<void> {
+  const currentVer = app.getVersion() || DESKTOP_APP_VERSION;
+  const dataDir = process.env.OMNIDESK_DATA_DIR || path.join(app.getPath('appData'), 'OmniDesk MCP');
+  const markerPath = path.join(dataDir, 'last-cleaned-ui-version.txt');
+  let previous = '';
+  try {
+    if (fs.existsSync(markerPath)) {
+      previous = fs.readFileSync(markerPath, 'utf8').trim();
+    }
+  } catch {
+    previous = '';
+  }
+  if (previous === currentVer) return;
+  try {
+    await session.defaultSession.clearCache();
+    await session.defaultSession.clearStorageData({
+      storages: ['serviceworkers', 'cachestorage', 'shadercache'],
+    });
+  } catch {
+    // Non-fatal: continue startup cleanly
+  }
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(markerPath, currentVer, 'utf8');
+  } catch {
+    // Ignore write failure in read-only dirs
+  }
+}
+
 function createMainWindow(startMinimized = false): void {
   const { windowIconPath } = resolveEmbeddedPaths();
+  const currentVer = app.getVersion() || DESKTOP_APP_VERSION;
   mainWindow = new BrowserWindow({
     width: 1320,
     height: 840,
@@ -358,7 +388,52 @@ function createMainWindow(startMinimized = false): void {
     }
   });
 
-  mainWindow.loadURL(`http://127.0.0.1:${DESKTOP_PORT}/?desktopConsole=1`);
+  let recoveryReloadAttempted = false;
+  let mountWatchTimer: ReturnType<typeof setTimeout> | null = null;
+  const triggerOneTimeCacheRecovery = async () => {
+    if (recoveryReloadAttempted || !mainWindow || mainWindow.isDestroyed()) return;
+    recoveryReloadAttempted = true;
+    try {
+      await session.defaultSession.clearCache();
+      await session.defaultSession.clearStorageData({
+        storages: ['serviceworkers', 'cachestorage'],
+      });
+    } catch {
+      // Ignore storage clear errors
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.reloadIgnoringCache();
+    }
+  };
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, _desc, _url, isMainFrame) => {
+    if (isMainFrame && errorCode !== -3) {
+      void triggerOneTimeCacheRecovery();
+    }
+  });
+  mainWindow.webContents.on('render-process-gone', () => {
+    void triggerOneTimeCacheRecovery();
+  });
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (mountWatchTimer) clearTimeout(mountWatchTimer);
+    mountWatchTimer = setTimeout(() => {
+      mountWatchTimer = null;
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents
+        .executeJavaScript('Boolean(window.__OMNIDESK_MOUNTED__)')
+        .then((mounted) => {
+          if (!mounted) {
+            void triggerOneTimeCacheRecovery();
+          }
+        })
+        .catch(() => {
+          void triggerOneTimeCacheRecovery();
+        });
+    }, 4500);
+  });
+
+  mainWindow.loadURL(
+    `http://127.0.0.1:${DESKTOP_PORT}/?desktopConsole=1&v=${encodeURIComponent(currentVer)}`,
+  );
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     try {
@@ -933,6 +1008,7 @@ app.whenReady().then(async () => {
 
   embeddedServer?.runtime.registerDesktopUpdateHandlers?.(updater);
 
+  await cleanOlderDesktopCachesOnUpgrade();
   const startMinimized = process.argv.includes('--minimized');
   createMainWindow(startMinimized);
   overlayController = createDesktopOverlayController(DESKTOP_PORT, {

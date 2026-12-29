@@ -1041,8 +1041,43 @@ export async function startOmniDeskServer(options?: {
     });
     app.use(vite.middlewares);
   } else if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
-    app.get('*', (_req: Request, res: Response) => {
+    const setNoStoreHeaders = (res: Response) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    };
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          const norm = filePath.replace(/\\/g, '/');
+          if (norm.endsWith('.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+          }
+          if (
+            norm.endsWith('/index.html') ||
+            norm.endsWith('/sw.js') ||
+            norm.endsWith('/registerSW.js') ||
+            norm.endsWith('.webmanifest')
+          ) {
+            setNoStoreHeaders(res);
+          } else if (norm.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
+    app.get('*', (req: Request, res: Response) => {
+      const reqPath = req.path || '/';
+      if (
+        reqPath.startsWith('/assets/') ||
+        /\.(?:js|mjs|css|map|wasm|ico|png|jpg|jpeg|svg|webp|woff2?)$/i.test(reqPath)
+      ) {
+        setNoStoreHeaders(res);
+        res.status(404).type('text/plain').send('Static asset not found');
+        return;
+      }
+      setNoStoreHeaders(res);
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

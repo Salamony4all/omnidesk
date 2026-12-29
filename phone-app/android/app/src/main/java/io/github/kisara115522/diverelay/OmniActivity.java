@@ -208,6 +208,11 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private boolean webInterfacesAttached = false;
     private volatile String currentWebOriginHost = STANDALONE_HOST;
     private volatile boolean nativeReconnecting = false;
+    private boolean upgradedWebCacheNeedsClear = false;
+    private boolean standaloneWatchdogRetried = false;
+    private long appVersionCode = 0L;
+    private final Runnable standaloneMountWatchdog = this::checkStandaloneMounted;
+    private final Runnable pairedMountWatchdog = this::checkPairedMounted;
 
     private final AtomicReference<Bitmap> latestBitmap = new AtomicReference<>();
     private final AtomicReference<FrameMeta> latestMeta = new AtomicReference<>();
@@ -302,10 +307,20 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        cleanOlderInstallStateIfNeeded();
         activeInstance = new java.lang.ref.WeakReference<>(this);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_omni);
         bindViews();
+        if (upgradedWebCacheNeedsClear && chatWebView != null) {
+            upgradedWebCacheNeedsClear = false;
+            try {
+                chatWebView.clearCache(true);
+                chatWebView.clearHistory();
+            } catch (Throwable t) {
+                Log.w(TAG, "WebView upgrade cache clear skipped", t);
+            }
+        }
         installSystemInsets();
         surfaceView.getHolder().addCallback(this);
         rendererThread = new Thread(new Renderer(), "omni-renderer");
@@ -321,10 +336,9 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         String savedToken = OmniPairing.token(this);
         boolean autoPc = OmniPairing.shouldAutoConnectPc(this) && savedBase != null && savedToken != null;
         if (hasBundledStandaloneWeb()) {
-            // Standalone-first: always boot immediately into the bundled on-device UI.
-            // If the user explicitly last used PC mode, probe the saved PC silently and
-            // switch to PC chat only if it answers; otherwise stay seamlessly in standalone.
-            showStandaloneChatMode();
+            // Standalone-first: always boot immediately into the bundled on-device UI
+            // WITHOUT overwriting preferredMode so a paired PC auto-reconnects cleanly.
+            showStandaloneChatMode(false);
             if (autoPc) {
                 baseUrl = savedBase;
                 token = savedToken;
@@ -889,6 +903,112 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         }
     }
 
+    private void cleanOlderInstallStateIfNeeded() {
+        try {
+            long versionCode;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                versionCode = getPackageManager()
+                        .getPackageInfo(getPackageName(), 0)
+                        .getLongVersionCode();
+            } else {
+                versionCode = getPackageManager()
+                        .getPackageInfo(getPackageName(), 0)
+                        .versionCode;
+            }
+            appVersionCode = versionCode;
+            android.content.SharedPreferences prefs = getSharedPreferences("omni_bridge", MODE_PRIVATE);
+            long lastCleaned = prefs.getLong("last_cleaned_version_code", -1L);
+            if (lastCleaned == versionCode) {
+                return;
+            }
+            String dataDir = getApplicationInfo().dataDir;
+            java.io.File[] staleDirs = new java.io.File[]{
+                    new java.io.File(dataDir, "app_webview/Default/Service Worker"),
+                    new java.io.File(dataDir, "app_webview/Service Worker"),
+                    new java.io.File(dataDir, "app_webview/Default/Cache"),
+                    new java.io.File(dataDir, "app_webview/Default/Code Cache"),
+                    new java.io.File(getCacheDir(), "org.chromium.android_webview"),
+                    new java.io.File(getCacheDir(), "updates"),
+            };
+            for (java.io.File dir : staleDirs) {
+                deleteDirRecursive(dir);
+            }
+            prefs.edit()
+                    .remove(BridgePrefs.RUNNING)
+                    .putLong("last_cleaned_version_code", versionCode)
+                    .commit();
+            upgradedWebCacheNeedsClear = true;
+            Log.i(TAG, "Cleaned stale WebView/SW caches upgrading from " + lastCleaned + " -> " + versionCode);
+        } catch (Throwable t) {
+            Log.w(TAG, "Upgrade cleanup skipped safely", t);
+        }
+    }
+
+    private static void deleteDirRecursive(java.io.File target) {
+        if (target == null || !target.exists()) return;
+        try {
+            if (target.isDirectory()) {
+                java.io.File[] children = target.listFiles();
+                if (children != null) {
+                    for (java.io.File child : children) {
+                        deleteDirRecursive(child);
+                    }
+                }
+            }
+            //noinspection ResultOfMethodCallIgnored
+            target.delete();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private String standaloneUrlWithVersion() {
+        return appVersionCode > 0 ? STANDALONE_URL + "&v=" + appVersionCode : STANDALONE_URL;
+    }
+
+    private String pairedRemoteUrlWithVersion(String base) {
+        String clean = base == null ? "" : base.replaceAll("/+$", "");
+        return appVersionCode > 0 ? clean + "/remote?v=" + appVersionCode : clean + "/remote";
+    }
+
+    private void scheduleMountWatchdog(boolean isStandalone) {
+        handler.removeCallbacks(standaloneMountWatchdog);
+        handler.removeCallbacks(pairedMountWatchdog);
+        handler.postDelayed(isStandalone ? standaloneMountWatchdog : pairedMountWatchdog, 5000L);
+    }
+
+    private void cancelMountWatchdogs() {
+        handler.removeCallbacks(standaloneMountWatchdog);
+        handler.removeCallbacks(pairedMountWatchdog);
+    }
+
+    private void checkStandaloneMounted() {
+        if (isFinishing() || isDestroyed() || !standaloneMode || chatWebView == null) return;
+        chatWebView.evaluateJavascript("Boolean(window.__OMNIDESK_MOUNTED__)", value -> {
+            if ("true".equals(value)) return;
+            if (!standaloneWatchdogRetried && !isFinishing() && !isDestroyed() && standaloneMode) {
+                standaloneWatchdogRetried = true;
+                Log.w(TAG, "Standalone UI not mounted after 5s; clearing cache and reloading once");
+                try {
+                    chatWebView.clearCache(true);
+                } catch (Throwable ignored) {
+                }
+                chatWebView.loadUrl(standaloneUrlWithVersion());
+            }
+        });
+    }
+
+    private void checkPairedMounted() {
+        if (isFinishing() || isDestroyed() || standaloneMode || !chatMode || chatWebView == null) return;
+        chatWebView.evaluateJavascript("Boolean(window.__OMNIDESK_MOUNTED__)", value -> {
+            if ("true".equals(value)) return;
+            if (!isFinishing() && !isDestroyed() && !standaloneMode && chatMode && hasBundledStandaloneWeb()) {
+                Log.w(TAG, "Paired UI not mounted after 5s; falling back to standalone UI and retrying PC in background");
+                showStandaloneChatMode(false);
+                attemptNativeReconnectFromWeb(false);
+            }
+        });
+    }
+
     private android.webkit.WebResourceResponse serveStandaloneAsset(String rawPath) {
         String clean = rawPath == null ? "" : rawPath.trim();
         while (clean.startsWith("/")) clean = clean.substring(1);
@@ -903,18 +1023,24 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                 ? "www/index.html"
                 : "www/" + clean;
 
+        java.util.Map<String, String> headers = new java.util.HashMap<>();
+        headers.put("Cache-Control", "no-store, no-cache, must-revalidate");
+        headers.put("Pragma", "no-cache");
+        headers.put("Expires", "0");
+        headers.put("Access-Control-Allow-Origin", "https://" + STANDALONE_HOST);
+
         String mime = guessMimeType(assetPath);
         String encoding = (mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json") || mime.contains("svg"))
                 ? "UTF-8"
                 : null;
         try {
             java.io.InputStream stream = getAssets().open(assetPath);
-            return new android.webkit.WebResourceResponse(mime, encoding, stream);
+            return new android.webkit.WebResourceResponse(mime, encoding, 200, "OK", headers, stream);
         } catch (IOException e) {
             if (looksLikeFile) return null;
             try {
                 java.io.InputStream fallback = getAssets().open("www/index.html");
-                return new android.webkit.WebResourceResponse("text/html", "UTF-8", fallback);
+                return new android.webkit.WebResourceResponse("text/html", "UTF-8", 200, "OK", headers, fallback);
             } catch (IOException ignored) {
                 return null;
             }
@@ -1005,9 +1131,15 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     }
 
     private void showStandaloneChatMode() {
+        showStandaloneChatMode(true);
+    }
+
+    private void showStandaloneChatMode(boolean persistPreferredMode) {
         standaloneMode = true;
         currentWebOriginHost = STANDALONE_HOST;
-        OmniPairing.setPreferredMode(this, OmniPairing.MODE_STANDALONE);
+        if (persistPreferredMode) {
+            OmniPairing.setPreferredMode(this, OmniPairing.MODE_STANDALONE);
+        }
         chatMode = true;
         nativeMode = false;
         chatMenuOpen = false;
@@ -1086,12 +1218,29 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                 }
                 return true;
             }
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                Log.w(TAG, "Standalone WebView renderer gone; recovering cleanly without killing process");
+                cancelMountWatchdogs();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (view != null) {
+                        try {
+                            view.clearCache(true);
+                            view.loadUrl(standaloneUrlWithVersion());
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+                return true;
+            }
         });
         String currentUrl = chatWebView.getUrl();
         if (currentUrl == null || !currentUrl.startsWith("https://" + STANDALONE_HOST)) {
-            chatWebView.loadUrl(STANDALONE_URL);
+            chatWebView.loadUrl(standaloneUrlWithVersion());
         }
         chatWebLoaded = true;
+        scheduleMountWatchdog(true);
     }
 
     private void showChatMode() {
@@ -1235,13 +1384,50 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                     android.webkit.WebResourceRequest request,
                     android.webkit.WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
+                    cancelMountWatchdogs();
                     attemptNativeReconnectFromWeb(true);
                 }
+            }
+
+            @Override
+            public void onReceivedHttpError(
+                    WebView view,
+                    android.webkit.WebResourceRequest request,
+                    android.webkit.WebResourceResponse errorResponse) {
+                if (request != null && request.isForMainFrame()
+                        && errorResponse != null && errorResponse.getStatusCode() >= 400) {
+                    cancelMountWatchdogs();
+                    if (hasBundledStandaloneWeb()) {
+                        showStandaloneChatMode(false);
+                        attemptNativeReconnectFromWeb(false);
+                    } else {
+                        attemptNativeReconnectFromWeb(true);
+                    }
+                }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                Log.w(TAG, "Paired WebView renderer gone; falling back safely without killing process");
+                cancelMountWatchdogs();
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (hasBundledStandaloneWeb()) {
+                        showStandaloneChatMode(false);
+                    } else if (baseUrl != null) {
+                        try {
+                            view.loadUrl(pairedRemoteUrlWithVersion(baseUrl));
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+                return true;
             }
         });
         // Load the chat shell without putting the bearer token or session code in the URL.
         // The page adopts the already-issued session, so the user is not asked to type the code.
-        chatWebView.loadUrl(baseUrl + "/remote");
+        chatWebView.loadUrl(pairedRemoteUrlWithVersion(baseUrl));
+        scheduleMountWatchdog(false);
     }
 
     private final class PhoneLiveNativeJs {
@@ -1704,7 +1890,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                             boolean onErrorOrBlank = curUrl == null || curUrl.startsWith("data:")
                                     || curUrl.equals("about:blank");
                             if (baseChanged || showRetryHtmlOnFail || onErrorOrBlank) {
-                                chatWebView.loadUrl(revived.base + "/remote");
+                                chatWebView.loadUrl(pairedRemoteUrlWithVersion(revived.base));
                             } else {
                                 injectNativeSession(chatWebView);
                             }
@@ -2079,6 +2265,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         settings.setMediaPlaybackRequiresUserGesture(false);
         view.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -2423,8 +2610,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
-                    voiceText("PC is not connected. Running this on the phone.");
-                    runLocalVoice(text, sleep);
+                    voiceText("PC is unreachable right now. Reconnect to run this task on your PC.");
                 });
             }
         }).start();
@@ -2444,15 +2630,19 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     private static PhonePhrase parsePhonePhrase(String raw) {
         String text = raw == null ? "" : raw.trim();
+        // Strip optional neutral wake prefix without forcing a switch to phone
+        java.util.regex.Matcher wake = java.util.regex.Pattern
+                .compile("(?i)^(?:(?:hey|ok|okay)\\s+)?(?:omni|omnidesk)\\b[,:;\\-\\s]*")
+                .matcher(text);
+        if (wake.find()) {
+            text = text.substring(wake.end()).trim();
+        }
         String lower = text.toLowerCase(java.util.Locale.US).replaceAll("[.!?]+$", "").trim();
-        if (lower.matches("(switch|swap)\\s+to\\s+(pc|computer|desktop)")) {
+        if (lower.matches("(switch|swap)\\s+to\\s+(?:the\\s+|my\\s+)?(pc|computer|desktop|windows|laptop)")) {
             return new PhonePhrase(false, true, "");
         }
-        java.util.regex.Matcher wake = java.util.regex.Pattern
-                .compile("(?i)^(?:(?:hey|ok|okay)\\s+)?omni\\b[,:]?\\s*")
-                .matcher(text);
         java.util.regex.Matcher swap = java.util.regex.Pattern
-                .compile("(?i)^(?:switch|swap)\\s+to\\s+(?:the\\s+)?phone\\b[,:]?\\s*")
+                .compile("(?i)^(?:switch|swap)\\s+to\\s+(?:the\\s+|my\\s+)?phone\\b[,:]?\\s*")
                 .matcher(text);
         java.util.regex.Matcher control = java.util.regex.Pattern
                 .compile("(?i)^(?:control|use)\\s+(?:the\\s+|this\\s+|my\\s+)?phone\\b[,:]?\\s*")
@@ -2460,7 +2650,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         java.util.regex.Matcher phoneControl = java.util.regex.Pattern
                 .compile("(?i)^phone control\\b[,:]?\\s*")
                 .matcher(text);
-        java.util.regex.Matcher hit = wake.find() ? wake : swap.find() ? swap : control.find() ? control : phoneControl.find() ? phoneControl : null;
+        java.util.regex.Matcher hit = swap.find() ? swap : control.find() ? control : phoneControl.find() ? phoneControl : null;
         if (hit == null) return new PhonePhrase(false, false, text);
         return new PhonePhrase(true, false, text.substring(hit.end()).trim());
     }
@@ -2915,6 +3105,9 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     }
 
     private void startPhoneBridge() {
+        if (!activityResumed) {
+            return;
+        }
         if (standaloneMode && !webLiveSessionActive && !webLiveConnecting) {
             return;
         }
@@ -3015,6 +3208,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     @Override
     protected void onDestroy() {
+        cancelMountWatchdogs();
         if (activeInstance.get() == this) {
             activeInstance = new java.lang.ref.WeakReference<>(null);
         }

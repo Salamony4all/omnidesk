@@ -1,3 +1,4 @@
+import { detectExplicitUtteranceDevice } from '../../shared/custom-automations.ts';
 import type { ChatStreamItem, CustomAutomation, LiveThinkingLevel } from '../../shared/types.ts';
 import { createSilentPcm16Base64 } from '../../shared/voice-audio.ts';
 import {
@@ -976,6 +977,15 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
   const prompt = options.prompt.trim();
   if (!prompt) {
     return { ok: false, reply: '', toolSteps: [], error: 'Message is empty.' };
+  }
+
+  if (detectExplicitUtteranceDevice(prompt) === 'pc') {
+    return {
+      ok: true,
+      reply:
+        'Your PC is not connected right now (Standalone Phone mode is active). Tap Connect PC to pair and run tasks on your Windows PC.',
+      toolSteps: [],
+    };
   }
 
   // 1. Instant 0ms local dispatch (works even with no API key configured)

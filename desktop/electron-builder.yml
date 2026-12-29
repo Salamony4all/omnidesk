@@ -50,6 +50,7 @@ nsis:
   createStartMenuShortcut: true
   shortcutName: OmniDesk MCP
   deleteAppDataOnUninstall: false
+  include: installer.nsh
   artifactName: OmniDesk-MCP-Setup-${version}.${ext}
 
 portable:

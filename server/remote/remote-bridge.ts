@@ -89,18 +89,34 @@ export class RemoteBridgeServer {
 
     const devOrigin = this.getDevOrigin?.()?.trim() || null;
 
+    const setNoStoreHeaders = (res: express.Response) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    };
+
     // Serve static frontend bundle (JS/CSS/icons/PWA manifest/service worker) when built dist exists
     if (!devOrigin && fs.existsSync(this.distDir)) {
       app.use(
         express.static(this.distDir, {
           index: false,
           setHeaders: (res, filePath) => {
-            if (filePath.endsWith('.webmanifest')) {
+            const norm = filePath.replace(/\\/g, '/');
+            if (norm.endsWith('.webmanifest')) {
               res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
             }
-            if (filePath.endsWith('sw.js')) {
+            if (norm.endsWith('/sw.js')) {
               res.setHeader('Service-Worker-Allowed', '/');
-              res.setHeader('Cache-Control', 'no-cache');
+            }
+            if (
+              norm.endsWith('/index.html') ||
+              norm.endsWith('/sw.js') ||
+              norm.endsWith('/registerSW.js') ||
+              norm.endsWith('.webmanifest')
+            ) {
+              setNoStoreHeaders(res);
+            } else if (norm.includes('/assets/')) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
             }
           },
         }),
@@ -173,6 +189,7 @@ export class RemoteBridgeServer {
       app.get(/^\/remote(?:\/.*)?$/, (_req, res) => {
         const indexPath = path.join(this.distDir, 'index.html');
         if (fs.existsSync(indexPath)) {
+          setNoStoreHeaders(res);
           res.sendFile(indexPath);
         } else {
           res

@@ -1,4 +1,7 @@
-import { sanitizeCustomAutomations } from '../../shared/custom-automations.ts';
+import {
+  migrateLegacyCustomAutomations,
+  sanitizeCustomAutomations,
+} from '../../shared/custom-automations.ts';
 import type { ChatStreamItem, CustomAutomation, LiveThinkingLevel } from '../../shared/types.ts';
 
 export const STANDALONE_API_KEY_STORAGE = 'omnidesk_standalone_gemini_key';
@@ -68,7 +71,9 @@ function normalizeSettings(raw: unknown): StandalonePhoneSettings {
         : 'minimal',
     liveGoogleSearch: obj.liveGoogleSearch !== false,
     liveProactiveVideo: obj.liveProactiveVideo === true,
-    customAutomations: sanitizeCustomAutomations(obj.customAutomations),
+    customAutomations: migrateLegacyCustomAutomations(
+      sanitizeCustomAutomations(obj.customAutomations),
+    ).automations,
     includeScreenshotInChat: obj.includeScreenshotInChat !== false,
   };
 }

@@ -57,6 +57,7 @@ public class AutoControlService extends AccessibilityService {
 
     private static volatile AutoControlService instance;
     private FloatingVoiceOrbOverlay voiceOverlay;
+    private AccessibilityWsRelay wsRelay;
     private volatile CountDownLatch activeGestureLatch;
     private volatile boolean activeGestureCancelled;
 
@@ -203,20 +204,40 @@ public class AutoControlService extends AccessibilityService {
     }
 
     @Override
-        protected void onServiceConnected() {
+    public void onCreate() {
+        try {
+            super.onCreate();
+        } catch (Throwable t) {
+            Log.e(TAG, "onCreate error safely absorbed", t);
+        }
+    }
+
+    @Override
+    protected void onServiceConnected() {
+        try {
             super.onServiceConnected();
             instance = this;
             OmniActivity.notifyAccessibilityStateChanged(true);
-            // Do not start PhoneBridgeService from here. Starting a foreground service from an
-            // accessibility bind can hit the background-start restriction and make
-            // AccessibilityManagerService mark this service as malfunctioning (which disables it).
-            // OmniActivity.startPhoneBridge() starts it when the UI is resumed, and BootReceiver
-            // covers boot/package-replaced.
+            // Zero-FGS background relay: never call startForegroundService() from an
+            // accessibility bind. AccessibilityWsRelay connects off-main-thread after 1.5s.
+            if (wsRelay == null) {
+                wsRelay = new AccessibilityWsRelay(this);
+            }
+            wsRelay.startDelayed(1500L);
+        } catch (Throwable t) {
+            Log.e(TAG, "onServiceConnected error safely absorbed", t);
         }
+    }
 
-        @Override
-        public boolean onUnbind(Intent intent) {
+    @Override
+    public boolean onUnbind(Intent intent) {
+        try {
             cancelActiveGesture();
+            AccessibilityWsRelay relay = wsRelay;
+            wsRelay = null;
+            if (relay != null) {
+                relay.stop();
+            }
             FloatingVoiceOrbOverlay overlay = voiceOverlay;
             voiceOverlay = null;
             if (overlay != null) {
@@ -224,29 +245,51 @@ public class AutoControlService extends AccessibilityService {
             }
             instance = null;
             OmniActivity.notifyAccessibilityStateChanged(false);
-            // Return false: returning true triggers onRebind on the next bind and can cause
-            // bind/unbind churn, which reads as a flapping/malfunctioning accessibility service.
-            return false;
+        } catch (Throwable t) {
+            Log.e(TAG, "onUnbind error safely absorbed", t);
         }
+        return false;
+    }
 
     @Override
     public void onRebind(Intent intent) {
-        super.onRebind(intent);
-        instance = this;
-        OmniActivity.notifyAccessibilityStateChanged(true);
+        try {
+            super.onRebind(intent);
+            instance = this;
+            OmniActivity.notifyAccessibilityStateChanged(true);
+            if (wsRelay == null) {
+                wsRelay = new AccessibilityWsRelay(this);
+            }
+            wsRelay.startDelayed(1500L);
+        } catch (Throwable t) {
+            Log.e(TAG, "onRebind error safely absorbed", t);
+        }
     }
 
     @Override
     public void onDestroy() {
-        cancelActiveGesture();
-        FloatingVoiceOrbOverlay overlay = voiceOverlay;
-        voiceOverlay = null;
-        if (overlay != null) {
-            overlay.hideImmediateSafe();
+        try {
+            cancelActiveGesture();
+            AccessibilityWsRelay relay = wsRelay;
+            wsRelay = null;
+            if (relay != null) {
+                relay.stop();
+            }
+            FloatingVoiceOrbOverlay overlay = voiceOverlay;
+            voiceOverlay = null;
+            if (overlay != null) {
+                overlay.hideImmediateSafe();
+            }
+            instance = null;
+            OmniActivity.notifyAccessibilityStateChanged(false);
+        } catch (Throwable t) {
+            Log.e(TAG, "onDestroy cleanup error safely absorbed", t);
         }
-        instance = null;
-        OmniActivity.notifyAccessibilityStateChanged(false);
-        super.onDestroy();
+        try {
+            super.onDestroy();
+        } catch (Throwable t) {
+            Log.e(TAG, "super.onDestroy error safely absorbed", t);
+        }
     }
 
     @Override
@@ -256,7 +299,11 @@ public class AutoControlService extends AccessibilityService {
 
     @Override
     public void onInterrupt() {
-        cancelActiveGesture();
+        try {
+            cancelActiveGesture();
+        } catch (Throwable t) {
+            Log.e(TAG, "onInterrupt error safely absorbed", t);
+        }
     }
 
     private List<AccessibilityNodeInfo> collectWindowRoots() {

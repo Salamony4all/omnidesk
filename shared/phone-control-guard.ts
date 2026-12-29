@@ -51,12 +51,28 @@ export function isPcControlTool(toolName: string): boolean {
 export interface PhoneControlPhrase {
   switchTo: 'pc' | 'phone' | null;
   remainder: string;
+  explicitDevice?: 'pc' | 'phone' | null;
+  isSwitchOnly?: boolean;
 }
 
-/** Wake and switch phrases that move control onto the phone or back to the PC while preserving the task remainder. */
+/**
+ * Parses wake, switch, and explicit device-targeting phrases between PC and Phone.
+ * - Never maps "Hey Omni" to Phone (keeps it neutral).
+ * - Never strips trailing/inline "on my PC" or "on my phone" from `remainder`,
+ *   so chat text and device intent are never deducted from the user's message.
+ */
 export function parsePhoneControlPhrase(raw: string): PhoneControlPhrase {
-  const text = raw.trim();
-  if (!text) return { switchTo: null, remainder: '' };
+  const original = raw.trim();
+  if (!original) {
+    return { switchTo: null, remainder: '', explicitDevice: null, isSwitchOnly: false };
+  }
+
+  // Strip optional neutral wake prefix ("Hey Omni, ...") without forcing a device switch.
+  const wakePrefix = /^(?:(?:hey|ok|okay)\s+)?(?:omni|omnidesk)\b[,:;\-\s]*/i.exec(original);
+  const text = wakePrefix ? original.slice(wakePrefix[0].length).trim() : original;
+  if (!text) {
+    return { switchTo: null, remainder: '', explicitDevice: null, isSwitchOnly: false };
+  }
 
   const stripConnector = (value: string) =>
     value
@@ -64,63 +80,57 @@ export function parsePhoneControlPhrase(raw: string): PhoneControlPhrase {
       .replace(/^(?:and|then|to)\s+/i, '')
       .trim();
 
-  // Leading PC switch phrases (preserves remainder like "switch to PC and open Chrome")
+  // Leading explicit switch phrases (e.g. "switch to PC and open Chrome", "PC control")
   const pcLeading =
     /^(?:(?:please|can you|could you)\s+)?(?:switch|swap|change|go|move|back)(?:\s+back)?\s+to\s+(?:the\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)\b/i.exec(text) ||
     /^(?:(?:please|can you|could you)\s+)?(?:control|use)\s+(?:the\s+|this\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)\b/i.exec(text) ||
     /^on\s+(?:the\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)\b/i.exec(text) ||
     /^pc\s+control\b/i.exec(text);
   if (pcLeading) {
-    const rest = stripConnector(text.slice(pcLeading[0].length));
-    return { switchTo: 'pc', remainder: rest.replace(/^[.!?]+$/, '').trim() };
+    const rest = stripConnector(text.slice(pcLeading[0].length)).replace(/^[.!?]+$/, '').trim();
+    const isSwitchOnly = rest.length === 0;
+    return {
+      switchTo: 'pc',
+      remainder: isSwitchOnly ? '' : rest,
+      explicitDevice: 'pc',
+      isSwitchOnly,
+    };
   }
 
-  // Leading Phone switch phrases (preserves remainder like "switch to phone and open YouTube")
   const phoneLeading =
-    /^(?:(?:hey|ok|okay)\s+)?omni\b/i.exec(text) ||
     /^(?:(?:please|can you|could you)\s+)?(?:switch|swap|change|go|move|back)(?:\s+back)?\s+to\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)\b/i.exec(text) ||
     /^(?:(?:please|can you|could you)\s+)?(?:control|use)\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)\b/i.exec(text) ||
     /^on\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)\b/i.exec(text) ||
     /^phone\s+control\b/i.exec(text);
   if (phoneLeading) {
-    const rest = stripConnector(text.slice(phoneLeading[0].length));
-    return { switchTo: 'phone', remainder: rest.replace(/^[.!?]+$/, '').trim() };
+    const rest = stripConnector(text.slice(phoneLeading[0].length)).replace(/^[.!?]+$/, '').trim();
+    const isSwitchOnly = rest.length === 0;
+    return {
+      switchTo: 'phone',
+      remainder: isSwitchOnly ? '' : rest,
+      explicitDevice: 'phone',
+      isSwitchOnly,
+    };
   }
 
-  // Trailing device targeting: "open YouTube on my phone" or "open Chrome on my PC"
-  // Questions about the device itself keep the full text: stripping the
-  // trailing phrase from "What on my phone?" would leave only "What", and
-  // from "What is on my phone?" only "What is".
-  const isDeviceQuestion = (remainder: string) =>
-    /^(?:what|what's|whats|which|who|where|when|why|how|is|are|do|does|did)\b/i.test(text) ||
-    /\b(?:tell me|show me|describe|check|see|inspect)\b[^.!?]*\b(?:what|what's|whats|which|who|where|how)\b/i.test(
-      remainder,
-    ) ||
-    /\b(?:is|are|was|were)$/i.test(remainder);
-  const trailingPhone = /\s+on\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)[.!?]*$/i.exec(text);
-  if (trailingPhone) {
-    const remainder = text.slice(0, trailingPhone.index).trim();
-    if (remainder) {
-      return { switchTo: 'phone', remainder: isDeviceQuestion(remainder) ? text : remainder };
-    }
+  // Trailing or inline device targeting — ALWAYS preserve the full original text
+  const mentionsPc =
+    /\b(?:on|for|to|in|from|check|see|inspect)\s+(?:the\s+|this\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)\b/i.test(
+      text,
+    ) || /\bmy\s+(?:pc|computer|desktop|windows|laptop)\b/i.test(text);
+  const mentionsPhone =
+    /\b(?:on|for|to|in|from|check|see|inspect)\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)\b/i.test(
+      text,
+    ) || /\bmy\s+(?:phone|android|mobile)\b/i.test(text);
+
+  if (mentionsPc && !mentionsPhone) {
+    return { switchTo: 'pc', remainder: original, explicitDevice: 'pc', isSwitchOnly: false };
   }
-  const trailingPc = /\s+on\s+(?:the\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)[.!?]*$/i.exec(text);
-  if (trailingPc) {
-    const remainder = text.slice(0, trailingPc.index).trim();
-    if (remainder) {
-      return { switchTo: 'pc', remainder: isDeviceQuestion(remainder) ? text : remainder };
-    }
+  if (mentionsPhone && !mentionsPc) {
+    return { switchTo: 'phone', remainder: original, explicitDevice: 'phone', isSwitchOnly: false };
   }
 
-  // Natural in-sentence targeting: "what is on my desktop right now?" / "check my phone screen right now"
-  if (/\b(?:on|for|check|see|inspect)\s+(?:the\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)(?:\s+screen)?(?:\s+(?:right\s+now|now|please))?[.!?]*$/i.test(text)) {
-    return { switchTo: 'pc', remainder: text };
-  }
-  if (/\b(?:on|for|check|see|inspect)\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)(?:\s+screen)?(?:\s+(?:right\s+now|now|please))?[.!?]*$/i.test(text)) {
-    return { switchTo: 'phone', remainder: text };
-  }
-
-  return { switchTo: null, remainder: text };
+  return { switchTo: null, remainder: original, explicitDevice: null, isSwitchOnly: false };
 }
 
 /**

@@ -84,7 +84,7 @@
                     <service
                         android:name=".PhoneBridgeService"
                         android:exported="false"
-                        android:foregroundServiceType="specialUse|dataSync|microphone">
+                        android:foregroundServiceType="specialUse|microphone">
                         <property
                             android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                             android:value="Persistent local and remote accessibility control bridge between paired PC and Android phone" />

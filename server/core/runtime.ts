@@ -34,6 +34,7 @@ import {
 } from '../../shared/phone-control-guard.ts';
 import {
   findCustomAutomationByNameOrId,
+  getAutomationTargetDevice,
   isPhoneOnlyAutomation,
   matchCustomAutomation,
   normalizeMediaControlAction,
@@ -173,6 +174,7 @@ export interface ToolExecutionContext {
   parentTaskId?: string;
   policyOverride?: SafetyPolicy;
   userPrompt?: string;
+  lockedTarget?: 'pc' | 'phone';
 }
 
 export class OmniDeskRuntime extends EventEmitter {
@@ -1448,16 +1450,52 @@ export class OmniDeskRuntime extends EventEmitter {
       }
     }
 
+    const effectiveTarget: 'pc' | 'phone' = ctx.lockedTarget ?? this.activeControlTarget;
+    const isInteractiveChatOrVoice = ctx.source === 'text_chat' || ctx.source === 'live_voice';
+
     const phoneSnapshotInspect =
       toolName === 'inspect_element' &&
       typeof args.snapshot_id === 'string' &&
       args.snapshot_id.startsWith('psnap_');
     const isPhoneOnlyBatch = toolName === 'run_steps' && isPhoneOnlyRunStepsArgs(args);
+
+    // Strict PC <-> Phone isolation for chat & live voice turns when a target is explicitly locked
+    if (isInteractiveChatOrVoice && ctx.lockedTarget) {
+      if (toolName === 'switch_control_target') {
+        const requested = normalizeControlTarget(args.target);
+        if (requested && requested !== ctx.lockedTarget) {
+          return {
+            ok: false,
+            error: `Task explicitly targets ${ctx.lockedTarget.toUpperCase()}; refusing to switch to ${requested.toUpperCase()}.`,
+          };
+        }
+      } else if (ctx.lockedTarget === 'pc' && this.isPhoneControlTool(toolName)) {
+        return {
+          ok: false,
+          error:
+            'Active target is Windows PC — Android phone tools are blocked for PC tasks. Use Windows PC tools (get_desktop_state, desktop_action, smart_click, open_url, etc.) instead.',
+        };
+      } else if (
+        ctx.lockedTarget === 'phone' &&
+        isPcControlTool(toolName) &&
+        !phoneSnapshotInspect &&
+        toolName !== 'run_steps' &&
+        toolName !== 'run_plan'
+      ) {
+        return {
+          ok: false,
+          error:
+            'Active target is Android Phone — Windows PC tools are blocked for Phone tasks. Use android_phone_screen / android_phone_action instead.',
+        };
+      }
+    }
+
     const customAutoTarget =
       toolName === 'run_custom_automation'
         ? findCustomAutomationByNameOrId(
             String(args.id || args.name || ''),
             this.getSettings().customAutomations ?? [],
+            isInteractiveChatOrVoice ? { targetDevice: effectiveTarget } : undefined,
           )
         : null;
     const isPhoneOnlyCustomAuto = Boolean(
@@ -1465,18 +1503,20 @@ export class OmniDeskRuntime extends EventEmitter {
     );
     const skipAutoSwitchToPc =
       phoneSnapshotInspect || isPhoneOnlyBatch || isPhoneOnlyCustomAuto || toolName === 'run_custom_automation';
-    // Seamlessly auto-switch target instead of blocking cross-device tasks
-    if (this.activeControlTarget === 'phone' && isPcControlTool(toolName) && !skipAutoSwitchToPc) {
-      this.setControlTarget('pc', 'system');
-    } else if (
-      this.activeControlTarget === 'pc' &&
-      (toolName === 'android_phone_action' ||
-        toolName === 'android_phone_screen' ||
-        toolName === 'delegate_phone_task' ||
-        isPhoneOnlyBatch ||
-        isPhoneOnlyCustomAuto)
-    ) {
-      this.setControlTarget('phone', 'system');
+    // Auto-switch target only when the turn is not explicitly locked to one device
+    if (!ctx.lockedTarget) {
+      if (this.activeControlTarget === 'phone' && isPcControlTool(toolName) && !skipAutoSwitchToPc) {
+        this.setControlTarget('pc', 'system');
+      } else if (
+        this.activeControlTarget === 'pc' &&
+        (toolName === 'android_phone_action' ||
+          toolName === 'android_phone_screen' ||
+          toolName === 'delegate_phone_task' ||
+          isPhoneOnlyBatch ||
+          isPhoneOnlyCustomAuto)
+      ) {
+        this.setControlTarget('phone', 'system');
+      }
     }
 
     const requiresForeground =
@@ -2026,6 +2066,28 @@ export class OmniDeskRuntime extends EventEmitter {
         }
         case 'run_steps': {
           const normalizedBatch = normalizeRunStepsInput(args);
+          if (isInteractiveChatOrVoice && ctx.lockedTarget) {
+            let batchTarget: 'pc' | 'phone' = effectiveTarget;
+            for (const step of normalizedBatch.steps) {
+              if (step.tool === 'switch_control_target') {
+                const next = normalizeControlTarget(step.args.target);
+                if (next && ctx.lockedTarget && next !== ctx.lockedTarget) {
+                  throw new Error(
+                    `Batch step #${step.index + 1} tries to switch to ${next.toUpperCase()}, but task explicitly targets ${ctx.lockedTarget.toUpperCase()}.`,
+                  );
+                }
+                if (next) batchTarget = next;
+              } else if (batchTarget === 'pc' && this.isPhoneControlTool(step.tool)) {
+                throw new Error(
+                  `Batch step #${step.index + 1} uses Phone tool "${step.tool}", while active target is Windows PC.`,
+                );
+              } else if (batchTarget === 'phone' && isPcControlTool(step.tool)) {
+                throw new Error(
+                  `Batch step #${step.index + 1} uses PC tool "${step.tool}", while active target is Android Phone.`,
+                );
+              }
+            }
+          }
           const phoneOnly = isPhoneOnlyBatchSteps(normalizedBatch.steps);
           const browserOnly =
             !phoneOnly &&
@@ -2076,6 +2138,7 @@ export class OmniDeskRuntime extends EventEmitter {
                 parentTaskId: lock.taskId,
                 policyOverride: ctx.policyOverride,
                 userPrompt: ctx.userPrompt,
+                lockedTarget: ctx.lockedTarget,
               })) as Record<string, unknown> | undefined;
 
               const stepVer =
@@ -2540,8 +2603,19 @@ export class OmniDeskRuntime extends EventEmitter {
         case 'run_custom_automation': {
           const allAutos = this.getSettings().customAutomations ?? [];
           const query = String(args.id || args.name || '').trim();
-          const matched = findCustomAutomationByNameOrId(query, allAutos);
+          const anyMatch = findCustomAutomationByNameOrId(query, allAutos);
+          const matched = findCustomAutomationByNameOrId(query, allAutos, {
+            targetDevice: isInteractiveChatOrVoice ? effectiveTarget : null,
+          });
           if (!matched) {
+            if (anyMatch && isInteractiveChatOrVoice) {
+              const autoDev = getAutomationTargetDevice(anyMatch);
+              result = {
+                ok: false,
+                error: `Saved automation "${anyMatch.name}" is for ${autoDev.toUpperCase()} only, while active target is ${effectiveTarget.toUpperCase()}. Execute the requested task directly on ${effectiveTarget.toUpperCase()} instead.`,
+              };
+              break;
+            }
             result = {
               ok: false,
               error: `No enabled custom automation matching "${query}".`,
@@ -2552,6 +2626,19 @@ export class OmniDeskRuntime extends EventEmitter {
               })),
             };
             break;
+          }
+          if (isInteractiveChatOrVoice && ctx.lockedTarget) {
+            const autoDev = getAutomationTargetDevice(matched);
+            if (
+              (effectiveTarget === 'pc' && autoDev === 'phone') ||
+              (effectiveTarget === 'phone' && autoDev === 'pc')
+            ) {
+              result = {
+                ok: false,
+                error: `Saved automation "${matched.name}" is for ${autoDev.toUpperCase()} only, while active target is ${effectiveTarget.toUpperCase()}. Execute the requested task directly on ${effectiveTarget.toUpperCase()} instead.`,
+              };
+              break;
+            }
           }
           result = await this.runCustomAutomation(matched, {
             source: ctx.source,
@@ -2987,6 +3074,29 @@ export class OmniDeskRuntime extends EventEmitter {
       }
 
       const plan = normalizePlanInput(args);
+      const isInteractiveChatOrVoicePlan = ctx.source === 'text_chat' || ctx.source === 'live_voice';
+      if (isInteractiveChatOrVoicePlan && ctx.lockedTarget) {
+        let planTarget: 'pc' | 'phone' = ctx.lockedTarget ?? this.activeControlTarget;
+        for (const step of plan.steps) {
+          if (step.tool === 'switch_control_target') {
+            const next = normalizeControlTarget(step.args.target);
+            if (next && ctx.lockedTarget && next !== ctx.lockedTarget) {
+              throw new Error(
+                `Plan step "${step.id}" tries to switch to ${next.toUpperCase()}, but task explicitly targets ${ctx.lockedTarget.toUpperCase()}.`,
+              );
+            }
+            if (next) planTarget = next;
+          } else if (planTarget === 'pc' && this.isPhoneControlTool(step.tool)) {
+            throw new Error(
+              `Plan step "${step.id}" uses Phone tool "${step.tool}", while active target is Windows PC.`,
+            );
+          } else if (planTarget === 'phone' && isPcControlTool(step.tool)) {
+            throw new Error(
+              `Plan step "${step.id}" uses PC tool "${step.tool}", while active target is Android Phone.`,
+            );
+          }
+        }
+      }
       const startedAt = Date.now();
       const childCtx: ToolExecutionContext = {
         ...ctx,
@@ -3610,6 +3720,7 @@ export class OmniDeskRuntime extends EventEmitter {
   async handleConsoleChat(
     rawPrompt: string,
     attachments: ChatImageAttachment[] = [],
+    options?: { lockedTarget?: 'pc' | 'phone' },
   ): Promise<ChatStreamItem> {
     const rawTrimmed =
       rawPrompt.trim() ||
@@ -3618,11 +3729,11 @@ export class OmniDeskRuntime extends EventEmitter {
       throw new Error('Prompt cannot be empty.');
     }
 
-    // Parse natural device-switch phrases in desktop & remote chat alike ("switch to phone and open WhatsApp", "open Chrome on my PC")
+    // Parse natural device-switch phrases without deducting "on my PC" / "on my phone" from chat text
     const phrase = parsePhoneControlPhrase(rawTrimmed);
     if (phrase.switchTo) {
       this.setControlTarget(phrase.switchTo, 'pc');
-      if (!phrase.remainder) {
+      if (phrase.isSwitchOnly) {
         this.pushMessage({ role: 'user', text: rawTrimmed });
         return this.pushMessage({
           role: 'assistant',
@@ -3632,8 +3743,22 @@ export class OmniDeskRuntime extends EventEmitter {
               : 'Switched control to Windows PC.',
         });
       }
+    } else if (options?.lockedTarget) {
+      this.setControlTarget(options.lockedTarget, 'pc');
     }
-    const prompt = phrase.switchTo ? phrase.remainder : rawTrimmed;
+    const prompt =
+      phrase.switchTo && !phrase.isSwitchOnly && phrase.remainder !== rawTrimmed
+        ? phrase.remainder
+        : rawTrimmed;
+    const explicitTurnTarget = options?.lockedTarget ?? phrase.explicitDevice ?? undefined;
+    const turnTarget: 'pc' | 'phone' =
+      explicitTurnTarget ?? phrase.switchTo ?? this.activeControlTarget;
+    const mentionsBothDevices =
+      /\b(?:pc|computer|desktop|windows|laptop|taskbar)\b/i.test(rawTrimmed) &&
+      /\b(?:phone|android|mobile)\b/i.test(rawTrimmed);
+    const lockedTurnTarget: 'pc' | 'phone' | undefined = mentionsBothDevices
+      ? undefined
+      : turnTarget;
 
     // Prepare token-budgeted conversation history + rolling memory (auto-compacting if needed)
     // before appending the new user message.
@@ -3666,8 +3791,8 @@ export class OmniDeskRuntime extends EventEmitter {
     if (attachments.length === 0) {
       const savedAutos = this.getSettings().customAutomations ?? [];
       const matchedAuto =
-        matchCustomAutomation(prompt, savedAutos) ??
-        matchCustomAutomation(rawTrimmed, savedAutos);
+        matchCustomAutomation(rawTrimmed, savedAutos, { targetDevice: turnTarget }) ??
+        matchCustomAutomation(prompt, savedAutos, { targetDevice: turnTarget });
       if (matchedAuto) {
         const autoRes = await this.runCustomAutomation(matchedAuto, {
           source: 'text_chat',
@@ -3679,7 +3804,7 @@ export class OmniDeskRuntime extends EventEmitter {
         });
       }
     }
-    const chatLane: 'pc' | 'phone' = this.activeControlTarget === 'phone' ? 'phone' : 'pc';
+    const chatLane: 'pc' | 'phone' = turnTarget === 'phone' ? 'phone' : 'pc';
     if (chatLane === 'pc' && arbiterState.activeController === 'mcp_host') {
       return this.pushMessage({
         role: 'system',
@@ -3713,10 +3838,11 @@ export class OmniDeskRuntime extends EventEmitter {
       }
       try {
         const activeRes = await runActiveLiveTextTurn(this, {
-          prompt,
+          prompt: rawTrimmed,
           attachments,
           snapshotDataUrl: liveSnap?.screenshotDataUrl,
           screenContextText: liveScreenCtx,
+          lockedTarget: lockedTurnTarget,
         });
         return this.pushMessage({
           role: 'assistant',
@@ -3817,12 +3943,13 @@ export class OmniDeskRuntime extends EventEmitter {
       if (useSilentLiveOnly) {
         try {
           const liveReply = await runSilentLiveChatTurn(this, {
-            prompt,
+            prompt: rawTrimmed,
             attachments,
             snapshotDataUrl: snapshot?.screenshotDataUrl,
             screenContextText,
             parentTaskId: lock.taskId,
             seededContext: { history, memoryBlock: sessionMemory },
+            lockedTarget: lockedTurnTarget,
             signal: lock.signal,
           });
           if (lock.signal.aborted) {
@@ -3936,6 +4063,7 @@ export class OmniDeskRuntime extends EventEmitter {
                 source: 'text_chat',
                 mode: this.arbiter.getState().hostMode,
                 parentTaskId: lock.taskId,
+                lockedTarget: lockedTurnTarget,
               },
             )) as Record<string, unknown>;
             const freshSnap = this.windowsDriver.getLastSnapshot();
@@ -3960,6 +4088,7 @@ export class OmniDeskRuntime extends EventEmitter {
                 source: 'text_chat',
                 mode: this.arbiter.getState().hostMode,
                 parentTaskId: lock.taskId,
+                lockedTarget: lockedTurnTarget,
               },
             )) as Record<string, unknown>;
             const phoneShot =
@@ -4004,7 +4133,8 @@ export class OmniDeskRuntime extends EventEmitter {
             source: 'text_chat',
             mode: this.arbiter.getState().hostMode,
             parentTaskId: lock.taskId,
-            userPrompt: prompt,
+            userPrompt: rawTrimmed,
+            lockedTarget: lockedTurnTarget,
           });
           const freshSnap = noVision ? null : this.windowsDriver.getLastSnapshot();
           const dataObj =

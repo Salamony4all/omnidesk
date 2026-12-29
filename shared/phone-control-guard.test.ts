@@ -21,68 +21,122 @@ test('ControlTarget swap & normalization helpers work deterministically', () => 
   assert.equal(getControlTargetLabel('phone'), 'Controlling Phone');
 });
 
-test('phone wake and switch phrases select phone control and keep the rest of the command', () => {
+test('phone wake and switch phrases select device cleanly without deducting inline/trailing text', () => {
+  // Neutral wake word never forces Phone mode
   assert.deepEqual(parsePhoneControlPhrase('Hey Omni, open YouTube'), {
-    switchTo: 'phone',
-    remainder: 'open YouTube',
+    switchTo: null,
+    remainder: 'Hey Omni, open YouTube',
+    explicitDevice: null,
+    isSwitchOnly: false,
   });
-  assert.deepEqual(parsePhoneControlPhrase('switch to phone'), { switchTo: 'phone', remainder: '' });
+  assert.deepEqual(parsePhoneControlPhrase('Hey Omni, play music on my PC'), {
+    switchTo: 'pc',
+    remainder: 'Hey Omni, play music on my PC',
+    explicitDevice: 'pc',
+    isSwitchOnly: false,
+  });
+  assert.deepEqual(parsePhoneControlPhrase('Play music on my PC'), {
+    switchTo: 'pc',
+    remainder: 'Play music on my PC',
+    explicitDevice: 'pc',
+    isSwitchOnly: false,
+  });
+  assert.deepEqual(parsePhoneControlPhrase('switch to phone'), {
+    switchTo: 'phone',
+    remainder: '',
+    explicitDevice: 'phone',
+    isSwitchOnly: true,
+  });
   assert.deepEqual(parsePhoneControlPhrase('control this phone open Settings'), {
     switchTo: 'phone',
     remainder: 'open Settings',
+    explicitDevice: 'phone',
+    isSwitchOnly: false,
   });
-  assert.deepEqual(parsePhoneControlPhrase('switch to PC'), { switchTo: 'pc', remainder: '' });
+  assert.deepEqual(parsePhoneControlPhrase('switch to PC'), {
+    switchTo: 'pc',
+    remainder: '',
+    explicitDevice: 'pc',
+    isSwitchOnly: true,
+  });
   assert.deepEqual(parsePhoneControlPhrase('switch to PC and open Chrome'), {
     switchTo: 'pc',
     remainder: 'open Chrome',
+    explicitDevice: 'pc',
+    isSwitchOnly: false,
   });
   assert.deepEqual(parsePhoneControlPhrase('switch back to computer, open Notepad'), {
     switchTo: 'pc',
     remainder: 'open Notepad',
+    explicitDevice: 'pc',
+    isSwitchOnly: false,
   });
   assert.deepEqual(parsePhoneControlPhrase('on my phone open YouTube'), {
     switchTo: 'phone',
     remainder: 'open YouTube',
+    explicitDevice: 'phone',
+    isSwitchOnly: false,
   });
   assert.deepEqual(parsePhoneControlPhrase('open YouTube on my phone'), {
     switchTo: 'phone',
-    remainder: 'open YouTube',
+    remainder: 'open YouTube on my phone',
+    explicitDevice: 'phone',
+    isSwitchOnly: false,
   });
   assert.deepEqual(parsePhoneControlPhrase('open Notepad on my PC'), {
     switchTo: 'pc',
-    remainder: 'open Notepad',
+    remainder: 'open Notepad on my PC',
+    explicitDevice: 'pc',
+    isSwitchOnly: false,
   });
   assert.deepEqual(parsePhoneControlPhrase('Can you tell me what is on my desktop right now?'), {
     switchTo: 'pc',
     remainder: 'Can you tell me what is on my desktop right now?',
+    explicitDevice: 'pc',
+    isSwitchOnly: false,
   });
   assert.deepEqual(parsePhoneControlPhrase('What is on my phone screen right now?'), {
     switchTo: 'phone',
     remainder: 'What is on my phone screen right now?',
+    explicitDevice: 'phone',
+    isSwitchOnly: false,
   });
-  // Questions about the device keep the full text instead of being
-  // truncated to the fragment before "on my …" (e.g. just "What").
   assert.deepEqual(parsePhoneControlPhrase('What on my phone?'), {
     switchTo: 'phone',
     remainder: 'What on my phone?',
+    explicitDevice: 'phone',
+    isSwitchOnly: false,
   });
   assert.deepEqual(parsePhoneControlPhrase('What on my PC?'), {
     switchTo: 'pc',
     remainder: 'What on my PC?',
+    explicitDevice: 'pc',
+    isSwitchOnly: false,
   });
   assert.deepEqual(parsePhoneControlPhrase('What is on my phone?'), {
     switchTo: 'phone',
     remainder: 'What is on my phone?',
+    explicitDevice: 'phone',
+    isSwitchOnly: false,
   });
   assert.deepEqual(parsePhoneControlPhrase("What's on my desktop?"), {
     switchTo: 'pc',
     remainder: "What's on my desktop?",
+    explicitDevice: 'pc',
+    isSwitchOnly: false,
   });
   assert.deepEqual(parsePhoneControlPhrase('Tell me what is on my phone'), {
     switchTo: 'phone',
     remainder: 'Tell me what is on my phone',
+    explicitDevice: 'phone',
+    isSwitchOnly: false,
   });
-  assert.deepEqual(parsePhoneControlPhrase('open YouTube'), { switchTo: null, remainder: 'open YouTube' });
+  assert.deepEqual(parsePhoneControlPhrase('open YouTube'), {
+    switchTo: null,
+    remainder: 'open YouTube',
+    explicitDevice: null,
+    isSwitchOnly: false,
+  });
   assert.equal(isPcControlTool('desktop_action'), true);
   assert.equal(isPcControlTool('inspect_element'), true);
   assert.equal(isPcControlTool('android_phone_action'), false);

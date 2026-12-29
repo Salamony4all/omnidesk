@@ -615,11 +615,14 @@ export function createRemoteControlRouter(
 
     if (phrase.switchTo === 'pc') {
       const controlTarget = runtime.setControlTarget('pc', 'phone');
-      if (!phrase.remainder) {
+      if (phrase.isSwitchOnly) {
         res.json({ ok: true, handledLocally: true, summary: 'Swapped control to PC.', controlTarget });
         return;
       }
-      void runtime.handleConsoleChat(phrase.remainder, []).catch(() => {});
+      // Preserve the full original prompt text so "on my PC" is never deducted from chat history.
+      void runtime
+        .handleConsoleChat(prompt, [], { lockedTarget: phrase.explicitDevice ?? undefined })
+        .catch(() => {});
       res.status(202).json({
         ok: true,
         accepted: true,
@@ -630,7 +633,7 @@ export function createRemoteControlRouter(
     }
     if (phrase.switchTo === 'phone') {
       const controlTarget = runtime.setControlTarget('phone', 'phone');
-      if (!phrase.remainder) {
+      if (phrase.isSwitchOnly) {
         res.json({
           ok: true,
           handledLocally: true,
@@ -639,7 +642,10 @@ export function createRemoteControlRouter(
         });
         return;
       }
-      void runtime.handleConsoleChat(phrase.remainder, []).catch(() => {});
+      // Preserve the full original prompt text so "on my phone" is never deducted from chat history.
+      void runtime
+        .handleConsoleChat(prompt, [], { lockedTarget: phrase.explicitDevice ?? undefined })
+        .catch(() => {});
       res.status(202).json({
         ok: true,
         accepted: true,
@@ -650,9 +656,11 @@ export function createRemoteControlRouter(
     }
 
     // Dispatch asynchronously; all chat messages and step progress stream live over SSE
-    void runtime.handleConsoleChat(prompt, []).catch(() => {
-      // Errors are surfaced via runtime chat stream SSE
-    });
+    void runtime
+      .handleConsoleChat(prompt, [], { lockedTarget: phrase.explicitDevice ?? undefined })
+      .catch(() => {
+        // Errors are surfaced via runtime chat stream SSE
+      });
 
     res.status(202).json({ ok: true, accepted: true });
   });
@@ -923,24 +931,27 @@ export function createRemoteControlRouter(
     const phrase = parsePhoneControlPhrase(transcript);
     if (phrase.switchTo === 'pc') {
       const updated = runtime.setControlTarget('pc', 'phone');
-      if (!phrase.remainder) {
+      if (phrase.isSwitchOnly) {
         res.json({ ok: true, handledLocally: true, summary: 'Swapped control to PC.', controlTarget: updated });
         return;
       }
     }
     if (phrase.switchTo === 'phone') {
       runtime.setControlTarget('phone', 'phone');
-      if (!phrase.remainder) {
+      if (phrase.isSwitchOnly) {
         const updated = runtime.getControlTargetState();
         res.json({ ok: true, handledLocally: true, summary: 'Swapped control to Phone.', controlTarget: updated });
         return;
       }
     }
 
-    const spoken = phrase.switchTo ? phrase.remainder : transcript;
+    const effectiveTarget =
+      phrase.explicitDevice ?? phrase.switchTo ?? runtime.getControlTargetState().activeTarget;
+    const spoken = phrase.switchTo && !phrase.isSwitchOnly ? phrase.remainder : transcript;
     const savedAutos = runtime.getSettings().customAutomations ?? [];
     const matchedAuto =
-      matchCustomAutomation(spoken, savedAutos) ?? matchCustomAutomation(transcript, savedAutos);
+      matchCustomAutomation(transcript, savedAutos, { targetDevice: effectiveTarget }) ??
+      matchCustomAutomation(spoken, savedAutos, { targetDevice: effectiveTarget });
     if (matchedAuto) {
       const autoRes = await runtime.runCustomAutomation(matchedAuto, {
         source: 'text_chat',

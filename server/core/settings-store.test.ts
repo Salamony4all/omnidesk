@@ -85,3 +85,29 @@ test('SettingsStore defaults liveAutoDelegate to false (Live Only) and persists 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('SettingsStore migrates legacy bare "Play" trigger while keeping steps intact', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnidesk-settings-mig-'));
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'settings.json'),
+      JSON.stringify({
+        customAutomations: [
+          {
+            id: 'auto_my699gwz_4z0e',
+            name: 'Play YT Music (Phone Brave Shortcut)',
+            enabled: true,
+            triggers: ['Play', 'play music', 'play yt music'],
+            steps: [{ id: 's1', kind: 'phone_tap_shortcut', value: 'YT Music' }],
+          },
+        ],
+      }),
+      'utf8',
+    );
+    const loaded = new SettingsStore(dir).get();
+    assert.deepEqual(loaded.customAutomations?.[0].triggers, ['play music', 'play yt music']);
+    assert.equal(loaded.customAutomations?.[0].steps.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

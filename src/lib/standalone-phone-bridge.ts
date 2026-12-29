@@ -4,6 +4,7 @@ import {
   resolveAndroidBrowserPackage,
 } from '../../shared/android-apps.ts';
 import {
+  detectExplicitUtteranceDevice,
   findCustomAutomationByNameOrId,
   mapMediaActionToAndroidKey,
   matchCustomAutomation,
@@ -1211,7 +1212,12 @@ export async function tryInstantLocalPhoneCommand(
   const clean = utterance.trim();
   if (!clean) return { matched: false, ok: false, summary: '' };
 
-  const customHit = matchCustomAutomation(clean, automations);
+  // Never hijack an explicit PC command with a local phone action/shortcut.
+  if (detectExplicitUtteranceDevice(clean) === 'pc') {
+    return { matched: false, ok: false, summary: '' };
+  }
+
+  const customHit = matchCustomAutomation(clean, automations, { targetDevice: 'phone' });
   if (customHit) {
     const res = await runLocalCustomAutomation(customHit, {
       caller: options?.caller,

@@ -4,18 +4,18 @@ Native Android client for OmniDesk. It reuses the PC app's existing pairing, Web
 stream, input, voice and target-swap protocols; it does not define a new remote protocol.
 
 - Package: `com.omnidesk.phone`
-- Version: `0.5.29-omni` (versionCode 40)
+- Version: `0.5.30-omni` (versionCode 41)
 - minSdk 29 / targetSdk 36 / compileSdk 36
 - App label: `OmniDesk Phone`
 
 ## Download / install
 
-The v2.0.29 GitHub release attaches these APKs:
+The v2.0.30 GitHub release attaches these APKs:
 
-- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.29/OmniDeskPhone-0.5.29-omni-release.apk`
-- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.29/OmniDeskPhone-0.5.29-omni-debug.apk`
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.30/OmniDeskPhone-0.5.30-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.30/OmniDeskPhone-0.5.30-omni-debug.apk`
 
-For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.23 release APK, enable Accessibility when asked, and pair again from the PC QR.
+For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.30 release APK, enable Accessibility when asked, and pair again from the PC QR. In-place upgrades automatically clear stale WebView/ServiceWorker caches from older versions with no manual refresh needed while preserving settings, API keys, and pairing.
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before
@@ -44,7 +44,7 @@ which enables accessibility and starts the local bridge without USB/wireless deb
   action list. The native screen shows the same working panel.
 - **Live screen:** binary JPEG frames from the WS; tap/drag/type/hotkey/scroll input,
   with move coalescing, the stale-tap guard and drag cancel.
-- **Voice & System-Wide Floating Voice Orb (Hybrid Gemini Live + Picked Reasoning Model):** push-to-talk, live microphone, and speech-activated Voice Orb connect to `gemini-4-live` in fast native mode for sub-second PC/Phone commands and automatically hand off complex multi-step workflows (`delegate_phone_task`, `delegate_desktop_task`, `delegate_browser_task`) to your picked PC agent model while streaming live sub-step progress. Minimizing OmniDesk Phone or switching to Home / other apps keeps the Gemini Live voice session active via an Android 14+ `dataSync|microphone` foreground service and displays a draggable PC-capsule-style **Floating Voice Orb** (`TYPE_ACCESSIBILITY_OVERLAY`, hidden from UI inspection scans) with reactive User/AI voice bars, `LIVE · PHONE` / `LIVE · PC` badge, live action caption, AI mute toggle, tap-to-return, and Stop. Spoken AI replies turn on when the mic is active, with pre-warmed 24 kHz audio playback. **Hey Omni**, **switch to phone**, or **control this phone** switches to phone control; **switch to PC** switches back.
+- **Voice & System-Wide Floating Voice Orb (Hybrid Gemini Live + Picked Reasoning Model):** push-to-talk, live microphone, and speech-activated Voice Orb connect to `gemini-4-live` in fast native mode for sub-second PC/Phone commands and automatically hand off complex multi-step workflows (`delegate_phone_task`, `delegate_desktop_task`, `delegate_browser_task`) to your picked PC agent model while streaming live sub-step progress. Minimizing OmniDesk Phone or switching to Home / other apps keeps the Gemini Live voice session active via an Android 14+ `specialUse|microphone` foreground service (and background PC-to-Phone relay runs zero-FGS inside `AccessibilityWsRelay`) and displays a draggable PC-capsule-style **Floating Voice Orb** (`TYPE_ACCESSIBILITY_OVERLAY`, hidden from UI inspection scans) with reactive User/AI voice bars, `LIVE · PHONE` / `LIVE · PC` badge, live action caption, AI mute toggle, tap-to-return, and Stop. Spoken AI replies turn on when the mic is active, with pre-warmed 24 kHz audio playback. **Hey Omni**, **switch to phone**, or **control this phone** switches to phone control; **switch to PC** switches back.
 - **Phone snapshots:** Accessibility can return named controls, and the bridge can click,
   long-press, or set the value of one matched control.
 - **Target switching:** PC ↔ Phone via `/api/remote/target`. Phone target keeps commands on the phone.

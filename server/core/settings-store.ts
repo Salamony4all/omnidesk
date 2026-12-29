@@ -1,5 +1,8 @@
 import fs from 'node:fs';
-import { sanitizeCustomAutomations } from '../../shared/custom-automations.ts';
+import {
+  migrateLegacyCustomAutomations,
+  sanitizeCustomAutomations,
+} from '../../shared/custom-automations.ts';
 import type { WorkerSettings } from '../../shared/types.ts';
 import { ensureDataDir, safeResolveInside } from './env-sanitizer.ts';
 
@@ -236,9 +239,15 @@ export class SettingsStore {
       }
       const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
       const needsMuteDefaultMigration = raw?.voice?.muteDefaultMigrated !== true;
+      const needsAutomationsMigration = raw?.customAutomationsMigratedV2 !== true;
+      const sanitizedAutos = sanitizeCustomAutomations(raw?.customAutomations ?? []);
+      const migratedAutos = needsAutomationsMigration
+        ? migrateLegacyCustomAutomations(sanitizedAutos)
+        : { automations: sanitizedAutos, changed: false };
       const merged: PersistedSettings = {
         ...DEFAULT_PERSISTED_SETTINGS,
         ...raw,
+        customAutomations: migratedAutos.automations,
         voice: {
           ...DEFAULT_PERSISTED_SETTINGS.voice,
           ...(raw.voice ?? {}),
@@ -254,13 +263,14 @@ export class SettingsStore {
           ...(raw.updates ?? {}),
         },
       };
-      if (needsMuteDefaultMigration) {
+      if (needsMuteDefaultMigration || needsAutomationsMigration) {
         try {
           fs.writeFileSync(
             this.filePath,
             JSON.stringify(
               {
                 ...merged,
+                customAutomationsMigratedV2: true,
                 voice: { ...merged.voice, muteDefaultMigrated: true },
               },
               null,
@@ -285,6 +295,7 @@ export class SettingsStore {
         JSON.stringify(
           {
             ...this.persisted,
+            customAutomationsMigratedV2: true,
             voice: { ...this.persisted.voice, muteDefaultMigrated: true },
           },
           null,

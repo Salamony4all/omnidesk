@@ -890,6 +890,12 @@ test('Direct Live Only mode disables auto-escalation and custom automations trig
 
   const runtime = {
     arbiter,
+    getControlTargetState: () => ({
+      activeTarget: 'phone' as const,
+      swappedAt: new Date().toISOString(),
+      swappedBy: 'phone' as const,
+      androidConnected: true,
+    }),
     getSettings: () => ({
       voice: {
         liveModel: 'test',
@@ -948,6 +954,34 @@ test('Direct Live Only mode disables auto-escalation and custom automations trig
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(executedTools.filter((e) => e.name === 'run_custom_automation').length, 1);
   assert.ok(sentTexts.some((txt) => /already executed/i.test(txt)));
+
+  // Switch target to PC: Phone-only automation must NOT fire for "Hey Omni, play music" or "Play music on my PC"
+  const pcRuntime = {
+    ...runtime,
+    getControlTargetState: () => ({
+      activeTarget: 'pc' as const,
+      swappedAt: new Date().toISOString(),
+      swappedBy: 'pc' as const,
+      androidConnected: true,
+    }),
+  } as unknown as OmniDeskRuntime;
+  const pcSocket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    send() {},
+    close() {
+      this.readyState = 3;
+      pcSocket.emit('close');
+    },
+  });
+  t.after(() => pcSocket.close());
+  executedTools.length = 0;
+  await attachLiveVoiceSession(pcSocket as unknown as WebSocket, pcRuntime, ai);
+  pcSocket.emit('message', JSON.stringify({ type: 'voice', enabled: true }));
+  pcSocket.emit('message', JSON.stringify({ type: 'text', text: 'Hey Omni, play music' }));
+  pcSocket.emit('message', JSON.stringify({ type: 'text', text: 'Play music on my PC' }));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(executedTools.filter((e) => e.name === 'run_custom_automation').length, 0);
 
   // With liveAutoDelegate=false, package_missing does NOT escalate to delegate_phone_task
   executedTools.length = 0;

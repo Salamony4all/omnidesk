@@ -142,8 +142,11 @@ export const BROWSER_PRESET_OPTIONS = [
 const LEADING_PREFIX_REGEX =
   /^(?:(?:hey|ok|okay)\s+(?:omni|omnidesk|gemini)|omni|omnidesk|gemini|please|can\s+you|could\s+you|would\s+you)\s+/i;
 
-const TRAILING_DEVICE_POLITE_REGEX =
-  /\s+(?:on\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile|pc|computer|desktop|windows|laptop)|right\s+now|now|please)$/i;
+const TRAILING_POLITE_REGEX = /\s+(?:right\s+now|now|please)$/i;
+const TRAILING_PC_SUFFIX_REGEX =
+  /\s+on\s+(?:the\s+|this\s+|my\s+)?(?:pc|computer|desktop|windows|laptop)$/i;
+const TRAILING_PHONE_SUFFIX_REGEX =
+  /\s+on\s+(?:the\s+|this\s+|my\s+)?(?:phone|android|mobile)$/i;
 
 /**
  * Normalizes a spoken or typed phrase for reliable automation matching.
@@ -164,12 +167,54 @@ export function normalizeAutomationPhrase(raw: string): string {
 }
 
 /**
- * Strips trailing device selectors ("on my phone", "on pc") and polite suffixes.
+ * Strips polite suffixes ("right now", "now", "please") without stripping device intent.
  */
-export function stripTrailingDeviceAndPolite(phrase: string): string {
+export function stripTrailingPolite(phrase: string): string {
   let out = phrase.trim();
   for (let i = 0; i < 3; i += 1) {
-    const next = out.replace(TRAILING_DEVICE_POLITE_REGEX, '').trim();
+    const next = out.replace(TRAILING_POLITE_REGEX, '').trim();
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/**
+ * Strips trailing device suffixes only for the specified matching device.
+ */
+export function stripMatchingDeviceSuffix(phrase: string, device: 'pc' | 'phone'): string {
+  const re = device === 'pc' ? TRAILING_PC_SUFFIX_REGEX : TRAILING_PHONE_SUFFIX_REGEX;
+  let out = stripTrailingPolite(phrase);
+  for (let i = 0; i < 2; i += 1) {
+    const next = stripTrailingPolite(out.replace(re, '').trim());
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+/**
+ * Detects whether an utterance explicitly targets the PC or Phone.
+ * Returns null if neither or both are mentioned.
+ */
+export function detectExplicitUtteranceDevice(raw: string): 'pc' | 'phone' | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const hasPc = /\b(?:pc|computer|desktop|windows|laptop|taskbar)\b/i.test(raw);
+  const hasPhone = /\b(?:phone|android|mobile)\b/i.test(raw);
+  if (hasPc && !hasPhone) return 'pc';
+  if (hasPhone && !hasPc) return 'phone';
+  return null;
+}
+
+/**
+ * Backward-compatible helper stripping polite suffixes and matching device suffixes.
+ */
+export function stripTrailingDeviceAndPolite(phrase: string): string {
+  let out = stripTrailingPolite(phrase);
+  for (let i = 0; i < 3; i += 1) {
+    const next = stripTrailingPolite(
+      out.replace(TRAILING_PC_SUFFIX_REGEX, '').replace(TRAILING_PHONE_SUFFIX_REGEX, '').trim(),
+    );
     if (next === out) break;
     out = next;
   }
@@ -301,52 +346,124 @@ function escapeRegex(value: string): string {
 }
 
 /**
- * Matches a spoken or typed utterance against enabled custom automations.
- * Exact matches (tier 3) take precedence over multi-word boundary matches (tier 2).
- * Single-word triggers only match exactly so they never hijack unrelated sentences.
+ * Returns true when an automation targets only phone actions (plus optional waits).
+ */
+export function isPhoneOnlyAutomation(automation: CustomAutomation): boolean {
+  if (!automation?.steps || automation.steps.length === 0) return false;
+  return (
+    automation.steps.some((s) => s.kind.startsWith('phone_')) &&
+    automation.steps.every((s) => s.kind.startsWith('phone_') || s.kind === 'wait')
+  );
+}
+
+/**
+ * Returns true when an automation targets only PC actions (plus optional waits).
+ */
+export function isPcOnlyAutomation(automation: CustomAutomation): boolean {
+  if (!automation?.steps || automation.steps.length === 0) return false;
+  return (
+    automation.steps.some((s) => s.kind.startsWith('pc_')) &&
+    automation.steps.every((s) => s.kind.startsWith('pc_') || s.kind === 'wait')
+  );
+}
+
+/**
+ * Classifies the target device(s) of a custom automation.
+ */
+export function getAutomationTargetDevice(automation: CustomAutomation): 'pc' | 'phone' | 'both' {
+  if (isPhoneOnlyAutomation(automation)) return 'phone';
+  if (isPcOnlyAutomation(automation)) return 'pc';
+  return 'both';
+}
+
+/**
+ * Migrates legacy saved automations by removing overly broad single-word "play" triggers
+ * that hijack unrelated commands across devices.
+ */
+export function migrateLegacyCustomAutomations(
+  automations: readonly CustomAutomation[],
+): { automations: CustomAutomation[]; changed: boolean } {
+  let changed = false;
+  const migrated = automations.map((auto) => {
+    if (!auto || !Array.isArray(auto.triggers)) return auto;
+    const filtered = auto.triggers.filter((trig) => normalizeAutomationPhrase(trig) !== 'play');
+    if (filtered.length === auto.triggers.length) return auto;
+    changed = true;
+    const nextTriggers = filtered.length > 0 ? filtered : [auto.name];
+    return {
+      ...auto,
+      triggers: nextTriggers,
+    };
+  });
+  return { automations: migrated, changed };
+}
+
+/**
+ * Matches a spoken or typed utterance against enabled custom automations with strict
+ * PC/Phone device isolation. Requires a full phrase match (after polite stripping and
+ * matching-device suffix stripping) so generic triggers like "play music" never hijack
+ * unrelated commands such as "play music on Spotify" or "play music on my PC".
  */
 export function matchCustomAutomation(
   utterance: string,
   automations: readonly CustomAutomation[] | undefined,
+  options?: { targetDevice?: 'pc' | 'phone' | null },
 ): CustomAutomation | null {
   if (!utterance || !Array.isArray(automations) || automations.length === 0) return null;
   const norm = normalizeAutomationPhrase(utterance);
   if (!norm) return null;
-  const stripped = stripTrailingDeviceAndPolite(norm);
+
+  const explicitDevice = detectExplicitUtteranceDevice(utterance);
+  const effectiveDevice = explicitDevice ?? options?.targetDevice ?? null;
+  const politeStripped = stripTrailingPolite(norm);
 
   let best: CustomAutomation | null = null;
-  let bestTier = 0;
+  let bestScore = 0;
   let bestLength = 0;
 
   for (const auto of automations) {
     if (!auto?.enabled || !Array.isArray(auto.triggers) || !Array.isArray(auto.steps)) continue;
     if (auto.triggers.length === 0 || auto.steps.length === 0) continue;
 
+    const autoDevice = getAutomationTargetDevice(auto);
+    if (effectiveDevice === 'pc' && autoDevice === 'phone') continue;
+    if (effectiveDevice === 'phone' && autoDevice === 'pc') continue;
+
+    const utteranceForAuto =
+      explicitDevice && autoDevice === explicitDevice
+        ? stripMatchingDeviceSuffix(politeStripped, explicitDevice)
+        : !explicitDevice && options?.targetDevice && autoDevice === options.targetDevice
+          ? stripMatchingDeviceSuffix(politeStripped, options.targetDevice)
+          : politeStripped;
+
     for (const rawTrigger of auto.triggers) {
       const trigNorm = normalizeAutomationPhrase(rawTrigger);
       if (!trigNorm) continue;
-      const trigStripped = stripTrailingDeviceAndPolite(trigNorm);
+      const trigPolite = stripTrailingPolite(trigNorm);
+      const trigForAuto =
+        autoDevice === 'pc' || autoDevice === 'phone'
+          ? stripMatchingDeviceSuffix(trigPolite, autoDevice)
+          : trigPolite;
 
-      let tier = 0;
+      let score = 0;
       let matchLen = trigNorm.length;
 
-      if (trigNorm === norm || trigNorm === stripped || (trigStripped && (trigStripped === norm || trigStripped === stripped))) {
-        tier = 3;
-        matchLen = Math.max(trigNorm.length, trigStripped.length);
-      } else {
-        const wordCount = trigNorm.split(' ').filter(Boolean).length;
-        if (wordCount >= 2) {
-          const pattern = new RegExp(`(?:^|\\s)${escapeRegex(trigNorm)}(?:\\s|$)`);
-          if (pattern.test(norm) || (stripped && pattern.test(stripped))) {
-            tier = 2;
-            matchLen = trigNorm.length;
-          }
-        }
+      if (trigNorm === norm || trigPolite === politeStripped) {
+        score = 4;
+        matchLen = Math.max(trigNorm.length, trigPolite.length);
+      } else if (
+        !(explicitDevice && autoDevice === 'both') &&
+        (trigForAuto === utteranceForAuto ||
+          trigPolite === utteranceForAuto ||
+          trigForAuto === politeStripped)
+      ) {
+        score = 3;
+        matchLen = Math.max(trigForAuto.length, trigPolite.length);
       }
 
-      if (tier > bestTier || (tier === bestTier && tier > 0 && matchLen > bestLength)) {
+      if (score > bestScore || (score === bestScore && score > 0 && matchLen > bestLength)) {
         best = auto;
-        bestTier = tier;
+        bestScore = score;
         bestLength = matchLen;
       }
     }
@@ -356,17 +473,27 @@ export function matchCustomAutomation(
 }
 
 /**
- * Finds a custom automation by exact ID, exact normalized name, trigger phrase, or substring name.
+ * Finds a custom automation by exact ID, exact normalized name, trigger phrase, or substring name,
+ * respecting optional target device isolation.
  */
 export function findCustomAutomationByNameOrId(
   query: string,
   automations: readonly CustomAutomation[] | undefined,
-  opts?: { includeDisabled?: boolean },
+  opts?: { includeDisabled?: boolean; targetDevice?: 'pc' | 'phone' | null },
 ): CustomAutomation | null {
   if (!query || !Array.isArray(automations) || automations.length === 0) return null;
   const trimmed = query.trim();
   if (!trimmed) return null;
-  const pool = opts?.includeDisabled ? automations : automations.filter((a) => a.enabled);
+  const targetDevice = opts?.targetDevice ?? null;
+  const pool = automations.filter((a) => {
+    if (!opts?.includeDisabled && !a.enabled) return false;
+    if (targetDevice) {
+      const autoDevice = getAutomationTargetDevice(a);
+      if (targetDevice === 'pc' && autoDevice === 'phone') return false;
+      if (targetDevice === 'phone' && autoDevice === 'pc') return false;
+    }
+    return true;
+  });
   if (pool.length === 0) return null;
 
   const byId = pool.find((a) => a.id === trimmed);
@@ -376,23 +503,12 @@ export function findCustomAutomationByNameOrId(
   const byExactName = pool.find((a) => normalizeAutomationPhrase(a.name) === normQuery);
   if (byExactName) return byExactName;
 
-  const byTrigger = matchCustomAutomation(trimmed, pool);
+  const byTrigger = matchCustomAutomation(trimmed, pool, { targetDevice });
   if (byTrigger) return byTrigger;
 
   const lower = trimmed.toLowerCase();
   const bySubstr = pool.find((a) => a.name.toLowerCase().includes(lower));
   return bySubstr ?? null;
-}
-
-/**
- * Returns true when an automation targets only phone actions (plus optional waits).
- */
-export function isPhoneOnlyAutomation(automation: CustomAutomation): boolean {
-  if (!automation?.steps || automation.steps.length === 0) return false;
-  return (
-    automation.steps.some((s) => s.kind.startsWith('phone_')) &&
-    automation.steps.every((s) => s.kind.startsWith('phone_') || s.kind === 'wait')
-  );
 }
 
 /**
@@ -449,7 +565,7 @@ export const CUSTOM_AUTOMATION_PRESETS: readonly Omit<CustomAutomation, 'id'>[] 
   {
     name: 'Play YT Music (Phone Brave Shortcut)',
     enabled: true,
-    triggers: ['play music', 'play yt music', 'open yt music'],
+    triggers: ['play yt music', 'open yt music', 'play youtube music'],
     steps: [
       {
         id: 'step_yt_shortcut',

@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.30
+
+### Strict PC/Phone Separation, Zero Text Deduction, Permanent Accessibility Fix & Zero-Refresh Updates (Android 0.5.30)
+
+- **Strict PC vs. Phone separation & zero text deduction:** `"Play music on my PC"` and `"Hey Omni, play music on my PC"` preserve full chat text (never deducting `"on my PC"`) and never execute Phone saved actions (`phone_*`). Removed greedy multi-word substring hijack matching and auto-migrated legacy bare `"Play"` triggers while preserving saved steps.
+- **Android Accessibility "Malfunctioning" fix (Android 14–16 / targetSdk 36):** Removed `dataSync` from `PhoneBridgeService`, ensured `onStartCommand` and `onTimeout` never trigger `ForegroundServiceDidNotStartInTimeException`, removed background `startForegroundService` and synchronous Keystore reads from `BootReceiver`, added zero-FGS `AccessibilityWsRelay` inside `AutoControlService`, narrowed Accessibility events to `typeWindowStateChanged`, and wrapped all lifecycle callbacks defensively.
+- **Zero-refresh updates (no white screen on Windows, no black screen on Android):** Configured Vite PWA `selfDestroying: true`, added `no-store` headers for `index.html`/`sw.js`/`registerSW.js` and `404` for missing `/assets/*` chunks, made Google Fonts non-blocking, added `RootErrorBoundary` + one-time chunk recovery, added upgrade cache cleaners in Electron (`desktop/main.ts` + NSIS `installer.nsh`) and Android (`OmniActivity.cleanOlderInstallStateIfNeeded()`), added `onRenderProcessGone`/`onReceivedHttpError`/5s mount watchdogs, and fixed `onCreate()` clobbering `MODE_PC`.
+- **Android 0.5.30 / v2.0.30:** versionCode 41, versionName `0.5.30-omni`.
+
+### Included from v2.0.29
 ## OmniDesk MCP v2.0.29
 
 ### Fixed Voice Routing, Black Screen With Live Frames, and Stale Accessibility Marks (Android 0.5.29)

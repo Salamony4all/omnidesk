@@ -3,30 +3,39 @@ package io.github.kisara115522.diverelay;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
 import android.util.Log;
 
 /**
- * Restarts the persistent PhoneBridgeService after device reboot or app update
- * whenever the phone is already paired with a PC.
+ * Lightweight post-boot / post-update receiver.
+ *
+ * IMPORTANT (Android 14–16 / targetSdk 36):
+ * Never call startForegroundService() or initialize EncryptedSharedPreferences
+ * synchronously inside BOOT_COMPLETED or MY_PACKAGE_REPLACED — doing so triggers
+ * ForegroundServiceDidNotStartInTimeException and crashes AutoControlService's
+ * shared process, causing Android Settings to mark it as "malfunctioning".
+ *
+ * Background PC-to-Phone WebSocket relay is maintained directly by the
+ * system-bound AutoControlService via AccessibilityWsRelay with zero FGS.
  */
 public class BootReceiver extends BroadcastReceiver {
     private static final String TAG = "OmniBootReceiver";
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (!OmniPairing.shouldAutoConnectPc(context)) {
-            return;
-        }
-        Intent service = new Intent(context, PhoneBridgeService.class);
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(service);
-            } else {
-                context.startService(service);
-            }
-        } catch (Throwable e) {
-            Log.w(TAG, "Unable to auto-start PhoneBridgeService from background", e);
+            if (context == null) return;
+            final Context appCtx = context.getApplicationContext();
+            Thread cleaner = new Thread(() -> {
+                try {
+                    BridgePrefs.setRunning(appCtx, false);
+                } catch (Throwable t) {
+                    Log.w(TAG, "Boot cleanup skipped", t);
+                }
+            }, "omni-boot-cleanup");
+            cleaner.setDaemon(true);
+            cleaner.start();
+        } catch (Throwable t) {
+            Log.w(TAG, "BootReceiver safely absorbed error", t);
         }
     }
 }

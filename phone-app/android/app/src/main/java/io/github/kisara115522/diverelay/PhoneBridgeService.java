@@ -75,7 +75,7 @@ public class PhoneBridgeService extends Service {
     private static volatile boolean serviceRunning;
 
     public static boolean isRelayWsConnected() {
-        return relayWsConnected;
+        return relayWsConnected || AccessibilityWsRelay.isConnected();
     }
 
     public static boolean isServiceRunning() {
@@ -169,15 +169,19 @@ public class PhoneBridgeService extends Service {
         }
 
         boolean shouldStayForPc = OmniPairing.shouldAutoConnectPc(this);
+        // Always call startForegroundSafe() first so Android 14–16 never throws
+        // ForegroundServiceDidNotStartInTimeException when stopping early.
+        boolean promoted = startForegroundSafe();
         if (!liveVoiceActive && !shouldStayForPc) {
             // Standalone idle mode does not hold a ForegroundService, HTTP port, or WakeLocks.
-            stopForegroundSafe();
+            if (promoted) stopForegroundSafe();
             releaseLocks();
             stopSelf();
             return START_NOT_STICKY;
         }
 
-        if (!startForegroundSafe()) {
+        if (!promoted) {
+            releaseLocks();
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -356,14 +360,20 @@ public class PhoneBridgeService extends Service {
 
     @Override
     public void onTimeout(int startId) {
-        Log.w(TAG, "foreground service timeout; re-promoting");
-        startForegroundSafe();
+        Log.w(TAG, "foreground service timeout; stopping cleanly");
+        liveVoiceActive = false;
+        releaseLocks();
+        stopForegroundSafe();
+        stopSelf(startId);
     }
 
     @Override
     public void onTimeout(int startId, int fgsType) {
-        Log.w(TAG, "foreground service timeout for type " + fgsType + "; re-promoting");
-        startForegroundSafe();
+        Log.w(TAG, "foreground service timeout for type " + fgsType + "; stopping cleanly");
+        liveVoiceActive = false;
+        releaseLocks();
+        stopForegroundSafe();
+        stopSelf(startId);
     }
 
     private boolean startForegroundSafe() {

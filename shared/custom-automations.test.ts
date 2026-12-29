@@ -3,11 +3,15 @@ import assert from 'node:assert/strict';
 import {
   CUSTOM_AUTOMATION_PRESETS,
   describeCustomAutomationStep,
+  detectExplicitUtteranceDevice,
   findCustomAutomationByNameOrId,
+  getAutomationTargetDevice,
+  isPcOnlyAutomation,
   isPhoneOnlyAutomation,
   mapMediaActionToAndroidKey,
   mapMediaActionToWindowsHotkey,
   matchCustomAutomation,
+  migrateLegacyCustomAutomations,
   normalizeMediaControlAction,
   sanitizeCustomAutomations,
 } from './custom-automations.ts';
@@ -69,10 +73,51 @@ test('matchCustomAutomation handles wake words, trailing device phrases, disable
   assert.equal(matchCustomAutomation('music', automations)?.id, 'auto_music');
   // Single-word trigger must not hijack unrelated sentences
   assert.equal(matchCustomAutomation('what music app is installed', automations), null);
-  // Longest multi-word match wins
-  assert.equal(matchCustomAutomation('can you play music in brave', automations)?.id, 'auto_music_pc');
+  // Exact full-phrase matching prevents substring hijacking
+  assert.equal(matchCustomAutomation('play music in brave', automations)?.id, 'auto_music_pc');
+  assert.equal(matchCustomAutomation('play music on Spotify', automations), null);
+  assert.equal(matchCustomAutomation('Play music on my PC', automations), null);
+  assert.equal(matchCustomAutomation('play music', automations, { targetDevice: 'pc' }), null);
+  assert.equal(matchCustomAutomation('play music', automations, { targetDevice: 'phone' })?.id, 'auto_music');
   // Disabled action is ignored
   assert.equal(matchCustomAutomation('disabled trigger', automations), null);
+});
+
+test('strict device isolation and migrateLegacyCustomAutomations prevent rogue Play trigger hijacks', () => {
+  const legacy: CustomAutomation[] = [
+    {
+      id: 'auto_my699gwz_4z0e',
+      name: 'Play YT Music (Phone Brave Shortcut)',
+      enabled: true,
+      triggers: ['Play', 'play music', 'play yt music', 'open yt music'],
+      steps: [
+        { id: 's1', kind: 'phone_tap_shortcut', value: 'YT Music', browser: 'brave_beta' },
+        { id: 's2', kind: 'wait', waitMs: 5000 },
+        { id: 's3', kind: 'phone_tap', value: 'Play all' },
+      ],
+    },
+  ];
+  assert.equal(getAutomationTargetDevice(legacy[0]), 'phone');
+  assert.equal(isPcOnlyAutomation(legacy[0]), false);
+  assert.equal(detectExplicitUtteranceDevice('Play music on my PC'), 'pc');
+  assert.equal(detectExplicitUtteranceDevice('Play music on my phone'), 'phone');
+  assert.equal(matchCustomAutomation('Play music on my PC', legacy, { targetDevice: 'pc' }), null);
+  assert.equal(matchCustomAutomation('play music', legacy, { targetDevice: 'pc' }), null);
+  assert.equal(matchCustomAutomation('play music on my phone', legacy, { targetDevice: 'phone' })?.id, 'auto_my699gwz_4z0e');
+  assert.equal(matchCustomAutomation('play music on Spotify', legacy, { targetDevice: 'phone' }), null);
+
+  const migrated = migrateLegacyCustomAutomations(legacy);
+  assert.equal(migrated.changed, true);
+  assert.deepEqual(migrated.automations[0].triggers, ['play music', 'play yt music', 'open yt music']);
+  assert.equal(migrated.automations[0].steps.length, 3);
+  assert.equal(matchCustomAutomation('play', migrated.automations, { targetDevice: 'phone' }), null);
+
+  // If removing "Play" would leave no triggers, fall back to automation name
+  const onlyPlay: CustomAutomation[] = [
+    { id: 'only_play', name: 'YT Shortcut', enabled: true, triggers: ['Play'], steps: legacy[0].steps },
+  ];
+  const migratedOnly = migrateLegacyCustomAutomations(onlyPlay);
+  assert.deepEqual(migratedOnly.automations[0].triggers, ['YT Shortcut']);
 });
 
 test('findCustomAutomationByNameOrId, isPhoneOnlyAutomation, and presets work cleanly', () => {

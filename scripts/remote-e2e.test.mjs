@@ -154,6 +154,44 @@ test(
     assert.equal(rBootAfter.liveAutoDelegate, false);
     assert.equal(rBootAfter.customAutomations[0].name, 'E2E Music');
 
+    // 8a-ii. Static asset cache headers & strict 404 on missing chunks (prevents white/black screen across updates)
+    const rootHtmlRes = await fetch(`${base}/`);
+    assert.equal(rootHtmlRes.status, 200);
+    assert.match(rootHtmlRes.headers.get('cache-control') || '', /no-store/i);
+    const remoteHtmlRes = await fetch(`${bridgeBase}/remote`);
+    assert.equal(remoteHtmlRes.status, 200);
+    assert.match(remoteHtmlRes.headers.get('cache-control') || '', /no-store/i);
+    const missingChunkRes = await fetch(`${base}/assets/DesktopConsoleApp-missing.js`);
+    assert.equal(missingChunkRes.status, 404);
+    assert.doesNotMatch(missingChunkRes.headers.get('content-type') || '', /text\/html/i);
+
+    // 8a-iii. POST /api/remote/chat preserves full "Play music on my PC" text & never hijacks Phone automation
+    const pcChatRes = await fetch(`${bridgeBase}/api/remote/chat`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ prompt: 'Play music on my PC' }),
+    });
+    assert.equal(pcChatRes.status, 202);
+    for (let i = 0; i < 40; i++) {
+      const msgs = srv.runtime.getRecentMessages(10);
+      if (msgs.some((m) => m.role === 'user')) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const recentAfterPcChat = srv.runtime.getRecentMessages(10);
+    assert.ok(
+      recentAfterPcChat.some((m) => m.role === 'user' && m.text === 'Play music on my PC'),
+      `expected exact user message "Play music on my PC", got: ${JSON.stringify(recentAfterPcChat)}`,
+    );
+    const recentActionsAfterPcChat = srv.runtime.getRecentActions(10);
+    assert.ok(
+      !recentActionsAfterPcChat.some((a) => /E2E Music|phone_/i.test(`${a.label} ${a.toolName}`)),
+      `PC command must not fire phone automation: ${JSON.stringify(recentActionsAfterPcChat)}`,
+    );
+    srv.runtime.arbiter.abortActive('Cleanup after E2E prompt check');
+
     // 8b. Bidirectional PC <-> Phone target swap from authenticated Phone Remote
     const swapToPhoneRes = await fetch(`${bridgeBase}/api/remote/target`, {
       method: 'POST',
