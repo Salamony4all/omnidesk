@@ -238,6 +238,7 @@ export function buildStandaloneSystemInstruction(
     googleSearch?: boolean;
     proactiveVideo?: boolean;
     recentSessionSummary?: string;
+    customVocabulary?: readonly string[];
   },
 ): string {
   const enabledPhoneActions = customAutomations.filter(
@@ -264,6 +265,12 @@ export function buildStandaloneSystemInstruction(
   const contextLine = options?.recentSessionSummary?.trim()
     ? `Recent chat context: ${options.recentSessionSummary.trim()}`
     : '';
+  const vocabList = (options?.customVocabulary ?? [])
+    .map((v) => v.trim())
+    .filter((v) => v.length >= 2 && v.length <= 40)
+    .slice(0, 40);
+  const vocabLine =
+    vocabList.length > 0 ? `Known apps & custom phrases: ${vocabList.join(', ')}.` : '';
   const pacingLine = options?.liveVoice
     ? 'Speak with calm, natural pacing and complete each spoken sentence cleanly — do not rush, trail off, or repeat partial filler phrases while waiting for tool results.'
     : '';
@@ -275,6 +282,7 @@ export function buildStandaloneSystemInstruction(
     searchLine,
     watchLine,
     contextLine,
+    vocabLine,
     delegationLine,
     pacingLine,
     'After executing actions, reply in 1-2 short, natural sentences. If PC control is requested, explain briefly that pairing with a PC is optional under Settings → AI → Connect PC.',

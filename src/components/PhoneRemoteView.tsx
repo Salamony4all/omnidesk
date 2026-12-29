@@ -70,6 +70,11 @@ import {
 import { PhoneVoiceOrb } from './PhoneVoiceOrb.tsx';
 import { PhonePairingCard } from './phone/PhonePairingCard.tsx';
 import { PhoneControlsDrawer } from './phone/PhoneControlsDrawer.tsx';
+import {
+  ChatCompletedStepsCard,
+  ChatWorkingCard,
+  type ChatWorkingStepItem,
+} from './ChatWorkingCard.tsx';
 import { usePhoneLiveVoice, type NativePhoneHost } from '../hooks/usePhoneLiveVoice.ts';
 import { upsertLiveAction } from '../../shared/action-stream.ts';
 import {
@@ -1804,7 +1809,7 @@ export function PhoneRemoteView() {
   const isStandalone = !authToken && standaloneMode;
   const lastMessageSource = isStandalone ? standaloneMessages : (boot?.messages ?? []);
   const lastMessage = lastMessageSource.length ? lastMessageSource[lastMessageSource.length - 1] : null;
-  const latestChatSignature = `${lastMessageSource.length}:${lastMessage?.id ?? ''}:${lastMessage?.text?.length ?? 0}:${lastMessage?.toolCall?.status ?? ''}:${runningSteps.length}`;
+  const latestChatSignature = `${lastMessageSource.length}:${lastMessage?.id ?? ''}:${lastMessage?.text?.length ?? 0}:${lastMessage?.toolCall?.status ?? ''}:${runningSteps.length}:${recentActions.length}:${sendingPrompt ? 1 : 0}:${standaloneRunningLabel ?? ''}`;
 
   // Scroll ONLY the chat pane to the latest entry (never scrollIntoView, which drags the frozen split screen)
   useEffect(() => {
@@ -2976,55 +2981,116 @@ export function PhoneRemoteView() {
     />
   ) : null;
 
+  const [mobileWorkingSec, setMobileWorkingSec] = useState(0);
   const standaloneBusy = isStandalone && (sendingPrompt || Boolean(standaloneRunningLabel));
   const anyTaskActive = taskRunning || runningSteps.length > 0 || standaloneBusy;
   const activeTaskLabel = isStandalone
-    ? standaloneRunningLabel || (sendingPrompt ? 'Working on your phone…' : null)
+    ? standaloneRunningLabel || (sendingPrompt ? 'Working…' : null)
     : runningSteps.length > 0
       ? runningSteps[runningSteps.length - 1].label
       : taskRunning
-        ? activeControlTarget === 'phone'
-          ? 'Working on your phone…'
-          : 'Working on your PC…'
+        ? 'Working…'
         : null;
+
+  useEffect(() => {
+    if (!anyTaskActive) {
+      setMobileWorkingSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setMobileWorkingSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [anyTaskActive]);
+
+  const isGoogleRemote = isStandalone || boot?.activeProvider === 'google';
+  const isPhoneLiveExecution = isGoogleRemote && (liveOnly || phoneLive.active);
+  const effectiveWorkingModel = isPhoneLiveExecution
+    ? activeLiveModel || (isStandalone ? standaloneSettings.liveModel : 'gemini-4-live')
+    : isStandalone
+      ? standaloneSettings.chatModel
+      : boot?.activeModel || 'AI';
+
+  type MobileTimelineEntry =
+    | { kind: 'message'; item: ChatStreamItem }
+    | { kind: 'step_group'; id: string; items: ChatStreamItem[] };
+  const mobileSlice = visibleMessages.slice(-36);
+  const mobileEntries: MobileTimelineEntry[] = [];
+  for (const msg of mobileSlice) {
+    if (msg.toolCall) {
+      const prev = mobileEntries[mobileEntries.length - 1];
+      if (prev && prev.kind === 'step_group') {
+        prev.items.push(msg);
+      } else {
+        mobileEntries.push({ kind: 'step_group', id: `mg_${msg.id}`, items: [msg] });
+      }
+    } else {
+      mobileEntries.push({ kind: 'message', item: msg });
+    }
+  }
+  const lastMobileEntry = mobileEntries[mobileEntries.length - 1];
+  const trailingMobileStepGroupId =
+    anyTaskActive && lastMobileEntry?.kind === 'step_group' ? lastMobileEntry.id : null;
+  const trailingMobileStepItems =
+    trailingMobileStepGroupId && lastMobileEntry?.kind === 'step_group'
+      ? lastMobileEntry.items
+      : [];
+
+  const mobileWorkingSteps: ChatWorkingStepItem[] = [];
+  for (const m of trailingMobileStepItems) {
+    const tc = m.toolCall;
+    mobileWorkingSteps.push({
+      id: m.id,
+      label: m.text || tc?.name || 'Step',
+      toolName: tc?.name,
+      status:
+        tc?.status === 'error' ||
+        tc?.status === 'blocked' ||
+        tc?.status === 'deviation' ||
+        tc?.status === 'running'
+          ? tc.status
+          : 'completed',
+      durationMs: tc?.durationMs,
+      timestamp: m.timestamp,
+    });
+  }
+  const existingMobileKeys = new Set(
+    mobileWorkingSteps.map((s) => `${s.toolName ?? ''}:${s.label}`),
+  );
+  for (const a of throttledActions.slice(-8)) {
+    const k = `${a.toolName}:${a.label}`;
+    if (existingMobileKeys.has(k)) continue;
+    mobileWorkingSteps.push({
+      id: a.id,
+      label: a.label,
+      toolName: a.toolName,
+      status:
+        a.status === 'running' ||
+        a.status === 'completed' ||
+        a.status === 'error' ||
+        a.status === 'blocked' ||
+        a.status === 'deviation' ||
+        a.status === 'aborted'
+          ? a.status
+          : 'running',
+      durationMs: a.durationMs,
+      timestamp: a.startedAt,
+    });
+  }
+  if (isStandalone && standaloneRunningLabel) {
+    const k = `:${standaloneRunningLabel}`;
+    if (!existingMobileKeys.has(k) && !mobileWorkingSteps.some((s) => s.label === standaloneRunningLabel)) {
+      mobileWorkingSteps.push({
+        id: 'sa_active_step',
+        label: standaloneRunningLabel,
+        status: 'running',
+      });
+    }
+  }
 
   const approvalsAndChat = (
     <div className="space-y-3">
-      {anyTaskActive && activeTaskLabel && (
-        <div
-          data-testid="remote-task-throbber"
-          className="sticky top-0 z-10 bg-white/95 dark:bg-[#111114]/95 backdrop-blur-sm border border-emerald-200/80 dark:border-emerald-500/25 rounded-xl px-3.5 py-2.5 space-y-2 text-xs shadow-xs"
-        >
-          <div className="flex items-center gap-2">
-            <span
-              className="h-4 w-4 shrink-0 rounded-full border-2 border-emerald-500/25 border-t-emerald-500 animate-spin"
-              aria-hidden="true"
-            />
-            <span className="truncate font-medium">{activeTaskLabel}</span>
-            <span className="ml-auto shrink-0 text-[10px] text-emerald-600 dark:text-emerald-400">running</span>
-          </div>
-          {recentActions.length > 0 && (
-            <div className="space-y-1" data-testid="remote-action-stream">
-              {throttledActions.slice(-2).map((a) => {
-                const running = a.status === 'running';
-                const done = a.status === 'completed';
-                const bad = a.status === 'blocked' || a.status === 'aborted' || a.status === 'error' || a.status === 'deviation';
-                return (
-                  <div key={a.id} className="flex items-center gap-2 text-[11px] text-zinc-600 dark:text-zinc-300">
-                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${running ? 'bg-emerald-500 animate-pulse' : done ? 'bg-emerald-500' : bad ? 'bg-amber-500' : 'bg-zinc-400'}`} />
-                    <span className="truncate">{a.label}</span>
-                    {a.durationMs != null && (
-                      <span className="ml-auto shrink-0 text-[10px] opacity-60">
-                        {Math.round(a.durationMs / 100) / 10}s
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Pending Risky Confirmation Card */}
       {arbiter?.pendingConfirmation && (
@@ -3173,7 +3239,7 @@ export function PhoneRemoteView() {
 
       {/* Chat Stream */}
       <div className="space-y-2.5 pb-2">
-        {visibleMessages.length === 0 ? (
+        {visibleMessages.length === 0 && !anyTaskActive ? (
           <div className="py-10 flex flex-col items-center justify-center gap-3 text-center">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-zinc-200/70 dark:bg-white/[0.06] text-zinc-600 dark:text-zinc-300">
               <span
@@ -3222,54 +3288,55 @@ export function PhoneRemoteView() {
             </div>
           </div>
         ) : (
-          visibleMessages.slice(-28).map((msg) => {
-            if (msg.toolCall) {
-              const isError =
-                msg.toolCall.status === 'error' || msg.toolCall.status === 'blocked';
-              if (!isError) {
-                return (
-                  <div
-                    key={msg.id}
-                    className="flex items-center gap-1.5 px-1.5 py-0.5 text-[11px] text-zinc-500 dark:text-zinc-400 min-w-0"
-                  >
-                    <span className="w-1 h-1 rounded-full bg-emerald-500/80 shrink-0" />
-                    <span className="font-mono shrink-0">{msg.toolCall.name}</span>
-                    {msg.text && (
-                      <span className="truncate opacity-80">· {msg.text}</span>
-                    )}
-                  </div>
-                );
+          mobileEntries.map((entry) => {
+            if (entry.kind === 'step_group') {
+              if (entry.id === trailingMobileStepGroupId) {
+                return null;
               }
+              const groupSteps: ChatWorkingStepItem[] = entry.items.map((m) => {
+                const tc = m.toolCall;
+                return {
+                  id: m.id,
+                  label: m.text || tc?.name || 'Step',
+                  toolName: tc?.name,
+                  status:
+                    tc?.status === 'error' ||
+                    tc?.status === 'blocked' ||
+                    tc?.status === 'deviation' ||
+                    tc?.status === 'running'
+                      ? tc.status
+                      : 'completed',
+                  durationMs: tc?.durationMs,
+                  timestamp: m.timestamp,
+                };
+              });
+              const totalMs = groupSteps.reduce((acc, s) => acc + (s.durationMs ?? 0), 0);
+              const failedStep = groupSteps.find(
+                (s) => s.status === 'error' || s.status === 'blocked',
+              );
+              const lastOkStep = [...groupSteps]
+                .reverse()
+                .find((s) => s.status === 'completed');
               return (
-                <div
-                  key={msg.id}
-                  className="rounded-xl px-3 py-2 text-xs border bg-red-50/70 dark:bg-red-500/10 border-red-200/80 dark:border-red-500/25 text-red-800 dark:text-red-200"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[11px] truncate">{msg.toolCall.name}</span>
-                    <span className="text-[10px] uppercase tracking-wider shrink-0">
-                      {msg.toolCall.status}
-                    </span>
-                  </div>
-                  {msg.text && (
-                    <p className="mt-0.5 text-[11px] leading-snug break-words">{msg.text}</p>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleSendPrompt(
-                        `Retry the failed step (${msg.toolCall?.name}) using a safer approach.`,
-                      )
-                    }
-                    className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-red-700 dark:text-red-300 underline underline-offset-2"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Retry
-                  </button>
-                </div>
+                <ChatCompletedStepsCard
+                  key={entry.id}
+                  steps={groupSteps}
+                  durationMs={totalMs}
+                  latestSummary={lastOkStep?.label}
+                  latestErrorText={failedStep?.label}
+                  onRetry={
+                    failedStep
+                      ? () =>
+                          void handleSendPrompt(
+                            `Retry the failed step (${failedStep.toolName || failedStep.label}) using a safer approach.`,
+                          )
+                      : undefined
+                  }
+                />
               );
             }
 
+            const msg = entry.item;
             const isUser = msg.role === 'user';
             return (
               <div key={msg.id} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
@@ -3285,6 +3352,18 @@ export function PhoneRemoteView() {
               </div>
             );
           })
+        )}
+        {anyTaskActive && (
+          <ChatWorkingCard
+            compact
+            dataTestId="remote-task-throbber"
+            label={activeTaskLabel || 'Working…'}
+            model={effectiveWorkingModel}
+            isLiveModel={isPhoneLiveExecution}
+            elapsedSec={mobileWorkingSec}
+            steps={mobileWorkingSteps}
+            onStop={() => void handleAbort()}
+          />
         )}
         <div ref={chatEndRef} />
       </div>

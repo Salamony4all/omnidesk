@@ -307,6 +307,7 @@ test('standalone Gemini Live wire protocol builders and parser follow v1beta sch
       realtimeInputConfig?: { turnCoverage?: string };
       sessionResumption?: { handle?: string };
       inputAudioTranscription?: { customVocabulary?: string[] };
+      systemInstruction: { parts: Array<{ text: string }> };
       tools: Array<Record<string, unknown>>;
     };
   };
@@ -317,8 +318,15 @@ test('standalone Gemini Live wire protocol builders and parser follow v1beta sch
     'TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO',
   );
   assert.deepEqual(advancedSetup.setup.sessionResumption, { handle: 'res_xyz' });
-  assert.deepEqual(advancedSetup.setup.inputAudioTranscription?.customVocabulary, ['OmniDesk', 'YT Music']);
+  assert.deepEqual(advancedSetup.setup.inputAudioTranscription, {});
+  assert.match(advancedSetup.setup.systemInstruction.parts[0].text, /YT Music/);
   assert.deepEqual(advancedSetup.setup.tools[1], { googleSearch: {} });
+
+  const transcribeSetup = buildStandaloneLiveSetupMessage({
+    model: 'gemini-transcribe-live-1',
+    customVocabulary: ['OmniDesk'],
+  }) as { setup: { inputAudioTranscription?: { customVocabulary?: string[] } } };
+  assert.deepEqual(transcribeSetup.setup.inputAudioTranscription?.customVocabulary, ['OmniDesk']);
 
   const extraParsed = parseStandaloneLiveServerMessages(
     JSON.stringify({

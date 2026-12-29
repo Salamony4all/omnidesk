@@ -109,6 +109,11 @@ export function buildStandaloneLiveSetupMessage(options: {
       options.thinkingLevel === 'high')
       ? options.thinkingLevel.toUpperCase()
       : null;
+  const cleanVocab = (options.customVocabulary ?? [])
+    .map((v) => v.trim())
+    .filter((v) => v.length >= 2 && v.length <= 40)
+    .slice(0, 50);
+  const supportsCustomVocab = cleanModel.toLowerCase().startsWith('gemini-transcribe-live');
   const instructionText =
     options.systemInstruction ??
     buildStandaloneSystemInstruction(options.customAutomations ?? [], {
@@ -118,6 +123,7 @@ export function buildStandaloneLiveSetupMessage(options: {
       googleSearch: options.googleSearch,
       proactiveVideo: options.proactiveVideo,
       recentSessionSummary: options.recentSessionSummary,
+      customVocabulary: cleanVocab,
     });
   const tools: Array<Record<string, unknown>> = [
     {
@@ -130,10 +136,6 @@ export function buildStandaloneLiveSetupMessage(options: {
   if (options.googleSearch) {
     tools.push({ googleSearch: {} });
   }
-  const cleanVocab = (options.customVocabulary ?? [])
-    .map((v) => v.trim())
-    .filter((v) => v.length >= 2 && v.length <= 40)
-    .slice(0, 50);
   const setup: Record<string, unknown> = {
     model: `models/${cleanModel}`,
     generationConfig: {
@@ -175,7 +177,7 @@ export function buildStandaloneLiveSetupMessage(options: {
       parts: [{ text: instructionText }],
     },
     inputAudioTranscription:
-      cleanVocab.length > 0 ? { customVocabulary: cleanVocab } : {},
+      supportsCustomVocab && cleanVocab.length > 0 ? { customVocabulary: cleanVocab } : {},
     outputAudioTranscription: {},
     tools,
   };
@@ -1015,7 +1017,7 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
     });
   }
 
-  // 4. Open a silent ephemeral Gemini Live session for this text turn
+  // 4. Open a silent ephemeral Gemini Live session (retrying gemini-live-1 if primary setup fails)
   const mappedHistory = options.history
     .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.toolCall && m.text?.trim())
     .slice(-12)
@@ -1024,91 +1026,108 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
       text: m.text.trim(),
     }));
 
-  let readyResolve!: () => void;
-  let readyReject!: (err: Error) => void;
-  const readyPromise = new Promise<void>((resolve, reject) => {
-    readyResolve = resolve;
-    readyReject = reject;
-  });
-
-  const readyTimer = setTimeout(() => {
-    readyReject(new Error('Gemini Live setup timed out.'));
-  }, 12_000);
-
-  const onSetupAbort = () => {
-    clearTimeout(readyTimer);
-    readyReject(new Error('Stopped'));
-  };
-  options.signal?.addEventListener('abort', onSetupAbort, { once: true });
-
-  let session: StandaloneGeminiLiveSession | null = null;
-  let readySettled = false;
-  try {
-    session = new StandaloneGeminiLiveSession({
-      apiKey: cleanKey,
-      model: options.liveModel,
-      chatModel: options.chatModel,
-      liveOnly: options.liveOnly ?? true,
-      thinkingLevel: options.thinkingLevel ?? 'minimal',
-      googleSearch: options.googleSearch !== false,
-      history: mappedHistory,
-      customAutomations: options.customAutomations,
-      caller: options.caller,
-      fetchImpl: options.fetchImpl,
-      callbacks: {
-        onReady: () => {
-          if (readySettled) return;
-          readySettled = true;
-          clearTimeout(readyTimer);
-          readyResolve();
-        },
-        onAudio: () => {
-          // Intentionally muted for text-chat turns
-        },
-        onInputTranscript: () => {},
-        onOutputTranscript: () => {},
-        onInterrupted: () => {},
-        onToolStatus: () => {},
-        onError: (msg) => {
-          if (readySettled) return;
-          readySettled = true;
-          clearTimeout(readyTimer);
-          readyReject(new Error(msg));
-        },
-        onClose: (_code, reason) => {
-          if (readySettled) return;
-          readySettled = true;
-          clearTimeout(readyTimer);
-          readyReject(new Error(reason || 'Gemini Live closed before setup completed.'));
-        },
-      },
+  const tryEphemeralLiveTurn = async (
+    candidateModel: string,
+  ): Promise<StandaloneGeminiChatResult> => {
+    let readyResolve!: () => void;
+    let readyReject!: (err: Error) => void;
+    const readyPromise = new Promise<void>((resolve, reject) => {
+      readyResolve = resolve;
+      readyReject = reject;
     });
 
-    await readyPromise;
-    options.signal?.throwIfAborted();
-    return await session.executeSilentTextTurn(prompt, {
-      signal: options.signal,
-      onToolEvent: options.onToolEvent,
-    });
-  } catch (err) {
-    if (options.signal?.aborted) {
-      return { ok: false, reply: '', toolSteps: [], error: 'Stopped' };
+    const readyTimer = setTimeout(() => {
+      readyReject(new Error(`Gemini Live setup timed out for ${candidateModel}.`));
+    }, 8_000);
+
+    const onSetupAbort = () => {
+      clearTimeout(readyTimer);
+      readyReject(new Error('Stopped'));
+    };
+    options.signal?.addEventListener('abort', onSetupAbort, { once: true });
+
+    let session: StandaloneGeminiLiveSession | null = null;
+    let readySettled = false;
+    try {
+      session = new StandaloneGeminiLiveSession({
+        apiKey: cleanKey,
+        model: candidateModel,
+        chatModel: options.chatModel,
+        liveOnly: options.liveOnly ?? true,
+        thinkingLevel: options.thinkingLevel ?? 'minimal',
+        googleSearch: options.googleSearch !== false,
+        history: mappedHistory,
+        customAutomations: options.customAutomations,
+        caller: options.caller,
+        fetchImpl: options.fetchImpl,
+        callbacks: {
+          onReady: () => {
+            if (readySettled) return;
+            readySettled = true;
+            clearTimeout(readyTimer);
+            readyResolve();
+          },
+          onAudio: () => {
+            // Intentionally muted for text-chat turns
+          },
+          onInputTranscript: () => {},
+          onOutputTranscript: () => {},
+          onInterrupted: () => {},
+          onToolStatus: () => {},
+          onError: (msg) => {
+            if (readySettled) return;
+            readySettled = true;
+            clearTimeout(readyTimer);
+            readyReject(new Error(msg));
+          },
+          onClose: (_code, reason) => {
+            if (readySettled) return;
+            readySettled = true;
+            clearTimeout(readyTimer);
+            readyReject(new Error(reason || 'Gemini Live closed before setup completed.'));
+          },
+        },
+      });
+
+      await readyPromise;
+      options.signal?.throwIfAborted();
+      return await session.executeSilentTextTurn(prompt, {
+        signal: options.signal,
+        onToolEvent: options.onToolEvent,
+      });
+    } finally {
+      clearTimeout(readyTimer);
+      options.signal?.removeEventListener('abort', onSetupAbort);
+      session?.close();
     }
-    // Fallback to REST Gemini chat only when initial Live setup failed before any tool ran
-    return runStandaloneGeminiChat({
-      prompt,
-      apiKey: cleanKey,
-      model: options.chatModel || 'gemini-2.5-flash',
-      history: options.history,
-      customAutomations: options.customAutomations,
-      caller: options.caller,
-      fetchImpl: options.fetchImpl,
-      signal: options.signal,
-      onToolEvent: options.onToolEvent,
-    });
-  } finally {
-    clearTimeout(readyTimer);
-    options.signal?.removeEventListener('abort', onSetupAbort);
-    session?.close();
+  };
+
+  const primaryModel = (options.liveModel || 'gemini-4-live').replace(/^models\//, '').trim();
+  const candidates =
+    primaryModel.toLowerCase() === 'gemini-live-1'
+      ? [primaryModel]
+      : [primaryModel, 'gemini-live-1'];
+
+  for (const candidate of candidates) {
+    try {
+      return await tryEphemeralLiveTurn(candidate);
+    } catch {
+      if (options.signal?.aborted) {
+        return { ok: false, reply: '', toolSteps: [], error: 'Stopped' };
+      }
+    }
   }
+
+  // Fallback to REST Gemini chat only when Live setup failed across all Live candidates
+  return runStandaloneGeminiChat({
+    prompt,
+    apiKey: cleanKey,
+    model: options.chatModel || 'gemini-2.5-flash',
+    history: options.history,
+    customAutomations: options.customAutomations,
+    caller: options.caller,
+    fetchImpl: options.fetchImpl,
+    signal: options.signal,
+    onToolEvent: options.onToolEvent,
+  });
 }

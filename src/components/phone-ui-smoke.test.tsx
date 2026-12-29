@@ -3,6 +3,7 @@ import test from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { PhonePairingCard } from './phone/PhonePairingCard.tsx';
 import { PhoneControlsDrawer } from './phone/PhoneControlsDrawer.tsx';
+import { ChatCompletedStepsCard, ChatWorkingCard } from './ChatWorkingCard.tsx';
 
 test('PhonePairingCard renders saved session recovery, refresh throbber, and standalone option', () => {
   const html = renderToStaticMarkup(
@@ -243,4 +244,77 @@ test('PhoneControlsDrawer renders standalone Quick tab with Live Only toggle and
   assert.match(aiHtml, /standalone-clear-chat-btn/);
   assert.match(aiHtml, /Clear Chat/);
   assert.match(aiHtml, /Gemini Live Only/);
+});
+
+test('ChatWorkingCard and ChatCompletedStepsCard render active Live model, collapsible steps, and Stop action', () => {
+  const collapsedHtml = renderToStaticMarkup(
+    <ChatWorkingCard
+      label="Checking installed apps…"
+      model="gemini-4-live"
+      isLiveModel={true}
+      elapsedSec={5}
+      steps={[
+        {
+          id: 's1',
+          label: 'List apps',
+          toolName: 'desktop_action',
+          status: 'completed',
+          durationMs: 420,
+        },
+        {
+          id: 's2',
+          label: 'Checking Spotify…',
+          toolName: 'smart_click',
+          status: 'running',
+        },
+      ]}
+      onStop={() => {}}
+    />,
+  );
+  assert.match(collapsedHtml, /chat-thinking-indicator/);
+  assert.match(collapsedHtml, /working-card-toggle/);
+  assert.match(collapsedHtml, /gemini-4-live/);
+  assert.match(collapsedHtml, /2 steps/);
+  assert.match(collapsedHtml, /5s/);
+  assert.match(collapsedHtml, /Stop/);
+  assert.doesNotMatch(collapsedHtml, /working-card-steps/);
+
+  const expandedHtml = renderToStaticMarkup(
+    <ChatWorkingCard
+      compact
+      dataTestId="remote-task-throbber"
+      label="Working…"
+      model="gemini-4-live"
+      isLiveModel={true}
+      defaultExpanded={true}
+      steps={[
+        {
+          id: 's1',
+          label: 'Reading phone screen',
+          toolName: 'android_phone_screen',
+          status: 'completed',
+          durationMs: 310,
+        },
+      ]}
+      onStop={() => {}}
+    />,
+  );
+  assert.match(expandedHtml, /remote-task-throbber/);
+  assert.match(expandedHtml, /working-card-steps/);
+  assert.match(expandedHtml, /Reading phone screen/);
+  assert.match(expandedHtml, /android_phone_screen/);
+
+  const completedHtml = renderToStaticMarkup(
+    <ChatCompletedStepsCard
+      steps={[
+        { id: 'c1', label: 'Opened Spotify', toolName: 'launch_app', status: 'completed', durationMs: 600 },
+        { id: 'c2', label: 'Pressed Play', toolName: 'key', status: 'completed', durationMs: 200 },
+      ]}
+      durationMs={800}
+      latestSummary="Pressed Play"
+    />,
+  );
+  assert.match(completedHtml, /collapsed-step-group/);
+  assert.match(completedHtml, /Completed 2 steps/);
+  assert.match(completedHtml, /Pressed Play/);
 });

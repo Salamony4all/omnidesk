@@ -65,11 +65,20 @@ export function checkVersionSync() {
   const portableVer = readme.match(/OmniDesk-MCP-Portable-([0-9]+\.[0-9]+\.[0-9]+)\.exe/)?.[1] ?? null;
   expectEqual('README.md Portable exe version', portableVer, shared.app);
 
-  const apkReleaseVer = readme.match(/OmniDeskPhone-([0-9]+\.[0-9]+\.[0-9]+-[a-z0-9-]+)-release\.apk/)?.[1] ?? null;
-  expectEqual('README.md Release APK version', apkReleaseVer, shared.android);
-
-  const apkDebugVer = readme.match(/OmniDeskPhone-([0-9]+\.[0-9]+\.[0-9]+-[a-z0-9-]+)-debug\.apk/)?.[1] ?? null;
-  expectEqual('README.md Debug APK version', apkDebugVer, shared.android);
+  // README is newest-first and historical sections list their own APK filenames, so
+    // compare against the newest APK mentioned rather than the first match.
+    const apkVersions = [
+      ...readme.matchAll(/OmniDeskPhone-(\d+\.\d+\.\d+-[a-z0-9-]+)-(?:release|debug)\.apk/g),
+    ].map((m) => m[1]);
+    const apkKey = (v) => v.split('-')[0].split('.').map(Number);
+      const apkGt = (a, b) => {
+        for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] > b[i];
+        return false;
+      };
+      const latestApk = apkVersions.length
+        ? apkVersions.reduce((best, cur) => (apkGt(apkKey(cur), apkKey(best)) ? cur : best))
+        : null;
+      expectEqual('README.md latest APK version', latestApk, shared.android);
 
   const rnHeading = releaseNotes.match(/^## OmniDesk MCP v([^\s]+)/m)?.[1] ?? null;
   expectEqual('RELEASE_NOTES.md top heading version', rnHeading, shared.app);

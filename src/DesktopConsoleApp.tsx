@@ -870,6 +870,13 @@ export default function DesktopConsoleApp() {
     bootstrap.sessions?.[0] ??
     null;
 
+  const isGoogleProvider = bootstrap.providers.activeProvider === 'google';
+  const isLiveExecutionActive =
+    isGoogleProvider && !localAsrEnabled && (liveOnly || voice.liveActive);
+  const effectiveActiveModel = isLiveExecutionActive
+    ? bootstrap.settings.voice.liveModel || 'gemini-4-live'
+    : bootstrap.providers.activeModel;
+
   return (
     <ProviderStoreProvider
       initialState={bootstrap.providers}
@@ -976,7 +983,8 @@ export default function DesktopConsoleApp() {
                   recentActions={bootstrap.recentActions ?? []}
                   arbiter={bootstrap.arbiter}
                   sending={sending}
-                  activeModel={bootstrap.providers.activeModel}
+                  activeModel={effectiveActiveModel}
+                  isLiveModel={isLiveExecutionActive}
                   inspectorOpen={inspectorOpen}
                   onToggleInspector={() => setInspectorOpen((o) => !o)}
                   onSendMessage={handleSendMessage}

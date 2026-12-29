@@ -13,6 +13,7 @@ import {
   runActiveLiveTextTurn,
   runSilentLiveChatTurn,
   summarizeLiveToolOutput,
+  supportsLiveCustomVocabulary,
   supportsLiveThinkingConfig,
 } from './live-voice-bridge.ts';
 
@@ -1224,8 +1225,14 @@ test('gemini-4-live unlocks history seeding, thinkingLevel without scheduling, g
   const tools = cfg.tools as Array<Record<string, unknown>>;
   assert.ok(Array.isArray(tools[0].functionDeclarations));
   assert.deepEqual(tools[1], { googleSearch: {} });
-  const vocab = (cfg.inputAudioTranscription as { customVocabulary?: string[] })?.customVocabulary ?? [];
-  assert.ok(vocab.includes('OmniDesk') && vocab.includes('Antigravity IDE') && vocab.includes('Open YT Music'));
+  // Conversational models reject inputAudioTranscription.customVocabulary with 1007;
+  // phrases are placed into systemInstruction instead.
+  assert.deepEqual(cfg.inputAudioTranscription, {});
+  assert.equal(supportsLiveCustomVocabulary('gemini-4-live'), false);
+  assert.equal(supportsLiveCustomVocabulary('gemini-live-1'), false);
+  assert.equal(supportsLiveCustomVocabulary('gemini-transcribe-live-1'), true);
+  assert.match(String(cfg.systemInstruction), /Antigravity IDE/);
+  assert.match(String(cfg.systemInstruction), /Open YT Music/);
 
   // History seeded cleanly on gemini-4-live
   assert.equal(connectCalls[0].seedCalls.length, 1);
@@ -1478,6 +1485,81 @@ test('runActiveLiveTextTurn mutes audio packets during text turn and resumes aud
   const audioPackets = sent.filter((m) => m.type === 'audio');
   assert.equal(audioPackets.length, 1);
   assert.equal(audioPackets[0].data, 'SPOKEN_PCM');
+});
+
+test('attachLiveVoiceSession escapes hanging SDK connect() on early 1007 onclose and falls back cleanly', async (t) => {
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+  const sent: Array<Record<string, unknown>> = [];
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    send(data: string) {
+      sent.push(JSON.parse(data));
+    },
+    close() {
+      this.readyState = 3;
+      socket.emit('close');
+    },
+  });
+  t.after(() => socket.close());
+
+  const attempts: string[] = [];
+  const runtime = Object.assign(new EventEmitter(), {
+    arbiter,
+    getSettings: () => ({
+      noVision: false,
+      customAutomations: [],
+      voice: {
+        liveModel: 'gemini-4-live',
+        liveToolControl: true,
+        liveAutoDelegate: false,
+        liveOutputMuted: true,
+        idleTimeoutSec: 60,
+        voiceName: 'Zephyr',
+      },
+    }),
+    providerStore: {
+      getPublicState: () => ({ activeProvider: 'google', activeModel: 'gemini-4-neon' }),
+    },
+    getControlTargetState: () => ({ activeTarget: 'pc' as const, androidConnected: false }),
+    windowsDriver: {
+      getRuntimeMode: () => 'windows-host',
+      hasNativeCaptureProvider: () => false,
+    },
+    pushSystemMessage() {},
+    pushVoiceTranscript() {},
+    async executeTool() {
+      return { ok: true };
+    },
+  }) as unknown as OmniDeskRuntime;
+
+  const ai = {
+    live: {
+      connect: ({ model, callbacks }: any) => {
+        attempts.push(String(model));
+        if (attempts.length === 1) {
+          // Simulate @google/genai 2.4.0 bug: onclose fires with 1007 while connect() promise never resolves
+          setTimeout(() => {
+            callbacks.onclose?.({ code: 1007, reason: 'Invalid setup argument' });
+          }, 5);
+          return new Promise(() => {});
+        }
+        return Promise.resolve({
+          close() {},
+          sendToolResponse() {},
+          sendRealtimeInput() {},
+        });
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  const startedAt = Date.now();
+  await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai, { autoEnableVoice: true });
+  const elapsedMs = Date.now() - startedAt;
+  assert.ok(elapsedMs < 2000, `expected fast fallback, took ${elapsedMs}ms`);
+  assert.equal(attempts.length, 2);
+  assert.equal(socket.readyState, 1);
+  assert.ok(sent.some((m) => m.type === 'status' && m.connected === true));
 });
 
 

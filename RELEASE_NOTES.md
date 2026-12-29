@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.27
+
+### Robust Live Setup Fallback, Correct Custom-Vocabulary Routing and a Shared Chat Working Card (PC & Phone)
+
+- **Live setup fallback with automatic model switching:** If Gemini Live setup fails or the SDK `connect()` promise never settles on an early setup close (`1007`), the PC bridge and the standalone phone now retry with `gemini-live-1` and any other configured interactive Google Live model before falling back to REST chat. Setup is bounded by an 8s timeout so a wedged WebSocket cannot stall a session.
+- **Custom ASR vocabulary routed correctly:** `inputAudioTranscription.customVocabulary` is only sent for `gemini-transcribe-live*` models. Conversational Live models (`gemini-4-live`, `gemini-live-1`) receive pinned apps and saved automation phrases in the system instruction instead, avoiding `1007` setup rejections.
+- **Shared chat working card (PC & Phone):** New `ChatWorkingCard` shows the active model (highlighted when Live), elapsed time, running/completed/failed steps with durations, and expandable command/stdout/stderr/arguments/result details. The phone groups completed tool bursts into `ChatCompletedStepsCard` with a retry action, replacing the old inline thinking/throbber blocks.
+- **Android 0.5.27 / v2.0.27:** versionCode 38 and package versionName `0.5.27-omni`.
+
+### Included from v2.0.26
 ## OmniDesk MCP v2.0.26
 
 ### Default Live Only Mode, Silent Text-to-Live Execution (PC & Mobile) and Android 0.5.26

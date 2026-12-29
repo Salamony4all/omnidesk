@@ -418,7 +418,9 @@ export function MinimizedCapsule({
               {activeProvider.badge}
             </span>
             <span className="font-mono text-[11px] text-zinc-700 dark:text-zinc-200 truncate">
-              {activeProvider.selectedModel || 'Model'}
+              {isGoogle && live.liveOnly
+                ? liveModel || activeProvider.selectedModel || 'gemini-4-live'
+                : activeProvider.selectedModel || 'Model'}
             </span>
             <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
           </button>
@@ -974,8 +976,15 @@ export function MinimizedCapsule({
 
               {sending && (
                 <div className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400 py-1 px-1">
-                  <Loader2 className="w-3 h-3 text-amber-500 animate-spin" />
-                  <span>Working on your request...</span>
+                  <Loader2 className="w-3 h-3 text-sky-500 animate-spin" />
+                  <span>
+                    Working… ·{' '}
+                    <span className="font-mono">
+                      {isGoogle && live.liveOnly
+                        ? liveModel || 'gemini-4-live'
+                        : activeProvider.selectedModel || 'AI'}
+                    </span>
+                  </span>
                 </div>
               )}
             </div>

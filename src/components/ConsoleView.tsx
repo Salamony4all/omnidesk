@@ -57,6 +57,7 @@ import {
 } from '../utils/image-attachments.ts';
 import { FloatingStatusPill } from './FloatingStatusPill.tsx';
 import { PauseForUserCard } from './PauseForUserCard.tsx';
+import { ChatWorkingCard, type ChatWorkingStepItem } from './ChatWorkingCard.tsx';
 
 interface ConsoleViewProps {
   messages: ChatStreamItem[];
@@ -64,6 +65,7 @@ interface ConsoleViewProps {
   arbiter: ArbiterState;
   sending: boolean;
   activeModel?: string;
+  isLiveModel?: boolean;
   inspectorOpen: boolean;
   onToggleInspector: () => void;
   onSendMessage: (text: string, attachments?: ChatImageAttachment[]) => Promise<void>;
@@ -269,6 +271,7 @@ export function ConsoleView({
   arbiter,
   sending,
   activeModel,
+  isLiveModel = false,
   inspectorOpen,
   onToggleInspector,
   onSendMessage,
@@ -501,8 +504,54 @@ export function ConsoleView({
   };
 
   const lastBlock = timelineBlocks[timelineBlocks.length - 1];
-  const trailingLiveStepGroupId =
-    isActivelyWorking && lastBlock?.kind === 'step_group' ? lastBlock.id : null;
+  const trailingLiveStepBlock =
+    isActivelyWorking && lastBlock?.kind === 'step_group' ? lastBlock : null;
+  const trailingLiveStepGroupId = trailingLiveStepBlock?.id ?? null;
+
+  const pcWorkingSteps = useMemo<ChatWorkingStepItem[]>(() => {
+    const out: ChatWorkingStepItem[] = [];
+    for (const step of trailingLiveStepBlock?.items ?? []) {
+      const errDetail = extractStepErrorDetail(step);
+      const tc = step.toolCall;
+      const status =
+        tc?.status === 'error' ||
+        tc?.status === 'blocked' ||
+        tc?.status === 'deviation' ||
+        tc?.status === 'running'
+          ? tc.status
+          : 'completed';
+      out.push({
+        id: step.id,
+        label: step.text,
+        toolName: tc?.name,
+        status,
+        durationMs: tc?.durationMs,
+        timestamp: step.timestamp,
+        command: errDetail?.command,
+        stdout: errDetail?.stdout,
+        stderr: errDetail?.stderr,
+        argsJson: tc && !errDetail?.command ? JSON.stringify(tc.args, null, 2) : undefined,
+        resultJson:
+          tc?.result !== undefined && !errDetail?.stderr
+            ? JSON.stringify(tc.result, null, 2)
+            : undefined,
+      });
+    }
+    const existingLabels = new Set(out.map((s) => `${s.toolName ?? ''}:${s.label}`));
+    for (const act of runningActions) {
+      const key = `${act.toolName}:${act.label}`;
+      if (existingLabels.has(key)) continue;
+      out.push({
+        id: act.id,
+        label: act.label,
+        toolName: act.toolName,
+        status: 'running',
+        durationMs: act.durationMs,
+        timestamp: act.startedAt,
+      });
+    }
+    return out;
+  }, [trailingLiveStepBlock, runningActions]);
 
   const isFreshWelcome = messages.length === 0 && !sending;
 
@@ -664,10 +713,13 @@ export function ConsoleView({
               {timelineBlocks.map((block, blockIdx) => {
                 const isLastBlock = blockIdx === timelineBlocks.length - 1;
                 if (block.kind === 'step_group') {
+                  if (block.id === trailingLiveStepGroupId) {
+                    return null;
+                  }
                   const isGroupExpanded = Boolean(expandedGroups[block.id]);
-                  const isLiveGroup = block.id === trailingLiveStepGroupId;
-                  const stepCount = block.items.length + (isLiveGroup && activeAction ? 1 : 0);
-                  const livePreviewItems = isLiveGroup && !isGroupExpanded ? block.items.slice(-3) : [];
+                  const isLiveGroup = false;
+                  const stepCount = block.items.length;
+                  const livePreviewItems: ChatStreamItem[] = [];
                   const retryPrompt =
                     block.hasError && isLastBlock && !isActivelyWorking
                       ? findRetryPromptForBlock(timelineBlocks, blockIdx)
@@ -1165,60 +1217,17 @@ export function ConsoleView({
                 );
               })}
 
-              {isActivelyWorking && !trailingLiveStepGroupId && (
-                <div className="py-2.5" aria-live="polite" data-testid="chat-thinking-indicator">
-                  <div className="flex items-center justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setLiveExpanded((v) => !v)}
-                      aria-expanded={liveExpanded}
-                      className="inline-flex items-center gap-2 text-xs text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors py-1 min-w-0 text-left"
-                    >
-                      {liveExpanded ? (
-                        <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
-                      ) : (
-                        <ChevronRight className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
-                      )}
-                      <Loader2 className="w-3.5 h-3.5 shrink-0 text-amber-500 animate-spin" />
-                      <span className="font-medium text-zinc-700 dark:text-zinc-200 truncate">
-                        {activeAction ? activeAction.label : 'Thinking...'}
-                      </span>
-                      <span className="text-zinc-300 dark:text-zinc-700" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="font-mono text-[11px] text-zinc-400 dark:text-zinc-500 tabular-nums shrink-0">
-                        {activeModel || 'Model'}
-                        {thinkingSec >= 1 ? ` · ${thinkingSec}s` : ''}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onAbortAll}
-                      className="text-[11px] text-zinc-400 hover:text-red-600 dark:hover:text-red-400 transition-colors shrink-0"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-
-                  {liveExpanded && (
-                    <div className="mt-2 ml-2 pl-4 border-l border-zinc-200/80 dark:border-white/[0.08] space-y-1 text-xs text-zinc-500 dark:text-zinc-400">
-                      {runningActions.length > 0 ? (
-                        runningActions.map((act) => (
-                          <div key={act.id} className="flex items-center gap-2 py-0.5">
-                            <Loader2 className="w-3 h-3 text-amber-500 animate-spin shrink-0" />
-                            <span>{act.label}</span>
-                            <span className="font-mono text-[11px] text-zinc-400">
-                              {act.toolName}
-                            </span>
-                          </div>
-                        ))
-                      ) : (
-                        <div className="py-0.5">
-                          Planning next step with {activeModel || 'active model'}...
-                        </div>
-                      )}
-                    </div>
-                  )}
+              {isActivelyWorking && (
+                <div className="py-2.5">
+                  <ChatWorkingCard
+                    dataTestId="chat-thinking-indicator"
+                    label={activeAction ? activeAction.label : 'Working…'}
+                    model={activeModel || 'gemini-4-live'}
+                    isLiveModel={isLiveModel}
+                    elapsedSec={thinkingSec}
+                    steps={pcWorkingSteps}
+                    onStop={onAbortAll}
+                  />
                 </div>
               )}
               <div ref={endRef} />
