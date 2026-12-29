@@ -40,6 +40,10 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
     liveToolControl: true,
     liveAutoDelegate: true,
     liveOutputMuted: true,
+    liveThinkingLevel: 'minimal',
+    liveGoogleSearch: true,
+    liveProactiveVideo: false,
+    liveHistorySeeding: true,
     localAsrEnabled: false,
     localAsrModelId: 'whisper-tiny-en',
     localAsrAutoExecute: true,
@@ -92,6 +96,15 @@ export class SettingsStore {
       voice: {
         ...this.persisted.voice,
         liveAutoDelegate: this.persisted.voice.liveAutoDelegate !== false,
+        liveThinkingLevel:
+          this.persisted.voice.liveThinkingLevel === 'low' ||
+          this.persisted.voice.liveThinkingLevel === 'medium' ||
+          this.persisted.voice.liveThinkingLevel === 'high'
+            ? this.persisted.voice.liveThinkingLevel
+            : 'minimal',
+        liveGoogleSearch: this.persisted.voice.liveGoogleSearch !== false,
+        liveProactiveVideo: Boolean(this.persisted.voice.liveProactiveVideo),
+        liveHistorySeeding: this.persisted.voice.liveHistorySeeding !== false,
       },
       updates: {
         ...this.persisted.updates,
@@ -177,6 +190,15 @@ export class SettingsStore {
     next.voice.liveToolControl = next.voice.liveToolControl !== false;
     next.voice.liveAutoDelegate = next.voice.liveAutoDelegate !== false;
     next.voice.liveOutputMuted = Boolean(next.voice.liveOutputMuted);
+    next.voice.liveThinkingLevel =
+      next.voice.liveThinkingLevel === 'low' ||
+      next.voice.liveThinkingLevel === 'medium' ||
+      next.voice.liveThinkingLevel === 'high'
+        ? next.voice.liveThinkingLevel
+        : 'minimal';
+    next.voice.liveGoogleSearch = next.voice.liveGoogleSearch !== false;
+    next.voice.liveProactiveVideo = Boolean(next.voice.liveProactiveVideo);
+    next.voice.liveHistorySeeding = next.voice.liveHistorySeeding !== false;
     next.voice.localAsrEnabled = Boolean(next.voice.localAsrEnabled);
     next.voice.localAsrAutoExecute = next.voice.localAsrAutoExecute !== false;
     if (

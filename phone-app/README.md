@@ -4,16 +4,16 @@ Native Android client for OmniDesk. It reuses the PC app's existing pairing, Web
 stream, input, voice and target-swap protocols; it does not define a new remote protocol.
 
 - Package: `com.omnidesk.phone`
-- Version: `0.5.24-omni` (versionCode 35)
+- Version: `0.5.25-omni` (versionCode 36)
 - minSdk 29 / targetSdk 36 / compileSdk 36
 - App label: `OmniDesk Phone`
 
 ## Download / install
 
-The v2.0.24 GitHub release attaches these APKs:
+The v2.0.25 GitHub release attaches these APKs:
 
-- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.24/OmniDeskPhone-0.5.24-omni-release.apk`
-- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.24/OmniDeskPhone-0.5.24-omni-debug.apk`
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.25/OmniDeskPhone-0.5.25-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.25/OmniDeskPhone-0.5.25-omni-debug.apk`
 
 For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.23 release APK, enable Accessibility when asked, and pair again from the PC QR.
 

@@ -231,7 +231,14 @@ export function buildStandalonePhoneToolDeclarations(options?: {
 
 export function buildStandaloneSystemInstruction(
   customAutomations: readonly CustomAutomation[],
-  options?: { liveVoice?: boolean; liveOnly?: boolean; workerModel?: string },
+  options?: {
+    liveVoice?: boolean;
+    liveOnly?: boolean;
+    workerModel?: string;
+    googleSearch?: boolean;
+    proactiveVideo?: boolean;
+    recentSessionSummary?: string;
+  },
 ): string {
   const enabledPhoneActions = customAutomations.filter(
     (a) => a.enabled && a.steps.some((s) => s.kind.startsWith('phone_')),
@@ -248,6 +255,15 @@ export function buildStandaloneSystemInstruction(
       : options?.liveVoice && options.liveOnly === true
         ? 'You are in Direct Live Only mode — execute every phone step directly using android_phone_screen, android_phone_action, run_steps, and run_custom_automation.'
         : '';
+  const searchLine = options?.googleSearch
+    ? 'Native Google Search grounding is enabled — answer live web facts, weather, news, and docs directly in <1s without opening a browser unless asked.'
+    : '';
+  const watchLine = options?.proactiveVideo
+    ? 'Proactive Watch Mode is ON — silently monitor screen frames and speak up concisely only when a meaningful change, error, or requested condition occurs.'
+    : '';
+  const contextLine = options?.recentSessionSummary?.trim()
+    ? `Recent chat context: ${options.recentSessionSummary.trim()}`
+    : '';
   const pacingLine = options?.liveVoice
     ? 'Speak with calm, natural pacing and complete each spoken sentence cleanly — do not rush, trail off, or repeat partial filler phrases while waiting for tool results.'
     : '';
@@ -256,6 +272,9 @@ export function buildStandaloneSystemInstruction(
     'Act directly and concisely using android_phone_screen, android_phone_action, run_steps, and run_custom_automation.',
     'Prefer run_custom_automation for saved shortcuts, launch_app for known apps, open_url (with browser when asked) for links, and media keys for play/pause/next/volume.',
     'If the user asks what is on their phone Home screen (or to tap a Home-screen shortcut) while com.omnidesk.phone or another app is open, call android_phone_action(action="key", key="HOME") first and then android_phone_screen — never ask the user to press Home manually.',
+    searchLine,
+    watchLine,
+    contextLine,
     delegationLine,
     pacingLine,
     'After executing actions, reply in 1-2 short, natural sentences. If PC control is requested, explain briefly that pairing with a PC is optional under Settings → AI → Connect PC.',

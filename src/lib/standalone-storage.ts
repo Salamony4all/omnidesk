@@ -1,5 +1,5 @@
 import { sanitizeCustomAutomations } from '../../shared/custom-automations.ts';
-import type { ChatStreamItem, CustomAutomation } from '../../shared/types.ts';
+import type { ChatStreamItem, CustomAutomation, LiveThinkingLevel } from '../../shared/types.ts';
 
 export const STANDALONE_API_KEY_STORAGE = 'omnidesk_standalone_gemini_key';
 export const STANDALONE_SETTINGS_STORAGE = 'omnidesk_standalone_settings';
@@ -11,6 +11,9 @@ export interface StandalonePhoneSettings {
   chatModel: string;
   liveModel: string;
   liveOnly: boolean;
+  liveThinkingLevel: LiveThinkingLevel;
+  liveGoogleSearch: boolean;
+  liveProactiveVideo: boolean;
   customAutomations: CustomAutomation[];
   includeScreenshotInChat: boolean;
 }
@@ -19,6 +22,9 @@ export const DEFAULT_STANDALONE_SETTINGS: StandalonePhoneSettings = {
   chatModel: 'gemini-2.5-flash',
   liveModel: 'gemini-4-live',
   liveOnly: false,
+  liveThinkingLevel: 'minimal',
+  liveGoogleSearch: true,
+  liveProactiveVideo: false,
   customAutomations: [],
   includeScreenshotInChat: true,
 };
@@ -54,6 +60,14 @@ function normalizeSettings(raw: unknown): StandalonePhoneSettings {
     chatModel,
     liveModel,
     liveOnly: obj.liveOnly === true,
+    liveThinkingLevel:
+      obj.liveThinkingLevel === 'low' ||
+      obj.liveThinkingLevel === 'medium' ||
+      obj.liveThinkingLevel === 'high'
+        ? obj.liveThinkingLevel
+        : 'minimal',
+    liveGoogleSearch: obj.liveGoogleSearch !== false,
+    liveProactiveVideo: obj.liveProactiveVideo === true,
     customAutomations: sanitizeCustomAutomations(obj.customAutomations),
     includeScreenshotInChat: obj.includeScreenshotInChat !== false,
   };

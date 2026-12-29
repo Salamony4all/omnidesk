@@ -2632,6 +2632,16 @@ export function PhoneRemoteView() {
           liveModel: standaloneSettings.liveModel,
           chatModel: standaloneSettings.chatModel,
           liveOnly: standaloneSettings.liveOnly,
+          thinkingLevel: standaloneSettings.liveThinkingLevel,
+          googleSearch: standaloneSettings.liveGoogleSearch,
+          proactiveVideo: standaloneSettings.liveProactiveVideo,
+          history: standaloneMessages
+            .filter(
+              (m): m is ChatStreamItem & { role: 'user' | 'assistant' } =>
+                (m.role === 'user' || m.role === 'assistant') && !m.toolCall && Boolean(m.text.trim()),
+            )
+            .slice(-8)
+            .map((m) => ({ role: m.role, text: m.text })),
           customAutomations: standaloneSettings.customAutomations,
           onTranscriptMessage: handleStandaloneTranscript,
           onToolMessage: handleStandaloneToolMessage,
@@ -3619,6 +3629,24 @@ export function PhoneRemoteView() {
           standaloneKeyBusy={standaloneKeyBusy}
           standaloneKeyFeedback={standaloneKeyFeedback}
           onSaveStandaloneApiKey={handleSaveStandaloneApiKey}
+          standaloneThinkingLevel={standaloneSettings.liveThinkingLevel}
+          onChangeStandaloneThinkingLevel={(level) =>
+            setStandaloneSettings((prev) =>
+              saveStandaloneSettings({ ...prev, liveThinkingLevel: level }),
+            )
+          }
+          standaloneGoogleSearch={standaloneSettings.liveGoogleSearch}
+          onToggleStandaloneGoogleSearch={(next) =>
+            setStandaloneSettings((prev) =>
+              saveStandaloneSettings({ ...prev, liveGoogleSearch: next }),
+            )
+          }
+          standaloneProactiveVideo={standaloneSettings.liveProactiveVideo}
+          onToggleStandaloneProactiveVideo={(next) =>
+            setStandaloneSettings((prev) =>
+              saveStandaloneSettings({ ...prev, liveProactiveVideo: next }),
+            )
+          }
           onConnectPc={handleConnectPcFromStandalone}
           canClearChat={isStandalone && standaloneMessages.length > 0}
           onClearChat={handleClearStandaloneChat}

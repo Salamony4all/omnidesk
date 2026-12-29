@@ -279,9 +279,56 @@ test('standalone Gemini Live wire protocol builders and parser follow v1beta sch
 
   const toolResMsg = buildStandaloneLiveToolResponseMessage([
     { id: 'call_1', name: 'android_phone_action', response: { ok: true } },
-  ]) as { toolResponse: { functionResponses: Array<{ id: string; name: string; scheduling: string }> } };
+  ]) as { toolResponse: { functionResponses: Array<{ id: string; name: string; scheduling?: string }> } };
   assert.equal(toolResMsg.toolResponse.functionResponses[0].id, 'call_1');
   assert.equal(toolResMsg.toolResponse.functionResponses[0].scheduling, 'WHEN_IDLE');
+
+  const noSchedMsg = buildStandaloneLiveToolResponseMessage(
+    [{ id: 'call_2', name: 'android_phone_action', response: { ok: true } }],
+    { omitScheduling: true },
+  ) as { toolResponse: { functionResponses: Array<Record<string, unknown>> } };
+  assert.equal('scheduling' in noSchedMsg.toolResponse.functionResponses[0], false);
+
+  const advancedSetup = buildStandaloneLiveSetupMessage({
+    model: 'gemini-4-live',
+    liveOnly: false,
+    thinkingLevel: 'low',
+    googleSearch: true,
+    proactiveVideo: true,
+    customVocabulary: ['OmniDesk', 'YT Music'],
+    resumptionHandle: 'res_xyz',
+  }) as {
+    setup: {
+      generationConfig: { thinkingConfig?: { thinkingLevel: string } };
+      proactivity?: { proactiveAudio?: boolean; proactiveVideo?: boolean };
+      realtimeInputConfig?: { turnCoverage?: string };
+      sessionResumption?: { handle?: string };
+      inputAudioTranscription?: { customVocabulary?: string[] };
+      tools: Array<Record<string, unknown>>;
+    };
+  };
+  assert.deepEqual(advancedSetup.setup.generationConfig.thinkingConfig, { thinkingLevel: 'LOW' });
+  assert.deepEqual(advancedSetup.setup.proactivity, { proactiveAudio: true, proactiveVideo: true });
+  assert.equal(
+    advancedSetup.setup.realtimeInputConfig?.turnCoverage,
+    'TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO',
+  );
+  assert.deepEqual(advancedSetup.setup.sessionResumption, { handle: 'res_xyz' });
+  assert.deepEqual(advancedSetup.setup.inputAudioTranscription?.customVocabulary, ['OmniDesk', 'YT Music']);
+  assert.deepEqual(advancedSetup.setup.tools[1], { googleSearch: {} });
+
+  const extraParsed = parseStandaloneLiveServerMessages(
+    JSON.stringify({
+      sessionResumptionUpdate: { resumable: true, newHandle: 'h_99' },
+      serverContent: { interactionStatus: 'IDLE' },
+    }),
+  );
+  assert.ok(
+    extraParsed.some(
+      (e) => e.type === 'sessionResumptionUpdate' && e.resumable === true && e.newHandle === 'h_99',
+    ),
+  );
+  assert.ok(extraParsed.some((e) => e.type === 'interactionStatus' && e.status === 'IDLE'));
 
   const parsed = parseStandaloneLiveServerMessages(
     JSON.stringify({

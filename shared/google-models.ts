@@ -29,7 +29,7 @@ export const CURATED_GOOGLE_LIVE_MODELS: readonly DiscoveredModel[] = [
     id: 'gemini-live-1',
     label: 'Gemini Live 1',
     provider: 'google',
-    tags: ['Live', 'Vision'],
+    tags: ['Live', 'Vision', 'Fast'],
   },
 ];
 

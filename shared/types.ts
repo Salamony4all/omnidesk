@@ -596,6 +596,8 @@ export interface LocalAsrState {
   updatedAt: string;
 }
 
+export type LiveThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
+
 export interface VoiceSettings {
   defaultMode: 'ptt' | 'live';
   liveModel: string;
@@ -607,6 +609,10 @@ export interface VoiceSettings {
   liveToolControl?: boolean;
   liveAutoDelegate?: boolean;
   liveOutputMuted?: boolean;
+  liveThinkingLevel?: LiveThinkingLevel;
+  liveGoogleSearch?: boolean;
+  liveProactiveVideo?: boolean;
+  liveHistorySeeding?: boolean;
   localAsrEnabled?: boolean;
   localAsrModelId?: LocalAsrModelId;
   localAsrAutoExecute?: boolean;

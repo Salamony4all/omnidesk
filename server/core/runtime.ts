@@ -261,7 +261,7 @@ export class OmniDeskRuntime extends EventEmitter {
       status: 'idle',
       progressPercent: 0,
       releaseNotes:
-        `OmniDesk MCP v${OMNIDESK_VERSION} — Natural unrestricted PC/Phone UI control, live Windows 11 taskbar awareness, desktop_action list_apps & open_url, unlocked run_steps/run_plan, zero-CDP browser fallback, direct Gemini Live wiring with Live Only guard & Hybrid delegation guide, and Android 0.5.24.`,
+        `OmniDesk MCP v${OMNIDESK_VERSION} — Full Gemini 4 Live & Gemini Live 1 capabilities across PC and Phone: chat history seeding, selectable Live Thinking depth, native Live Google Search grounding, Proactive Screen Watch Mode (Co-Pilot), custom ASR vocabulary, GoAway/SessionResumption zero-drop rotation, 85s keepalive, and Android 0.5.25.`,
       releaseUrl: `${OMNIDESK_REPO_URL}/releases`,
       checkedAt: null,
       error: null,

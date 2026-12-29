@@ -817,11 +817,20 @@ export default function DesktopConsoleApp() {
     void (screen ? voice.toggleLiveScreen() : voice.toggleLiveVoice());
   };
   const liveOnly = bootstrap.settings.voice.liveAutoDelegate === false;
+  const watchMode = Boolean(bootstrap.settings.voice.liveProactiveVideo);
   const handleSetLiveOnly = async (enabled: boolean) => {
     await handleSaveSettings({
       voice: {
         ...bootstrap.settings.voice,
         liveAutoDelegate: !enabled,
+      },
+    });
+  };
+  const handleToggleWatchMode = async () => {
+    await handleSaveSettings({
+      voice: {
+        ...bootstrap.settings.voice,
+        liveProactiveVideo: !watchMode,
       },
     });
   };
@@ -832,6 +841,7 @@ export default function DesktopConsoleApp() {
     noVision: visionDisabled,
     outputMuted: voice.outputMuted,
     liveOnly,
+    watchMode,
     voicePending: localAsrEnabled
       ? voice.localVoiceTranscribing
       : voice.liveActive && !voice.voiceReady,
@@ -841,6 +851,7 @@ export default function DesktopConsoleApp() {
     toggleScreen: () => toggleLive(true),
     toggleOutputMute: voice.toggleOutputMute,
     toggleLiveOnly: () => void handleSetLiveOnly(!liveOnly),
+    toggleWatchMode: () => void handleToggleWatchMode(),
     setup: googleConfigured ? null : liveSetup,
     dismiss: () => setLiveSetup(null),
     openSettings: () => {

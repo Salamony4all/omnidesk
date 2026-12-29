@@ -1,3 +1,15 @@
+## OmniDesk MCP v2.0.25
+
+### Full Gemini 4 Live & Gemini Live 1 Capabilities (PC & Standalone Phone) and Android 0.5.25
+
+- **`gemini-4-live` Chat ↔ Voice history seeding & mid-session `text_turn`:** Seeds recent chat turns and rolling memory on connect via `sendClientContent({ turns, turnComplete: false })` and forwards mid-session `text_turn` updates (`gemini-live-1` receives a concise recent-session summary in system instructions).
+- **Selectable Live Thinking Depth (`Minimal` / `Low` / `Medium` / `High`):** Defaults to `Minimal` for `<1s` fast native audio while letting `Low` / `Medium` / `High` enable real reasoning inside `Live Only` across PC (`Settings → Voice`) and standalone Phone (`AI` tab). Uses uppercase `thinkingLevel`, omits `FunctionResponse.scheduling` while thinking is enabled, and flushes transcripts on `interactionStatus === "IDLE"` after appending `outputTranscription.text` to avoid `1007` rejections.
+- **Native Live Google Search grounding:** Passes `tools: [{ functionDeclarations }, { googleSearch: {} }]` so live voice answers current web facts, docs, weather, and prices alongside PC/Phone tools.
+- **Proactive Screen Watch Mode (Co-Pilot):** Adds a compact `Watch` pill beside `Screen on` in the PC Control Strip (visible only when Screen is on), plus settings toggles in **Settings → Voice** and the standalone Phone `AI` tab, enabling `proactiveVideo: true` + `TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO`.
+- **Custom app/action ASR vocabulary & zero-drop Live sessions:** Feeds pinned taskbar/desktop apps and saved automation phrases into `inputAudioTranscription.customVocabulary`, rotates transparently on `GoAway` using `SessionResumptionConfig` handles without dropping the client, retries once with `minimalFallback` on `1007`/`INVALID_ARGUMENT`, and sends an 85s silent PCM keepalive so long calls stay alive past Google's 120s media timeout.
+- **Updater feed & Android 0.5.25 APKs:** `latest.yml` names `OmniDesk-MCP-Setup-2.0.25.exe`, and the release attaches `OmniDeskPhone-0.5.25-omni-release.apk` and `OmniDeskPhone-0.5.25-omni-debug.apk`.
+
+### Included from v2.0.24
 ## OmniDesk MCP v2.0.24
 
 ### Natural Unrestricted PC/Phone Control, Live Taskbar Awareness, Direct Gemini Live Wiring & Android 0.5.24

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, Download, ExternalLink, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react';
 import type {
   LiveScreenResolution,
+  LiveThinkingLevel,
   LocalAsrModelId,
   LocalAsrState,
   UpdateState,
@@ -83,6 +84,16 @@ export function SettingsView({
   );
   const [liveToolControl, setLiveToolControl] = useState(settings.voice.liveToolControl !== false);
   const [liveAutoDelegate, setLiveAutoDelegate] = useState(settings.voice.liveAutoDelegate !== false);
+  const [liveThinkingLevel, setLiveThinkingLevel] = useState<LiveThinkingLevel>(
+    settings.voice.liveThinkingLevel ?? 'minimal',
+  );
+  const [liveGoogleSearch, setLiveGoogleSearch] = useState(settings.voice.liveGoogleSearch !== false);
+  const [liveProactiveVideo, setLiveProactiveVideo] = useState(
+    Boolean(settings.voice.liveProactiveVideo),
+  );
+  const [liveHistorySeeding, setLiveHistorySeeding] = useState(
+    settings.voice.liveHistorySeeding !== false,
+  );
   const [liveOutputMuted, setLiveOutputMuted] = useState(Boolean(settings.voice.liveOutputMuted));
   const [localAsrEnabled, setLocalAsrEnabled] = useState(Boolean(settings.voice.localAsrEnabled));
   const [localAsrAutoExecute, setLocalAsrAutoExecute] = useState(
@@ -133,6 +144,10 @@ export function SettingsView({
     setLiveScreenEnabled(Boolean(settings.voice.liveScreenEnabled));
     setLiveToolControl(settings.voice.liveToolControl !== false);
     setLiveAutoDelegate(settings.voice.liveAutoDelegate !== false);
+    setLiveThinkingLevel(settings.voice.liveThinkingLevel ?? 'minimal');
+    setLiveGoogleSearch(settings.voice.liveGoogleSearch !== false);
+    setLiveProactiveVideo(Boolean(settings.voice.liveProactiveVideo));
+    setLiveHistorySeeding(settings.voice.liveHistorySeeding !== false);
     setLiveOutputMuted(Boolean(settings.voice.liveOutputMuted));
     setLocalAsrEnabled(Boolean(settings.voice.localAsrEnabled));
     setLocalAsrAutoExecute(settings.voice.localAsrAutoExecute !== false);
@@ -209,6 +224,10 @@ export function SettingsView({
         liveScreenEnabled,
         liveToolControl,
         liveAutoDelegate,
+        liveThinkingLevel,
+        liveGoogleSearch,
+        liveProactiveVideo,
+        liveHistorySeeding,
         liveOutputMuted,
         localAsrEnabled,
         localAsrAutoExecute,
@@ -840,6 +859,104 @@ export function SettingsView({
                         type="checkbox"
                         checked={!liveAutoDelegate}
                         onChange={(e) => setLiveAutoDelegate(!e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+
+                    <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <label
+                          htmlFor="voice-live-thinking-level"
+                          className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                        >
+                          Gemini Live Thinking Depth (gemini-4-live / gemini-live-1)
+                        </label>
+                        <p className="text-xs text-zinc-500 mt-0.5">
+                          Low/Medium/High unlock real background reasoning inside Live Only (tool scheduling is omitted automatically to avoid 1007 errors).
+                        </p>
+                      </div>
+                      <select
+                        id="voice-live-thinking-level"
+                        value={liveThinkingLevel}
+                        onChange={(e) =>
+                          setLiveThinkingLevel(e.target.value as LiveThinkingLevel)
+                        }
+                        className="bg-zinc-50 dark:bg-white/[0.04] border border-zinc-200 dark:border-white/[0.09] rounded-lg px-3 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 sm:w-64 shrink-0"
+                      >
+                        <option value="minimal" className="bg-white dark:bg-[#111114]">
+                          Minimal · Fastest &lt;1s (Default)
+                        </option>
+                        <option value="low" className="bg-white dark:bg-[#111114]">
+                          Low · Smart Direct Planning
+                        </option>
+                        <option value="medium" className="bg-white dark:bg-[#111114]">
+                          Medium · Balanced Reasoning
+                        </option>
+                        <option value="high" className="bg-white dark:bg-[#111114]">
+                          High · Deep Multi-Step Reasoning
+                        </option>
+                      </select>
+                    </div>
+
+                    <label
+                      htmlFor="voice-live-google-search"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Live Google Search Grounding
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Answers live web facts, news, weather, prices, and docs natively in voice without opening a browser.
+                        </p>
+                      </div>
+                      <input
+                        id="voice-live-google-search"
+                        type="checkbox"
+                        checked={liveGoogleSearch}
+                        onChange={(e) => setLiveGoogleSearch(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+
+                    <label
+                      htmlFor="voice-live-proactive-video"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Proactive Screen Watch Mode (Co-Pilot)
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Silently monitors Live Screen frames and speaks up proactively only when an error, completion, or meaningful change appears.
+                        </p>
+                      </div>
+                      <input
+                        id="voice-live-proactive-video"
+                        type="checkbox"
+                        checked={liveProactiveVideo}
+                        onChange={(e) => setLiveProactiveVideo(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+
+                    <label
+                      htmlFor="voice-live-history-seeding"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Sync Chat History into Live Voice (gemini-4-live)
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Seeds your recent chat turns when opening the mic so voice and text share one continuous memory.
+                        </p>
+                      </div>
+                      <input
+                        id="voice-live-history-seeding"
+                        type="checkbox"
+                        checked={liveHistorySeeding}
+                        onChange={(e) => setLiveHistorySeeding(e.target.checked)}
                         className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
                       />
                     </label>

@@ -364,7 +364,7 @@ test('resolveLiveSessionModel migrates legacy gemini-3.8-live and connects in fa
 
   assert.equal(supportsLiveThinkingConfig('gemini-4-live'), true);
   assert.equal(supportsLiveThinkingConfig('gemini-4-live-preview'), true);
-  assert.equal(supportsLiveThinkingConfig('gemini-live-1'), false);
+  assert.equal(supportsLiveThinkingConfig('gemini-live-1'), true);
   assert.equal(supportsLiveThinkingConfig('gemini-2.5-flash-native-audio-preview'), false);
 
   const capturedConfigs: Array<{ model: string; hasThinking: boolean }> = [];
@@ -1121,6 +1121,158 @@ test('Live Only mode omits delegation tools when requested and blocks unprompted
   assert.equal(delResp?.response?.ok, false);
   assert.equal(delResp?.response?.liveOnly, true);
   assert.ok(sent.some((m) => m.type === 'tool_status' && m.label === 'Live Only: direct mode'));
+});
+
+test('gemini-4-live unlocks history seeding, thinkingLevel without scheduling, googleSearch, proactiveVideo, and GoAway resumption', async (t) => {
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+  const sentClient: Array<Record<string, unknown>> = [];
+  const connectCalls: Array<{
+    config: Record<string, unknown>;
+    onmessage: (m: LiveServerMessage) => void;
+    close: () => void;
+    seedCalls: Array<Record<string, unknown>>;
+    toolResponses: Array<{ functionResponses?: Array<Record<string, unknown>> }>;
+  }> = [];
+
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    send(data: string) {
+      sentClient.push(JSON.parse(data));
+    },
+    close() {
+      this.readyState = 3;
+      socket.emit('close');
+    },
+  });
+  t.after(() => socket.close());
+
+  const transcripts: string[] = [];
+  const runtime = {
+    arbiter,
+    sessionStore: {
+      prepareModelContext: () => ({
+        history: [
+          { role: 'user' as const, text: 'Remember project code alpha-7' },
+          { role: 'assistant' as const, text: 'Got it, project code is alpha-7.' },
+        ],
+        memoryBlock: 'Earlier summary: user prefers Brave.',
+      }),
+    },
+    getSettings: () => ({
+      voice: {
+        liveModel: 'gemini-4-live',
+        idleTimeoutSec: 60,
+        liveToolControl: true,
+        liveAutoDelegate: false,
+        liveThinkingLevel: 'low',
+        liveGoogleSearch: true,
+        liveProactiveVideo: true,
+        liveHistorySeeding: true,
+      },
+      customAutomations: [{ id: 'a1', name: 'Open YT Music', enabled: true, triggers: ['play yt'], steps: [] }],
+    }),
+    windowsDriver: {
+      getRuntimeMode: () => 'windows-host',
+      hasNativeCaptureProvider: () => false,
+      getQuickPinnedAndDesktopApps: () => ['Antigravity IDE', 'Spotify'],
+    },
+    pushSystemMessage() {},
+    pushVoiceTranscript(from: string, text: string) {
+      transcripts.push(`${from}:${text}`);
+    },
+    executeTool: async () => ({ ok: true }),
+  } as unknown as OmniDeskRuntime;
+
+  const ai = {
+    live: {
+      connect: async ({ config, callbacks }: any) => {
+        const record = {
+          config,
+          onmessage: callbacks.onmessage,
+          close() {
+            callbacks.onclose?.();
+          },
+          seedCalls: [] as Array<Record<string, unknown>>,
+          toolResponses: [] as Array<{ functionResponses?: Array<Record<string, unknown>> }>,
+        };
+        connectCalls.push(record);
+        return {
+          close: () => record.close(),
+          sendClientContent: (payload: Record<string, unknown>) => record.seedCalls.push(payload),
+          sendToolResponse: (resp: { functionResponses?: Array<Record<string, unknown>> }) =>
+            record.toolResponses.push(resp),
+          sendRealtimeInput() {},
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai);
+  socket.emit('message', JSON.stringify({ type: 'voice', enabled: true }));
+
+  assert.equal(connectCalls.length, 1);
+  const cfg = connectCalls[0].config;
+  assert.deepEqual(cfg.thinkingConfig, { thinkingLevel: 'LOW' });
+  assert.deepEqual(cfg.proactivity, { proactiveAudio: true, proactiveVideo: true });
+  assert.equal(
+    (cfg.realtimeInputConfig as Record<string, unknown>)?.turnCoverage,
+    'TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO',
+  );
+  const tools = cfg.tools as Array<Record<string, unknown>>;
+  assert.ok(Array.isArray(tools[0].functionDeclarations));
+  assert.deepEqual(tools[1], { googleSearch: {} });
+  const vocab = (cfg.inputAudioTranscription as { customVocabulary?: string[] })?.customVocabulary ?? [];
+  assert.ok(vocab.includes('OmniDesk') && vocab.includes('Antigravity IDE') && vocab.includes('Open YT Music'));
+
+  // History seeded cleanly on gemini-4-live
+  assert.equal(connectCalls[0].seedCalls.length, 1);
+  assert.equal(connectCalls[0].seedCalls[0].turnComplete, false);
+  const seedTurns = connectCalls[0].seedCalls[0].turns as Array<{ role: string; parts: Array<{ text: string }> }>;
+  assert.equal(seedTurns[0].role, 'user');
+  assert.match(seedTurns[0].parts[0].text, /alpha-7/);
+  assert.equal(seedTurns[1].role, 'model');
+
+  // Tool response omits `scheduling` under thinkingLevel='LOW'
+  connectCalls[0].onmessage({
+    toolCall: {
+      functionCalls: [{ id: 'tc_1', name: 'desktop_action', args: { action: 'list_apps' } }],
+    },
+  } as unknown as LiveServerMessage);
+  await new Promise((r) => setTimeout(r, 25));
+  const fr = connectCalls[0].toolResponses[0]?.functionResponses?.[0];
+  assert.equal(fr?.id, 'tc_1');
+  assert.equal('scheduling' in (fr ?? {}), false);
+
+  // Under thinking, wait for interactionStatus === 'IDLE' rather than intermediate turnComplete
+  connectCalls[0].onmessage({
+    serverContent: {
+      interactionStatus: 'IN_PROGRESS',
+      outputTranscription: { text: 'Thinking… ' },
+      turnComplete: true,
+    },
+  } as unknown as LiveServerMessage);
+  assert.equal(transcripts.length, 0);
+  connectCalls[0].onmessage({
+    serverContent: {
+      interactionStatus: 'IDLE',
+      outputTranscription: { text: 'Done.' },
+    },
+  } as unknown as LiveServerMessage);
+  assert.deepEqual(transcripts, ['assistant:Thinking… Done.']);
+
+  // GoAway rotates upstream using the latest resumable handle without closing client socket
+  connectCalls[0].onmessage({
+    sessionResumptionUpdate: { resumable: true, newHandle: 'handle_abc123' },
+  } as unknown as LiveServerMessage);
+  connectCalls[0].onmessage({
+    goAway: { timeLeft: '45s' },
+  } as unknown as LiveServerMessage);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(connectCalls.length, 2);
+  assert.deepEqual(connectCalls[1].config.sessionResumption, { handle: 'handle_abc123' });
+  assert.equal(socket.readyState, 1);
+  assert.ok(sentClient.some((m) => m.type === 'session_resumed' && m.timeLeft === '45s'));
 });
 
 

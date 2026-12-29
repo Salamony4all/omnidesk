@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { AudioLines, Monitor, ShieldCheck, Smartphone, Volume2, VolumeX, Zap } from 'lucide-react';
+import { AudioLines, Eye, Monitor, ShieldCheck, Smartphone, Volume2, VolumeX, Zap } from 'lucide-react';
 import type { ArbiterState, ControlTarget, ControlTargetState, SafetyPolicy } from '../../shared/types.ts';
 import { controlLabel } from '../../shared/control-status.ts';
 
@@ -11,12 +11,14 @@ export interface LiveControls {
   screen: boolean;
   outputMuted?: boolean;
   liveOnly?: boolean;
+  watchMode?: boolean;
   noVision: boolean;
   tools: boolean;
   toggleVoice: () => void;
   toggleScreen: () => void;
   toggleOutputMute?: () => void;
   toggleLiveOnly?: () => void;
+  toggleWatchMode?: () => void;
   setup: string | null;
   openSettings: () => void;
   dismiss: () => void;
@@ -259,6 +261,28 @@ export function ControlStrip({
             </span>
           </button>
         ))}
+        {live.screen && live.toggleWatchMode && !isLocalAsr && (
+          <button
+            type="button"
+            data-testid="control-strip-watch-toggle"
+            aria-pressed={Boolean(live.watchMode)}
+            title={
+              live.watchMode
+                ? 'Proactive Watch ON — Omni speaks up when something important changes on screen'
+                : 'Enable Proactive Watch (let Omni alert you when changes or errors appear on screen)'
+            }
+            onClick={live.toggleWatchMode}
+            className={
+              'inline-flex items-center gap-1 rounded-full px-2 py-1 font-medium transition-colors ' +
+              (live.watchMode
+                ? 'bg-violet-100/90 text-violet-800 dark:bg-violet-950/70 dark:text-violet-300'
+                : 'hover:bg-zinc-200/70 dark:hover:bg-white/[0.08]')
+            }
+          >
+            <Eye size={12} />
+            <span>Watch</span>
+          </button>
+        )}
         {live.toggleLiveOnly && !isLocalAsr && (
           <button
             type="button"

@@ -1,4 +1,5 @@
-import type { CustomAutomation } from '../../shared/types.ts';
+import type { CustomAutomation, LiveThinkingLevel } from '../../shared/types.ts';
+import { createSilentPcm16Base64 } from '../../shared/voice-audio.ts';
 import {
   buildStandalonePhoneToolDeclarations,
   buildStandaloneSystemInstruction,
@@ -10,6 +11,10 @@ import {
   stopLocalPhoneGesture,
   type StandaloneBridgeCaller,
 } from './standalone-phone-bridge.ts';
+
+const SILENT_KEEPALIVE_PCM16 = createSilentPcm16Base64(1600);
+const MEDIA_KEEPALIVE_CHECK_MS = 25_000;
+const MEDIA_KEEPALIVE_IDLE_MS = 85_000;
 
 export const GEMINI_LIVE_WS_ENDPOINT =
   'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
@@ -30,7 +35,35 @@ export type ParsedLiveServerMessage =
   | { type: 'toolCall'; calls: StandaloneLiveFunctionCall[] }
   | { type: 'toolCallCancellation'; ids: string[] }
   | { type: 'goAway'; timeLeft?: string }
+  | { type: 'sessionResumptionUpdate'; newHandle?: string; resumable?: boolean }
+  | { type: 'interactionStatus'; status: string }
   | { type: 'unknown' };
+
+function supportsStandaloneThinking(modelId: string): boolean {
+  const id = modelId.trim().toLowerCase();
+  return (
+    id === 'gemini-4-live' ||
+    id.startsWith('gemini-4-live-') ||
+    id === 'gemini-live-1' ||
+    id.startsWith('gemini-live-1-') ||
+    id.startsWith('gemini-3.8-live-extended-thinking') ||
+    id.startsWith('gemini-3.1-flash-live')
+  );
+}
+
+export function buildStandaloneLiveHistorySeedMessage(
+  turns: ReadonlyArray<{ role: 'user' | 'model'; text: string }>,
+): Record<string, unknown> {
+  return {
+    clientContent: {
+      turns: turns.map((t) => ({
+        role: t.role,
+        parts: [{ text: t.text }],
+      })),
+      turnComplete: false,
+    },
+  };
+}
 
 export function buildStandaloneLiveSetupMessage(options: {
   model: string;
@@ -39,56 +72,94 @@ export function buildStandaloneLiveSetupMessage(options: {
   voiceName?: string;
   liveOnly?: boolean;
   chatModel?: string;
+  thinkingLevel?: LiveThinkingLevel;
+  googleSearch?: boolean;
+  proactiveVideo?: boolean;
+  customVocabulary?: string[];
+  enableSessionResumption?: boolean;
+  resumptionHandle?: string;
+  recentSessionSummary?: string;
 }): Record<string, unknown> {
   const cleanModel = (options.model || 'gemini-4-live').replace(/^models\//, '').trim();
   const includeDelegation = options.liveOnly === false;
+  const activeThinkingLevel =
+    supportsStandaloneThinking(cleanModel) &&
+    (options.thinkingLevel === 'low' ||
+      options.thinkingLevel === 'medium' ||
+      options.thinkingLevel === 'high')
+      ? options.thinkingLevel.toUpperCase()
+      : null;
   const instructionText =
     options.systemInstruction ??
     buildStandaloneSystemInstruction(options.customAutomations ?? [], {
       liveVoice: true,
       liveOnly: options.liveOnly ?? true,
       workerModel: options.chatModel,
+      googleSearch: options.googleSearch,
+      proactiveVideo: options.proactiveVideo,
+      recentSessionSummary: options.recentSessionSummary,
     });
-  // Note: intentionally omit thinkingConfig to prevent WebSocket 1007 closes on native-audio models
-  return {
-    setup: {
-      model: `models/${cleanModel}`,
-      generationConfig: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: {
-              voiceName: options.voiceName || 'Aoede',
-            },
+  const tools: Array<Record<string, unknown>> = [
+    {
+      functionDeclarations: buildStandalonePhoneToolDeclarations({
+        nonBlocking: true,
+        includeDelegation,
+      }),
+    },
+  ];
+  if (options.googleSearch) {
+    tools.push({ googleSearch: {} });
+  }
+  const cleanVocab = (options.customVocabulary ?? [])
+    .map((v) => v.trim())
+    .filter((v) => v.length >= 2 && v.length <= 40)
+    .slice(0, 50);
+  const setup: Record<string, unknown> = {
+    model: `models/${cleanModel}`,
+    generationConfig: {
+      responseModalities: ['AUDIO'],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName: options.voiceName || 'Aoede',
           },
         },
       },
-      realtimeInputConfig: {
-        automaticActivityDetection: {
-          startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
-          endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-          prefixPaddingMs: 300,
-          silenceDurationMs: 1100,
-        },
-      },
-      contextWindowCompression: {
-        slidingWindow: {},
-      },
-      systemInstruction: {
-        parts: [{ text: instructionText }],
-      },
-      inputAudioTranscription: {},
-      outputAudioTranscription: {},
-      tools: [
-        {
-          functionDeclarations: buildStandalonePhoneToolDeclarations({
-            nonBlocking: true,
-            includeDelegation,
-          }),
-        },
-      ],
+      ...(activeThinkingLevel ? { thinkingConfig: { thinkingLevel: activeThinkingLevel } } : {}),
     },
+    realtimeInputConfig: {
+      automaticActivityDetection: {
+        startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
+        endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
+        prefixPaddingMs: 300,
+        silenceDurationMs: 1100,
+      },
+      ...(options.proactiveVideo
+        ? { turnCoverage: 'TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO' }
+        : {}),
+    },
+    contextWindowCompression: {
+      slidingWindow: {},
+    },
+    ...(options.proactiveVideo
+      ? { proactivity: { proactiveAudio: true, proactiveVideo: true } }
+      : {}),
+    ...(options.enableSessionResumption || options.resumptionHandle
+      ? {
+          sessionResumption: options.resumptionHandle
+            ? { handle: options.resumptionHandle }
+            : {},
+        }
+      : {}),
+    systemInstruction: {
+      parts: [{ text: instructionText }],
+    },
+    inputAudioTranscription:
+      cleanVocab.length > 0 ? { customVocabulary: cleanVocab } : {},
+    outputAudioTranscription: {},
+    tools,
   };
+  return { setup };
 }
 
 export function buildStandaloneLiveAudioMessage(base64Pcm16: string): Record<string, unknown> {
@@ -123,13 +194,14 @@ export function buildStandaloneLiveToolResponseMessage(
     response: Record<string, unknown>;
     scheduling?: 'WHEN_IDLE' | 'INTERRUPT' | 'SILENT';
   }>,
+  options?: { omitScheduling?: boolean },
 ): Record<string, unknown> {
   return {
     toolResponse: {
       functionResponses: responses.map((r) => ({
         ...(r.id ? { id: r.id } : {}),
         name: r.name,
-        scheduling: r.scheduling ?? 'WHEN_IDLE',
+        ...(options?.omitScheduling ? {} : { scheduling: r.scheduling ?? 'WHEN_IDLE' }),
         response: r.response,
       })),
     },
@@ -153,6 +225,15 @@ export function parseStandaloneLiveServerMessages(rawText: string): ParsedLiveSe
   if (msg.goAway && typeof msg.goAway === 'object') {
     const ga = msg.goAway as { timeLeft?: string };
     out.push({ type: 'goAway', timeLeft: ga.timeLeft });
+  }
+
+  if (msg.sessionResumptionUpdate && typeof msg.sessionResumptionUpdate === 'object') {
+    const sru = msg.sessionResumptionUpdate as { newHandle?: unknown; resumable?: unknown };
+    out.push({
+      type: 'sessionResumptionUpdate',
+      newHandle: typeof sru.newHandle === 'string' ? sru.newHandle : undefined,
+      resumable: typeof sru.resumable === 'boolean' ? sru.resumable : undefined,
+    });
   }
 
   if (msg.toolCallCancellation && typeof msg.toolCallCancellation === 'object') {
@@ -186,6 +267,7 @@ export function parseStandaloneLiveServerMessages(rawText: string): ParsedLiveSe
     const sc = msg.serverContent as {
       interrupted?: boolean;
       turnComplete?: boolean;
+      interactionStatus?: string;
       inputTranscription?: { text?: string };
       outputTranscription?: { text?: string };
       modelTurn?: {
@@ -194,6 +276,9 @@ export function parseStandaloneLiveServerMessages(rawText: string): ParsedLiveSe
         }>;
       };
     };
+    if (sc.interactionStatus) {
+      out.push({ type: 'interactionStatus', status: String(sc.interactionStatus) });
+    }
     if (sc.interrupted) out.push({ type: 'interrupted' });
     if (sc.inputTranscription?.text) {
       out.push({ type: 'inputTranscript', text: sc.inputTranscription.text });
@@ -234,8 +319,18 @@ export class StandaloneGeminiLiveSession {
   private lastUserTranscript = '';
   private consecutiveActionFailures = 0;
   private readonly apiKey: string;
+  private readonly model: string;
   private chatModel: string;
   private liveOnly: boolean;
+  private thinkingLevel: LiveThinkingLevel;
+  private googleSearch: boolean;
+  private proactiveVideo: boolean;
+  private readonly history: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>;
+  private seededHistory = false;
+  private resumptionHandle: string | undefined;
+  private rotating = false;
+  private lastMediaSentAt = Date.now();
+  private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
   private readonly fetchImpl?: typeof fetch;
   private readonly callbacks: StandaloneGeminiLiveCallbacks;
   private customAutomations: readonly CustomAutomation[];
@@ -246,31 +341,95 @@ export class StandaloneGeminiLiveSession {
     model: string;
     chatModel?: string;
     liveOnly?: boolean;
+    thinkingLevel?: LiveThinkingLevel;
+    googleSearch?: boolean;
+    proactiveVideo?: boolean;
+    history?: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>;
     customAutomations: readonly CustomAutomation[];
     callbacks: StandaloneGeminiLiveCallbacks;
     caller?: StandaloneBridgeCaller;
     fetchImpl?: typeof fetch;
   }) {
     this.apiKey = options.apiKey.trim();
+    this.model = (options.model || 'gemini-4-live').replace(/^models\//, '').trim();
     this.chatModel = options.chatModel || 'gemini-2.5-flash';
     this.liveOnly = options.liveOnly !== false;
+    this.thinkingLevel = options.thinkingLevel ?? 'minimal';
+    this.googleSearch = options.googleSearch !== false;
+    this.proactiveVideo = Boolean(options.proactiveVideo);
+    this.history = options.history ?? [];
     this.fetchImpl = options.fetchImpl;
     this.callbacks = options.callbacks;
     this.customAutomations = options.customAutomations;
     this.caller = options.caller;
 
+    this.openSocket();
+    this.keepAliveTimer = setInterval(() => {
+      if (this.closed || !this.ready || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (Date.now() - this.lastMediaSentAt < MEDIA_KEEPALIVE_IDLE_MS) return;
+      this.lastMediaSentAt = Date.now();
+      try {
+        this.ws.send(JSON.stringify(buildStandaloneLiveAudioMessage(SILENT_KEEPALIVE_PCM16)));
+      } catch {
+        // ignore transient keepalive errors
+      }
+    }, MEDIA_KEEPALIVE_CHECK_MS);
+    (this.keepAliveTimer as { unref?: () => void }).unref?.();
+  }
+
+  private getCustomVocabulary(): string[] {
+    const out = new Set<string>(['OmniDesk', 'YouTube Music', 'WhatsApp', 'Telegram', 'Brave']);
+    for (const auto of this.customAutomations) {
+      if (!auto?.enabled) continue;
+      if (auto.name?.trim()) out.add(auto.name.trim());
+      for (const trig of auto.triggers ?? []) {
+        if (trig?.trim() && trig.trim().length <= 36) out.add(trig.trim());
+      }
+    }
+    return Array.from(out).slice(0, 50);
+  }
+
+  private isThinkingEnabled(): boolean {
+    return (
+      supportsStandaloneThinking(this.model) &&
+      (this.thinkingLevel === 'low' ||
+        this.thinkingLevel === 'medium' ||
+        this.thinkingLevel === 'high')
+    );
+  }
+
+  private openSocket(resumeHandle?: string): void {
     const url = `${GEMINI_LIVE_WS_ENDPOINT}?key=${encodeURIComponent(this.apiKey)}`;
     const ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
+    const prevWs = this.ws;
     this.ws = ws;
+    if (prevWs && prevWs !== ws && prevWs.readyState <= WebSocket.OPEN) {
+      try {
+        prevWs.close(1000, 'Rotating live session');
+      } catch {
+        // ignore
+      }
+    }
 
     ws.onopen = () => {
       if (this.closed || this.ws !== ws) return;
+      const summaryTail = this.history
+        .slice(-4)
+        .map((t) => `${t.role === 'assistant' ? 'Assistant' : 'User'}: ${t.text.slice(0, 120)}`)
+        .join(' | ');
       const setup = buildStandaloneLiveSetupMessage({
-        model: options.model,
-        customAutomations: options.customAutomations,
+        model: this.model,
+        customAutomations: this.customAutomations,
         liveOnly: this.liveOnly,
         chatModel: this.chatModel,
+        thinkingLevel: this.thinkingLevel,
+        googleSearch: this.googleSearch,
+        proactiveVideo: this.proactiveVideo,
+        customVocabulary: this.getCustomVocabulary(),
+        enableSessionResumption: true,
+        resumptionHandle: resumeHandle,
+        recentSessionSummary: summaryTail || undefined,
       });
       ws.send(JSON.stringify(setup));
     };
@@ -286,12 +445,24 @@ export class StandaloneGeminiLiveSession {
     };
 
     ws.onclose = (ev) => {
-      if (this.ws === ws) this.ws = null;
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.ready = false;
       if (this.closed) return;
       this.closed = true;
       this.callbacks.onClose(ev.code, ev.reason || '');
     };
+  }
+
+  private reconnectWithResumption(): void {
+    if (this.closed || this.rotating) return;
+    this.rotating = true;
+    this.ready = false;
+    try {
+      this.openSocket(this.resumptionHandle);
+    } finally {
+      this.rotating = false;
+    }
   }
 
   private async handleIncoming(raw: unknown): Promise<void> {
@@ -310,8 +481,40 @@ export class StandaloneGeminiLiveSession {
       switch (ev.type) {
         case 'setupComplete':
           this.ready = true;
+          this.lastMediaSentAt = Date.now();
+          if (
+            !this.seededHistory &&
+            !this.resumptionHandle &&
+            this.model.toLowerCase().startsWith('gemini-4-live') &&
+            this.history.length > 0 &&
+            this.ws?.readyState === WebSocket.OPEN
+          ) {
+            this.seededHistory = true;
+            const turns = this.history
+              .filter((t) => t.text.trim())
+              .slice(-8)
+              .map((t) => ({
+                role: (t.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
+                text: t.text.trim().slice(0, 600),
+              }));
+            if (turns.length > 0 && turns[0].role !== 'user') {
+              turns.unshift({ role: 'user', text: '[Continuing previous chat session]' });
+            }
+            if (turns.length > 0) {
+              try {
+                this.ws.send(JSON.stringify(buildStandaloneLiveHistorySeedMessage(turns)));
+              } catch {
+                // ignore optional seeding errors
+              }
+            }
+          }
           this.callbacks.onReady();
           this.flushPendingAudio();
+          break;
+        case 'sessionResumptionUpdate':
+          if (ev.resumable && ev.newHandle) {
+            this.resumptionHandle = ev.newHandle;
+          }
           break;
         case 'audio':
           this.callbacks.onAudio(ev.data);
@@ -340,7 +543,7 @@ export class StandaloneGeminiLiveSession {
           void this.handleToolCalls(ev.calls);
           break;
         case 'goAway':
-          this.callbacks.onError('Live voice session expiring — reconnecting…');
+          this.reconnectWithResumption();
           break;
         default:
           break;
@@ -467,7 +670,13 @@ export class StandaloneGeminiLiveSession {
         }
       }
       if (!this.closed && !controller.signal.aborted && this.ws?.readyState === WebSocket.OPEN && responses.length > 0) {
-        this.ws.send(JSON.stringify(buildStandaloneLiveToolResponseMessage(responses)));
+        this.ws.send(
+          JSON.stringify(
+            buildStandaloneLiveToolResponseMessage(responses, {
+              omitScheduling: this.isThinkingEnabled(),
+            }),
+          ),
+        );
       }
     } finally {
       if (this.activeToolAbort === controller) {
@@ -487,6 +696,9 @@ export class StandaloneGeminiLiveSession {
   updateConfig(next: {
     chatModel?: string;
     liveOnly?: boolean;
+    thinkingLevel?: LiveThinkingLevel;
+    googleSearch?: boolean;
+    proactiveVideo?: boolean;
     customAutomations?: readonly CustomAutomation[];
   }): void {
     if (typeof next.chatModel === 'string' && next.chatModel.trim()) {
@@ -494,6 +706,15 @@ export class StandaloneGeminiLiveSession {
     }
     if (typeof next.liveOnly === 'boolean') {
       this.liveOnly = next.liveOnly;
+    }
+    if (next.thinkingLevel) {
+      this.thinkingLevel = next.thinkingLevel;
+    }
+    if (typeof next.googleSearch === 'boolean') {
+      this.googleSearch = next.googleSearch;
+    }
+    if (typeof next.proactiveVideo === 'boolean') {
+      this.proactiveVideo = next.proactiveVideo;
     }
     if (next.customAutomations) {
       this.customAutomations = next.customAutomations;
@@ -511,6 +732,7 @@ export class StandaloneGeminiLiveSession {
       if (this.pendingAudio.length > 12) this.pendingAudio.shift();
       return;
     }
+    this.lastMediaSentAt = Date.now();
     this.ws.send(JSON.stringify(buildStandaloneLiveAudioMessage(base64Pcm16)));
   }
 
@@ -519,6 +741,10 @@ export class StandaloneGeminiLiveSession {
     this.closed = true;
     this.ready = false;
     this.pendingAudio = [];
+    if (this.keepAliveTimer) {
+      clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+    }
     if (this.activeToolAbort) {
       this.activeToolAbort.abort();
       this.activeToolAbort = null;

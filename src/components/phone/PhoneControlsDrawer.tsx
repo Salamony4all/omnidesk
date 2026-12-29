@@ -27,6 +27,7 @@ import type {
   ControlTarget,
   CustomAutomation,
   InstalledBrowserOption,
+  LiveThinkingLevel,
   MediaControlAction,
 } from '../../../shared/types.ts';
 import { maskApiKey } from '../../lib/standalone-storage.ts';
@@ -88,6 +89,12 @@ export interface PhoneControlsDrawerProps {
   standaloneKeyBusy?: boolean;
   standaloneKeyFeedback?: string | null;
   onSaveStandaloneApiKey?: (key: string) => Promise<void>;
+  standaloneThinkingLevel?: LiveThinkingLevel;
+  onChangeStandaloneThinkingLevel?: (level: LiveThinkingLevel) => void;
+  standaloneGoogleSearch?: boolean;
+  onToggleStandaloneGoogleSearch?: (next: boolean) => void;
+  standaloneProactiveVideo?: boolean;
+  onToggleStandaloneProactiveVideo?: (next: boolean) => void;
   onConnectPc?: () => void;
   canClearChat?: boolean;
   onClearChat?: () => void;
@@ -139,6 +146,12 @@ export function PhoneControlsDrawer({
   standaloneKeyBusy = false,
   standaloneKeyFeedback = null,
   onSaveStandaloneApiKey,
+  standaloneThinkingLevel = 'minimal',
+  onChangeStandaloneThinkingLevel,
+  standaloneGoogleSearch = true,
+  onToggleStandaloneGoogleSearch,
+  standaloneProactiveVideo = false,
+  onToggleStandaloneProactiveVideo,
   onConnectPc,
   canClearChat = false,
   onClearChat,
@@ -454,6 +467,60 @@ export function PhoneControlsDrawer({
               className="w-4 h-4 accent-sky-600 shrink-0"
             />
           </label>
+
+          {standaloneMode && (
+            <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] px-3 py-2 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="standalone-live-thinking"
+                  className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
+                >
+                  Live Thinking
+                </label>
+                <select
+                  id="standalone-live-thinking"
+                  value={standaloneThinkingLevel}
+                  onChange={(e) =>
+                    onChangeStandaloneThinkingLevel?.(e.target.value as LiveThinkingLevel)
+                  }
+                  className="rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#0B0B0D] px-2 py-1 text-[11px] text-zinc-900 dark:text-zinc-100"
+                >
+                  <option value="minimal">Minimal (&lt;1s)</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                </select>
+              </div>
+              <div className="flex items-center justify-between gap-3 pt-1 border-t border-zinc-100 dark:border-white/[0.06]">
+                <label
+                  htmlFor="standalone-live-search"
+                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                >
+                  <input
+                    id="standalone-live-search"
+                    type="checkbox"
+                    checked={standaloneGoogleSearch}
+                    onChange={(e) => onToggleStandaloneGoogleSearch?.(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-sky-600"
+                  />
+                  Live Web Search
+                </label>
+                <label
+                  htmlFor="standalone-live-watch"
+                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                >
+                  <input
+                    id="standalone-live-watch"
+                    type="checkbox"
+                    checked={standaloneProactiveVideo}
+                    onChange={(e) => onToggleStandaloneProactiveVideo?.(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-violet-600"
+                  />
+                  Proactive Watch
+                </label>
+              </div>
+            </div>
+          )}
 
           {/* 2. Agent Model selector + collapsible list */}
           <button

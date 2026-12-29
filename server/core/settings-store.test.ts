@@ -48,9 +48,28 @@ test('SettingsStore persists liveAutoDelegate and sanitizes customAutomations', 
 
     const reloaded = new SettingsStore(dir).get();
     assert.equal(reloaded.voice.liveAutoDelegate, false);
+    assert.equal(reloaded.voice.liveThinkingLevel, 'minimal');
+    assert.equal(reloaded.voice.liveGoogleSearch, true);
+    assert.equal(reloaded.voice.liveProactiveVideo, false);
+    assert.equal(reloaded.voice.liveHistorySeeding, true);
     assert.equal(reloaded.customAutomations?.length, 1);
     assert.deepEqual(reloaded.customAutomations?.[0].triggers, ['play music']);
     assert.equal(reloaded.customAutomations?.[0].steps[0].browser, 'brave');
+
+    store.update({
+      voice: {
+        ...reloaded.voice,
+        liveThinkingLevel: 'high',
+        liveGoogleSearch: false,
+        liveProactiveVideo: true,
+        liveHistorySeeding: false,
+      },
+    });
+    const reloadedAdvanced = new SettingsStore(dir).get();
+    assert.equal(reloadedAdvanced.voice.liveThinkingLevel, 'high');
+    assert.equal(reloadedAdvanced.voice.liveGoogleSearch, false);
+    assert.equal(reloadedAdvanced.voice.liveProactiveVideo, true);
+    assert.equal(reloadedAdvanced.voice.liveHistorySeeding, false);
 
     // Partial update without customAutomations preserves existing automations
     store.update({ maxSteps: 25 });

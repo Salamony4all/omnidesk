@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ControlTarget, ControlTargetState, CustomAutomation } from '../../shared/types.ts';
+import type {
+  ControlTarget,
+  ControlTargetState,
+  CustomAutomation,
+  LiveThinkingLevel,
+} from '../../shared/types.ts';
 import {
   computeSpeechRms,
   createSilentPcm16Base64,
@@ -21,6 +26,10 @@ export interface StandaloneLiveVoiceOptions {
   liveModel: string;
   chatModel?: string;
   liveOnly?: boolean;
+  thinkingLevel?: LiveThinkingLevel;
+  googleSearch?: boolean;
+  proactiveVideo?: boolean;
+  history?: Array<{ role: 'user' | 'assistant'; text: string }>;
   customAutomations: CustomAutomation[];
   onTranscriptMessage?: (role: 'user' | 'assistant', text: string) => void;
   onToolMessage?: (name: string, status: 'completed' | 'error', text: string) => void;
@@ -593,6 +602,10 @@ export function usePhoneLiveVoice({
           model: saOpts.liveModel || 'gemini-4-live',
           chatModel: saOpts.chatModel,
           liveOnly: saOpts.liveOnly,
+          thinkingLevel: saOpts.thinkingLevel,
+          googleSearch: saOpts.googleSearch,
+          proactiveVideo: saOpts.proactiveVideo,
+          history: saOpts.history,
           customAutomations: saOpts.customAutomations,
           callbacks: {
             onReady: () => {
@@ -859,9 +872,20 @@ export function usePhoneLiveVoice({
     standaloneSessionRef.current?.updateConfig({
       chatModel: standalone.chatModel,
       liveOnly: standalone.liveOnly,
+      thinkingLevel: standalone.thinkingLevel,
+      googleSearch: standalone.googleSearch,
+      proactiveVideo: standalone.proactiveVideo,
       customAutomations: standalone.customAutomations,
     });
-  }, [standalone?.enabled, standalone?.chatModel, standalone?.liveOnly, standalone?.customAutomations]);
+  }, [
+    standalone?.enabled,
+    standalone?.chatModel,
+    standalone?.liveOnly,
+    standalone?.thinkingLevel,
+    standalone?.googleSearch,
+    standalone?.proactiveVideo,
+    standalone?.customAutomations,
+  ]);
 
   useEffect(() => {
     pushNativeVoiceState(active, connecting, aiMuted, activeTarget, toolHint, transcript);
