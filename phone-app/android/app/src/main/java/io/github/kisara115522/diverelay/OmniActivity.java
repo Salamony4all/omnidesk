@@ -1177,6 +1177,48 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         chatWebView.addJavascriptInterface(new PhoneLiveNativeJs(), "OmniPhoneLiveNative");
     }
 
+    /**
+     * Per Android's WebView contract, once onRenderProcessGone fires the WebView instance is
+     * permanently dead and must be detached, destroyed, and replaced with a fresh WebView.
+     */
+    private boolean recreateChatWebView() {
+        if (isFinishing() || isDestroyed()) return false;
+        WebView oldView = chatWebView;
+        if (oldView == null) return false;
+        ViewGroup parent = oldView.getParent() instanceof ViewGroup
+                ? (ViewGroup) oldView.getParent()
+                : null;
+        if (parent == null) return false;
+        int index = parent.indexOfChild(oldView);
+        ViewGroup.LayoutParams lp = oldView.getLayoutParams();
+        int visibility = oldView.getVisibility();
+        int viewId = oldView.getId();
+        try {
+            oldView.setWebViewClient(new WebViewClient());
+            oldView.setWebChromeClient(null);
+            parent.removeView(oldView);
+            oldView.destroy();
+        } catch (Throwable ignored) {
+        }
+        webInterfacesAttached = false;
+        chatWebLoaded = false;
+        WebView fresh = new WebView(this);
+        fresh.setId(viewId);
+        fresh.setVisibility(visibility);
+        if (lp != null) {
+            fresh.setLayoutParams(lp);
+        }
+        if (index >= 0 && index <= parent.getChildCount()) {
+            parent.addView(fresh, index);
+        } else {
+            parent.addView(fresh);
+        }
+        chatWebView = fresh;
+        configureChatWebView(chatWebView);
+        attachWebInterfacesOnce();
+        return true;
+    }
+
     private void loadStandaloneWeb() {
         if (chatWebView == null) return;
         standaloneMode = true;
@@ -1220,16 +1262,12 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             }
             @Override
             public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
-                Log.w(TAG, "Standalone WebView renderer gone; recovering cleanly without killing process");
+                Log.w(TAG, "Standalone WebView renderer gone; recreating WebView cleanly without killing process");
                 cancelMountWatchdogs();
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
-                    if (view != null) {
-                        try {
-                            view.clearCache(true);
-                            view.loadUrl(standaloneUrlWithVersion());
-                        } catch (Throwable ignored) {
-                        }
+                    if (recreateChatWebView()) {
+                        loadStandaloneWeb();
                     }
                 });
                 return true;
@@ -1408,17 +1446,15 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
             @Override
             public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
-                Log.w(TAG, "Paired WebView renderer gone; falling back safely without killing process");
+                Log.w(TAG, "Paired WebView renderer gone; recreating WebView cleanly without killing process");
                 cancelMountWatchdogs();
                 runOnUiThread(() -> {
                     if (isFinishing() || isDestroyed()) return;
+                    if (!recreateChatWebView()) return;
                     if (hasBundledStandaloneWeb()) {
                         showStandaloneChatMode(false);
-                    } else if (baseUrl != null) {
-                        try {
-                            view.loadUrl(pairedRemoteUrlWithVersion(baseUrl));
-                        } catch (Throwable ignored) {
-                        }
+                    } else if (baseUrl != null && token != null) {
+                        loadChatWeb();
                     }
                 });
                 return true;
@@ -1627,6 +1663,33 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                     }
                 }
             });
+        }
+
+        @android.webkit.JavascriptInterface
+        public void onTaskOverlayState(
+                final String model,
+                final String caption,
+                final boolean running,
+                final String targetName) {
+            runOnUiThread(() -> {
+                String cleanTarget = "pc".equalsIgnoreCase(targetName) ? "pc" : "phone";
+                if (model != null && !model.trim().isEmpty()) {
+                    AutoControlService.updateOverlayModel(model.trim());
+                }
+                if (caption != null && !caption.trim().isEmpty()) {
+                    AutoControlService.updateExecutionOverlay(
+                            cleanTarget,
+                            caption.trim(),
+                            running,
+                            activityResumed,
+                            model == null ? "" : model.trim());
+                }
+            });
+        }
+
+        @android.webkit.JavascriptInterface
+        public boolean returnToApp() {
+            return AutoControlService.returnToOmniApp(OmniActivity.this);
         }
     }
 
@@ -2262,6 +2325,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     private void configureChatWebView(WebView view) {
         if (view == null) return;
+        view.setBackgroundColor(Color.parseColor("#09090B"));
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -3017,8 +3081,31 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         refreshClipboardPairButton();
         requestOnceListen();
         checkPhoneUpdate();
+        if (chatMode && chatWebView != null) {
+            try {
+                chatWebView.onResume();
+                chatWebView.resumeTimers();
+            } catch (Throwable ignored) {
+            }
+        }
         if (chatMode && chatWebLoaded) {
             evalWebLive("window.omnideskOnNativeResume && window.omnideskOnNativeResume()");
+        }
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_UI_HIDDEN
+                && !activityResumed
+                && !webLiveSessionActive
+                && !webLiveConnecting
+                && chatWebView != null) {
+            try {
+                chatWebView.onPause();
+                chatWebView.pauseTimers();
+            } catch (Throwable ignored) {
+            }
         }
     }
 

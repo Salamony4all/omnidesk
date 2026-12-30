@@ -11,6 +11,7 @@ import {
   Tray,
   globalShortcut,
   nativeImage,
+  nativeTheme,
   powerMonitor,
   safeStorage,
   screen,
@@ -32,9 +33,9 @@ const DESKTOP_APP_VERSION = (() => {
     const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
     return typeof parsed.version === 'string' && parsed.version.trim()
       ? parsed.version.trim()
-      : '2.0.23';
+      : '2.0.30';
   } catch {
-    return '2.0.23';
+    return '2.0.30';
   }
 })();
 
@@ -321,7 +322,16 @@ function showMainConsole(): void {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
+    overlayController?.setPillVisible(false);
   }
+}
+
+function hideMainConsoleToCapsule(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!mainWindow.isMinimized()) mainWindow.minimize();
+    mainWindow.hide();
+  }
+  overlayController?.setPillVisible(true);
 }
 
 async function cleanOlderDesktopCachesOnUpgrade(): Promise<void> {
@@ -361,8 +371,8 @@ function createMainWindow(startMinimized = false): void {
     height: 840,
     minWidth: 920,
     minHeight: 620,
-    show: !startMinimized,
-    backgroundColor: '#FFFFFF',
+    show: false,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#09090B' : '#FFFFFF',
     autoHideMenuBar: true,
     icon: loadAppIcon(windowIconPath),
     title: 'OmniDesk MCP',
@@ -374,6 +384,17 @@ function createMainWindow(startMinimized = false): void {
     },
   });
   mainWindow.setMenuBarVisibility(false);
+
+  if (!startMinimized) {
+    let shown = false;
+    const revealOnce = () => {
+      if (shown || !mainWindow || mainWindow.isDestroyed()) return;
+      shown = true;
+      mainWindow.show();
+    };
+    mainWindow.once('ready-to-show', revealOnce);
+    setTimeout(revealOnce, 1500);
+  }
 
   let lastMainEscAt = 0;
   mainWindow.webContents.on('before-input-event', (_event, input) => {
@@ -451,18 +472,12 @@ function createMainWindow(startMinimized = false): void {
   // otherwise show it only while the full console is not on screen.
   // Debounce briefly so rapid focus/minimize/hide sequences hand off cleanly without flicker.
   let capsuleSyncTimer: ReturnType<typeof setTimeout> | null = null;
-  const isAnyTaskRunning = (): boolean => {
-    const st = embeddedServer?.runtime.arbiter.getState();
-    if (!st) return false;
-    if (st.activeController !== 'idle' || (st.activePhoneController ?? 'idle') !== 'idle') return true;
-    if (st.overlayState !== 'idle') return true;
-    return Boolean(embeddedServer?.runtime.getRecentActions?.(8)?.some((a) => a.status === 'running'));
-  };
   const syncCapsuleWithConsole = (consoleVisible: boolean) => {
     if (capsuleSyncTimer) clearTimeout(capsuleSyncTimer);
     capsuleSyncTimer = setTimeout(() => {
       capsuleSyncTimer = null;
-      overlayController?.setPillVisible(isAnyTaskRunning() || !consoleVisible);
+      // Strict mutual exclusivity: hide capsule whenever console is open, show when closed/minimized
+      overlayController?.setPillVisible(!consoleVisible);
     }, 45);
   };
   mainWindow.on('show', () => syncCapsuleWithConsole(true));
@@ -528,9 +543,10 @@ function buildTrayMenu(updateActions: TrayUpdateActions): Menu {
       click: () => showMainConsole(),
     },
     {
-      label: pillVisible ? 'Hide Floating Capsule' : 'Show Floating Capsule',
+      label: pillVisible ? 'Open Console (Hide Capsule)' : 'Switch to Floating Capsule',
       click: () => {
-        overlayController?.setPillVisible(!pillVisible);
+        if (pillVisible) showMainConsole();
+        else hideMainConsoleToCapsule();
       },
     },
     ...(state?.hardStopped
@@ -1080,6 +1096,13 @@ app.whenReady().then(async () => {
         recentActs.some((a) => a.status === 'running' && a.device !== 'phone');
       const isInAction = pcBusy || phoneBusy;
 
+      const lastLifecycle = embeddedServer?.runtime.getLastTaskLifecycle?.() ?? null;
+      const runningModel =
+        embeddedServer?.runtime.getRunningModelName?.() ||
+        publicProviders?.activeModel ||
+        settings?.geminiModel ||
+        'gemini-2.5-flash';
+
       overlayController.update({
         overlayState: state.overlayState,
         hardStopped: state.hardStopped,
@@ -1094,6 +1117,11 @@ app.whenReady().then(async () => {
         phoneReady: Boolean(phoneControlState?.ready),
         phoneBusy,
         coSupportCursor: settings?.coSupportCursor ?? true,
+        runningModel,
+        liveModel: settings?.voice?.liveModel || 'gemini-4-live',
+        liveOnly: Boolean(settings?.voice?.liveAutoDelegate === false),
+        taskPhase: isInAction ? 'running' : lastLifecycle?.phase ?? 'idle',
+        taskSummary: lastLifecycle?.summary ?? null,
         lastAiCursor: embeddedServer?.runtime.getLastAiCursor?.() ?? null,
         recentMessages: embeddedServer?.runtime.getRecentMessages?.(8) ?? [],
         recentActions: recentActs,
@@ -1128,17 +1156,16 @@ app.whenReady().then(async () => {
             }
           : undefined,
       });
-      if (isInAction && !overlayController.isPillVisible()) {
-        overlayController.setPillVisible(true);
-      } else if (
-        !isInAction &&
+      const consoleOpen = Boolean(
         mainWindow &&
-        !mainWindow.isDestroyed() &&
-        mainWindow.isVisible() &&
-        !mainWindow.isMinimized() &&
-        overlayController.isPillVisible()
-      ) {
+          !mainWindow.isDestroyed() &&
+          mainWindow.isVisible() &&
+          !mainWindow.isMinimized(),
+      );
+      if (consoleOpen && overlayController.isPillVisible()) {
         overlayController.setPillVisible(false);
+      } else if (!consoleOpen && !overlayController.isPillVisible()) {
+        overlayController.setPillVisible(true);
       }
     }
     if (tray) {
@@ -1190,22 +1217,16 @@ app.whenReady().then(async () => {
       ev?.type === 'actions' ||
       ev?.type === 'control_target' ||
       ev?.type === 'phone_control' ||
+      ev?.type === 'task_lifecycle' ||
       ev?.type === 'update'
     ) {
       syncOverlayAndTray();
     }
   });
   const transitionToCapsule = () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        // Minimize first so the window leaves the taskbar, then hide it. Checking
-        // isVisible() after minimize() is wrong: a minimized window can still
-        // report visible/minimized and skip hide(), leaving a tiny window behind.
-        if (!mainWindow.isMinimized()) mainWindow.minimize();
-        mainWindow.hide();
-      }
-      overlayController?.setPillVisible(true);
-      syncOverlayAndTray();
-    };
+    hideMainConsoleToCapsule();
+    syncOverlayAndTray();
+  };
   embeddedServer?.runtime.on('window_minimize_capsule', transitionToCapsule);
   embeddedServer?.runtime.on('window_auto_minimize_capsule', transitionToCapsule);
   embeddedServer?.runtime.on('window_expand_console', () => {

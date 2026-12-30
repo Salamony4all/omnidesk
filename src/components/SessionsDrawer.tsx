@@ -18,7 +18,10 @@ interface SessionsDrawerProps {
   activeSessionId: string;
   compacting: boolean;
   autoCompact: boolean;
+  freshSessionPerTask?: boolean;
   onToggleAutoCompact: (enabled: boolean) => Promise<void>;
+  onToggleFreshSessionPerTask?: (enabled: boolean) => Promise<void>;
+  onClearChat?: () => Promise<void>;
   onCreateSession: (title?: string) => Promise<void>;
   onSwitchSession: (id: string) => Promise<void>;
   onRenameSession: (id: string, title: string) => Promise<void>;
@@ -51,7 +54,10 @@ export function SessionsDrawer({
   activeSessionId,
   compacting,
   autoCompact,
+  freshSessionPerTask = true,
   onToggleAutoCompact,
+  onToggleFreshSessionPerTask,
+  onClearChat,
   onCreateSession,
   onSwitchSession,
   onRenameSession,
@@ -130,19 +136,34 @@ export function SessionsDrawer({
           </button>
         </div>
 
-        {/* New Session CTA */}
-        <div className="px-3 pt-3 pb-2 shrink-0">
+        {/* New Session + Clear Chat CTAs */}
+        <div className="px-3 pt-3 pb-2 shrink-0 flex items-center gap-2">
           <button
             type="button"
             data-testid="drawer-new-session-btn"
             onClick={async () => {
               await onCreateSession();
             }}
-            className="w-full h-8 px-3 rounded-lg border border-zinc-200/90 dark:border-white/[0.1] bg-zinc-50 hover:bg-zinc-100 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] text-xs font-medium text-zinc-800 dark:text-zinc-100 inline-flex items-center justify-center gap-1.5 transition-colors"
+            className="flex-1 h-8 px-3 rounded-lg border border-zinc-200/90 dark:border-white/[0.1] bg-zinc-50 hover:bg-zinc-100 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] text-xs font-medium text-zinc-800 dark:text-zinc-100 inline-flex items-center justify-center gap-1.5 transition-colors"
           >
             <Plus className="w-3.5 h-3.5" />
             New Session
           </button>
+          {onClearChat && (
+            <button
+              type="button"
+              data-testid="drawer-clear-chat-btn"
+              disabled={!activeSession || activeSession.messageCount === 0}
+              onClick={async () => {
+                await onClearChat();
+              }}
+              title="Clear chat history in active session"
+              className="h-8 px-2.5 rounded-lg border border-zinc-200/90 dark:border-white/[0.1] bg-white hover:bg-red-50 hover:border-red-200 hover:text-red-600 dark:bg-white/[0.03] dark:hover:bg-red-500/15 dark:hover:text-red-400 text-xs font-medium text-zinc-600 dark:text-zinc-300 inline-flex items-center justify-center gap-1 disabled:opacity-40 transition-colors shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Clear
+            </button>
+          )}
         </div>
 
         {/* Active Session Smart Context Card */}
@@ -215,6 +236,35 @@ export function SessionsDrawer({
                 {compacting ? 'Compacting...' : 'Compact'}
               </button>
             </div>
+
+            {onToggleFreshSessionPerTask && (
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-zinc-200/60 dark:border-white/[0.06]">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={freshSessionPerTask}
+                  data-testid="fresh-session-per-task-toggle"
+                  onClick={() => onToggleFreshSessionPerTask(!freshSessionPerTask)}
+                  title="Start each new task with clean model context so previous failed turns never bleed into new requests"
+                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-600 hover:text-zinc-950 dark:text-zinc-300 dark:hover:text-white transition-colors"
+                >
+                  <span
+                    className={`relative inline-flex h-3.5 w-6 items-center rounded-full transition-colors ${
+                      freshSessionPerTask
+                        ? 'bg-emerald-600 dark:bg-emerald-500'
+                        : 'bg-zinc-300 dark:bg-white/[0.16]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-2.5 w-2.5 rounded-full bg-white transition-transform ${
+                        freshSessionPerTask ? 'translate-x-3' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </span>
+                  <span>Fresh context per task</span>
+                </button>
+              </div>
+            )}
 
             <div className="text-[10px] text-zinc-400 dark:text-zinc-500">
               {autoCompact

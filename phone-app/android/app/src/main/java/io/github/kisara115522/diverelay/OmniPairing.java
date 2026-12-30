@@ -34,6 +34,11 @@ import okhttp3.Response;
 public final class OmniPairing {
     private static final String TAG = "OmniPairing";
     private static final String PREFS = "omni_paired";
+    private static final String FAST_FLAGS_PREFS = "omni_fast_flags";
+    private static final String KEY_FAST_AUTO_CONNECT_PC = "autoConnectPc";
+    private static final String KEY_FAST_INITIALIZED = "initialized";
+    private static volatile SharedPreferences cachedEncryptedPrefs;
+    private static final Object PREFS_LOCK = new Object();
     private static final String KEY_TOKEN = "token";
     private static final String KEY_BASE = "base";
     private static final String KEY_SESSION_CODE = "sessionCode";
@@ -191,16 +196,38 @@ public final class OmniPairing {
         }
     }
 
+    private static SharedPreferences fastPrefs(Context context) {
+        return context.getApplicationContext().getSharedPreferences(FAST_FLAGS_PREFS, Context.MODE_PRIVATE);
+    }
+
+    private static void syncFastAutoConnectFlag(Context context, boolean autoConnect) {
+        if (context == null) return;
+        try {
+            fastPrefs(context).edit()
+                    .putBoolean(KEY_FAST_AUTO_CONNECT_PC, autoConnect)
+                    .putBoolean(KEY_FAST_INITIALIZED, true)
+                    .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static SharedPreferences prefs(Context context) throws Exception {
-        MasterKey masterKey = new MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build();
-        return EncryptedSharedPreferences.create(
-                context,
-                PREFS,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM);
+        SharedPreferences existing = cachedEncryptedPrefs;
+        if (existing != null) return existing;
+        Context appCtx = context.getApplicationContext();
+        synchronized (PREFS_LOCK) {
+            if (cachedEncryptedPrefs != null) return cachedEncryptedPrefs;
+            MasterKey masterKey = new MasterKey.Builder(appCtx)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build();
+            cachedEncryptedPrefs = EncryptedSharedPreferences.create(
+                    appCtx,
+                    PREFS,
+                    masterKey,
+                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM);
+            return cachedEncryptedPrefs;
+        }
     }
 
     public static String token(Context context) {
@@ -388,13 +415,17 @@ public final class OmniPairing {
 
     public static void save(Context context, String baseUrl, String token, String sessionCode, String label) {
         try {
+            String normalizedBase = normalizeBase(baseUrl);
             prefs(context).edit()
-                    .putString(KEY_BASE, normalizeBase(baseUrl))
+                    .putString(KEY_BASE, normalizedBase)
                     .putString(KEY_TOKEN, token)
                     .putString(KEY_SESSION_CODE, sessionCode == null ? "" : sessionCode)
                     .putString(KEY_LABEL, label == null ? "" : label)
                     .putString(KEY_PREFERRED_MODE, MODE_PC)
                     .commit();
+            boolean hasCreds = token != null && !token.trim().isEmpty()
+                    && normalizedBase != null && !normalizedBase.trim().isEmpty();
+            syncFastAutoConnectFlag(context, hasCreds);
         } catch (Exception e) {
             Log.e(TAG, "token save failed", e);
         }
@@ -407,8 +438,10 @@ public final class OmniPairing {
             String t = p.getString(KEY_TOKEN, null);
             String b = p.getString(KEY_BASE, null);
             if (MODE_PC.equals(mode) && t != null && !t.trim().isEmpty() && b != null && !b.trim().isEmpty()) {
+                syncFastAutoConnectFlag(context, true);
                 return MODE_PC;
             }
+            syncFastAutoConnectFlag(context, false);
             return MODE_STANDALONE;
         } catch (Exception e) {
             return MODE_STANDALONE;
@@ -418,13 +451,26 @@ public final class OmniPairing {
     public static void setPreferredMode(Context context, String mode) {
         try {
             String normalized = MODE_PC.equalsIgnoreCase(mode) ? MODE_PC : MODE_STANDALONE;
-            prefs(context).edit().putString(KEY_PREFERRED_MODE, normalized).commit();
+            SharedPreferences p = prefs(context);
+            p.edit().putString(KEY_PREFERRED_MODE, normalized).commit();
+            boolean autoConnect = MODE_PC.equals(normalized)
+                    && p.getString(KEY_TOKEN, null) != null
+                    && p.getString(KEY_BASE, null) != null;
+            syncFastAutoConnectFlag(context, autoConnect);
         } catch (Exception e) {
             Log.w(TAG, "preferred mode save failed", e);
         }
     }
 
     public static boolean shouldAutoConnectPc(Context context) {
+        if (context == null) return false;
+        try {
+            SharedPreferences fast = fastPrefs(context);
+            if (fast.getBoolean(KEY_FAST_INITIALIZED, false)) {
+                return fast.getBoolean(KEY_FAST_AUTO_CONNECT_PC, false);
+            }
+        } catch (Throwable ignored) {
+        }
         return MODE_PC.equals(preferredMode(context));
     }
 
@@ -495,6 +541,7 @@ public final class OmniPairing {
                     .remove(KEY_ALT_BASES)
                     .putString(KEY_PREFERRED_MODE, MODE_STANDALONE)
                     .commit();
+            syncFastAutoConnectFlag(context, false);
         } catch (Exception e) {
             Log.e(TAG, "token clear failed", e);
         }

@@ -39,6 +39,48 @@
     </noscript>
     <script>
       (function () {
+        try {
+          var host = (window.location.hostname || '').toLowerCase();
+          var path = window.location.pathname || '';
+          var search = window.location.search || '';
+          var params = new URLSearchParams(search);
+          var isPhone =
+            host === 'omnidesk.local' ||
+            path === '/remote' ||
+            path.indexOf('/remote/') === 0 ||
+            params.get('remote') === '1' ||
+            params.get('standalone') === '1';
+          var saved = null;
+          try {
+            saved = window.localStorage.getItem(isPhone ? 'omnidesk_remote_theme' : 'omnidesk_theme');
+          } catch (_) {}
+          var isDark = isPhone
+            ? saved === 'dark' ||
+              (saved !== 'light' &&
+                window.matchMedia &&
+                window.matchMedia('(prefers-color-scheme: dark)').matches)
+            : saved === 'dark';
+          var root = document.documentElement;
+          root.classList.toggle('dark', isDark);
+          root.style.backgroundColor = isDark ? '#09090B' : '#FFFFFF';
+          root.style.color = isDark ? '#F4F4F5' : '#18181B';
+          if (!isPhone && typeof window.fetch === 'function') {
+            window.__OMNIDESK_BOOTSTRAP_PROMISE__ = window
+              .fetch('/api/bootstrap')
+              .then(function (res) {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.json();
+              })
+              .catch(function (err) {
+                window.__OMNIDESK_BOOTSTRAP_PROMISE__ = null;
+                throw err;
+              });
+          }
+        } catch (_) {}
+      })();
+    </script>
+    <script>
+      (function () {
         var RELOAD_KEY = 'omnidesk_chunk_reload_once';
         function purgeCachesAndSw() {
           try {
@@ -90,8 +132,11 @@
   </head>
   <body class="bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 antialiased selection:bg-zinc-900/10 dark:selection:bg-white/15">
     <div id="root">
-      <div style="min-height:100dvh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;font-size:12px;opacity:.7">
-        Loading OmniDesk…
+      <div style="min-height:100dvh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;font-size:13px;font-weight:500;letter-spacing:-0.01em;opacity:.75;user-select:none">
+        <span style="display:inline-flex;align-items:center;gap:8px">
+          <span style="width:8px;height:8px;border-radius:9999px;background:#10B981;display:inline-block"></span>
+          <span>OmniDesk</span>
+        </span>
       </div>
     </div>
     <script type="module" src="/src/main.tsx"></script>

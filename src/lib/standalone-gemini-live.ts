@@ -15,6 +15,13 @@ import {
   tryInstantLocalPhoneCommand,
   type StandaloneBridgeCaller,
 } from './standalone-phone-bridge.ts';
+import { formatLiveQuotaErrorMessage, isLiveQuotaError } from '../../shared/live-quota.ts';
+import { selectTaskHistory } from '../../shared/task-context-utils.ts';
+import {
+  markStandaloneLiveExhausted,
+  recordStandaloneLiveStart,
+  recordStandaloneLiveUsage,
+} from './standalone-storage.ts';
 
 const SILENT_KEEPALIVE_PCM16 = createSilentPcm16Base64(1600);
 const MEDIA_KEEPALIVE_CHECK_MS = 25_000;
@@ -1027,14 +1034,21 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
     });
   }
 
-  // 4. Open a silent ephemeral Gemini Live session (retrying gemini-live-1 if primary setup fails)
-  const mappedHistory = options.history
+  // 4. Open a silent ephemeral Gemini Live session (retrying gemini-live-1 if primary setup fails,
+  // unless quota is exhausted — in which case we fall back cleanly to REST chat immediately)
+  const rawHistory = options.history
     .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.toolCall && m.text?.trim())
     .slice(-12)
     .map((m) => ({
       role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
       text: m.text.trim(),
     }));
+  const mappedHistory = selectTaskHistory({
+    history: rawHistory,
+    memoryBlock: '',
+    prompt,
+    freshSessionPerTask: true,
+  }).history;
 
   const tryEphemeralLiveTurn = async (
     candidateModel: string,
@@ -1058,6 +1072,7 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
 
     let session: StandaloneGeminiLiveSession | null = null;
     let readySettled = false;
+    let connectedAt: number | null = null;
     try {
       session = new StandaloneGeminiLiveSession({
         apiKey: cleanKey,
@@ -1074,6 +1089,8 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
           onReady: () => {
             if (readySettled) return;
             readySettled = true;
+            connectedAt = Date.now();
+            recordStandaloneLiveStart(candidateModel);
             clearTimeout(readyTimer);
             readyResolve();
           },
@@ -1085,16 +1102,29 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
           onInterrupted: () => {},
           onToolStatus: () => {},
           onError: (msg) => {
+            if (isLiveQuotaError(msg)) {
+              markStandaloneLiveExhausted(candidateModel, msg);
+            }
             if (readySettled) return;
             readySettled = true;
             clearTimeout(readyTimer);
-            readyReject(new Error(msg));
+            readyReject(new Error(isLiveQuotaError(msg) ? formatLiveQuotaErrorMessage(candidateModel, msg) : msg));
           },
           onClose: (_code, reason) => {
+            if (reason && isLiveQuotaError(reason)) {
+              markStandaloneLiveExhausted(candidateModel, reason);
+            }
             if (readySettled) return;
             readySettled = true;
             clearTimeout(readyTimer);
-            readyReject(new Error(reason || 'Gemini Live closed before setup completed.'));
+            const rawReason = reason || 'Gemini Live closed before setup completed.';
+            readyReject(
+              new Error(
+                isLiveQuotaError(rawReason)
+                  ? formatLiveQuotaErrorMessage(candidateModel, rawReason)
+                  : rawReason,
+              ),
+            );
           },
         },
       });
@@ -1108,6 +1138,9 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
     } finally {
       clearTimeout(readyTimer);
       options.signal?.removeEventListener('abort', onSetupAbort);
+      if (connectedAt !== null) {
+        recordStandaloneLiveUsage(candidateModel, Math.max(1, Math.round((Date.now() - connectedAt) / 1000)));
+      }
       session?.close();
     }
   };
@@ -1121,9 +1154,12 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
   for (const candidate of candidates) {
     try {
       return await tryEphemeralLiveTurn(candidate);
-    } catch {
+    } catch (err) {
       if (options.signal?.aborted) {
         return { ok: false, reply: '', toolSteps: [], error: 'Stopped' };
+      }
+      if (isLiveQuotaError(err instanceof Error ? err.message : String(err))) {
+        break;
       }
     }
   }

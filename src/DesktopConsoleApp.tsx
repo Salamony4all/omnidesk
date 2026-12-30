@@ -15,6 +15,7 @@ import type {
   DesktopSnapshot,
   HostOperatingMode,
   LiveActionStep,
+  LiveVoiceQuotaSnapshot,
   LocalAsrModelId,
   LocalAsrState,
   ProvidersPublicState,
@@ -26,27 +27,43 @@ import type {
 } from '../shared/types.ts';
 import { upsertLiveAction } from '../shared/action-stream.ts';
 import { DoubleEscapeDetector } from '../shared/safety-guards.ts';
+import { resolveKeepMountedPanel } from '../shared/startup-state.ts';
+import {
+  createOptimisticUserMessage,
+  mergeIncomingMessage,
+  removeOptimisticMessage,
+  resolveRestoredDraft,
+} from '../shared/seamless-prompt.ts';
 import { TopBar, type ConsoleTab, type ThemeMode } from './components/TopBar.tsx';
 import { ConsoleView } from './components/ConsoleView.tsx';
 import { ControlStrip, type LiveControls } from './components/ControlStrip.tsx';
 import { UpdateBanner } from './components/UpdateBanner.tsx';
+import { StartupSplash } from './components/StartupSplash.tsx';
 import type { SettingsSection } from './components/SettingsView.tsx';
 
-const MinimizedCapsule = lazy(() =>
-  import('./components/MinimizedCapsule.tsx').then((m) => ({ default: m.MinimizedCapsule })),
-);
-const InspectorDrawer = lazy(() =>
-  import('./components/InspectorDrawer.tsx').then((m) => ({ default: m.InspectorDrawer })),
-);
-const SessionsDrawer = lazy(() =>
-  import('./components/SessionsDrawer.tsx').then((m) => ({ default: m.SessionsDrawer })),
-);
-const ConnectModelsView = lazy(() =>
-  import('./components/ConnectModelsView.tsx').then((m) => ({ default: m.ConnectModelsView })),
-);
-const SettingsView = lazy(() =>
-  import('./components/SettingsView.tsx').then((m) => ({ default: m.SettingsView })),
-);
+const loadMinimizedCapsule = () =>
+  import('./components/MinimizedCapsule.tsx').then((m) => ({ default: m.MinimizedCapsule }));
+const loadInspectorDrawer = () =>
+  import('./components/InspectorDrawer.tsx').then((m) => ({ default: m.InspectorDrawer }));
+const loadSessionsDrawer = () =>
+  import('./components/SessionsDrawer.tsx').then((m) => ({ default: m.SessionsDrawer }));
+const loadSettingsView = () =>
+  import('./components/SettingsView.tsx').then((m) => ({ default: m.SettingsView }));
+const loadConnectModelsView = () =>
+  import('./components/ConnectModelsView.tsx').then((m) => ({ default: m.ConnectModelsView }));
+
+let settingsPrefetched = false;
+function prefetchSettingsChunks(): void {
+  if (settingsPrefetched) return;
+  settingsPrefetched = true;
+  void loadSettingsView();
+  void loadConnectModelsView();
+}
+
+const MinimizedCapsule = lazy(loadMinimizedCapsule);
+const InspectorDrawer = lazy(loadInspectorDrawer);
+const SessionsDrawer = lazy(loadSessionsDrawer);
+const SettingsView = lazy(loadSettingsView);
 import { ProviderStoreProvider } from './context/ProviderContext.tsx';
 import { useVoice } from './hooks/useVoice.ts';
 import {
@@ -86,19 +103,46 @@ export default function DesktopConsoleApp() {
   const [sending, setSending] = useState(false);
   const [composerValue, setComposerValue] = useState('');
   const [dismissedUpdateKey, setDismissedUpdateKey] = useState<string | null>(null);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>('providers');
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  const [settingsMounted, setSettingsMounted] = useState<boolean>(
+    () => activeTab === 'settings' || activeTab === 'connect',
+  );
   const chatAbortRef = useRef<AbortController | null>(null);
   const activeModelKeyRef = useRef<string>('');
   const sendMessageRef = useRef<(prompt: string) => void>(() => {});
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', theme === 'dark');
+    const isDark = theme === 'dark';
+    document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.style.backgroundColor = isDark ? '#09090B' : '#FFFFFF';
+    document.documentElement.style.color = isDark ? '#F4F4F5' : '#18181B';
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
       // Ignore storage quota / privacy mode errors
     }
   }, [theme]);
+
+  useEffect(() => {
+    if ((activeTab === 'settings' || activeTab === 'connect') && !settingsMounted) {
+      setSettingsMounted(true);
+    }
+  }, [activeTab, settingsMounted]);
+
+  // Warm the Settings chunk during idle right after initial hydration so first switch is instant.
+  useEffect(() => {
+    if (!bootstrap) return;
+    const win = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => prefetchSettingsChunks(), { timeout: 600 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(() => prefetchSettingsChunks(), 250);
+    return () => window.clearTimeout(timer);
+  }, [bootstrap]);
 
   useEffect(() => {
     const onStorage = (ev: StorageEvent) => {
@@ -253,11 +297,20 @@ export default function DesktopConsoleApp() {
   useEffect(() => {
     let active = true;
 
-    fetch('/api/bootstrap')
-      .then((res) => {
+    const win = window as unknown as {
+      __OMNIDESK_BOOTSTRAP_PROMISE__?: Promise<ConsoleBootstrapState> | null;
+    };
+    const prefetched = win.__OMNIDESK_BOOTSTRAP_PROMISE__;
+    win.__OMNIDESK_BOOTSTRAP_PROMISE__ = null;
+
+    const bootstrapPromise =
+      prefetched ??
+      fetch('/api/bootstrap').then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
+        return res.json() as Promise<ConsoleBootstrapState>;
+      });
+
+    bootstrapPromise
       .then((data: ConsoleBootstrapState) => {
         if (active) setBootstrap(data);
       })
@@ -276,8 +329,9 @@ export default function DesktopConsoleApp() {
       const msg = JSON.parse((ev as MessageEvent).data) as ChatStreamItem;
       setBootstrap((prev) => {
         if (!prev) return prev;
-        if (prev.messages.some((m) => m.id === msg.id)) return prev;
-        return { ...prev, messages: [...prev.messages, msg] };
+        const nextMessages = mergeIncomingMessage(prev.messages, msg);
+        if (nextMessages === prev.messages) return prev;
+        return { ...prev, messages: nextMessages };
       });
     });
 
@@ -304,6 +358,25 @@ export default function DesktopConsoleApp() {
     sse.addEventListener('audit', (ev) => {
       const auditLogs = JSON.parse((ev as MessageEvent).data) as AuditLogEntry[];
       setBootstrap((prev) => (prev ? { ...prev, auditLogs } : prev));
+    });
+
+    sse.addEventListener('task_lifecycle', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as {
+          phase?: string;
+          autoRestore?: boolean;
+        };
+        if (
+          data?.autoRestore &&
+          (data.phase === 'completed' || data.phase === 'failed')
+        ) {
+          window.setTimeout(() => {
+            setCapsuleMode(false);
+          }, 650);
+        }
+      } catch {
+        // Ignore malformed event
+      }
     });
 
     sse.addEventListener('settings', (ev) => {
@@ -371,6 +444,19 @@ export default function DesktopConsoleApp() {
       setBootstrap((prev) => (prev ? { ...prev, messages } : prev));
     });
 
+    sse.addEventListener('chat_cleared', () => {
+      setBootstrap((prev) => (prev ? { ...prev, messages: [], recentActions: [] } : prev));
+    });
+
+    sse.addEventListener('live_quota', (ev) => {
+      try {
+        const liveQuota = JSON.parse((ev as MessageEvent).data) as LiveVoiceQuotaSnapshot;
+        setBootstrap((prev) => (prev ? { ...prev, liveQuota } : prev));
+      } catch {
+        // Ignore malformed event
+      }
+    });
+
     sse.addEventListener('navigate', (ev) => {
       const payload = JSON.parse((ev as MessageEvent).data) as { tab?: ConsoleTab };
       if (
@@ -426,10 +512,21 @@ export default function DesktopConsoleApp() {
   }, []);
 
   const handleSendMessage = async (prompt: string, attachments?: ChatImageAttachment[]) => {
+    const trimmed = prompt.trim();
+    if (!trimmed && (!attachments || attachments.length === 0)) return;
     chatAbortRef.current?.abort();
     const controller = new AbortController();
     chatAbortRef.current = controller;
     setSending(true);
+    if (activeTab !== 'console') {
+      setActiveTab('console');
+    }
+    const optimistic = trimmed ? createOptimisticUserMessage(trimmed, attachments) : null;
+    if (optimistic) {
+      setBootstrap((prev) =>
+        prev ? { ...prev, messages: [...prev.messages, optimistic] } : prev,
+      );
+    }
     try {
       const payload: { prompt: string; attachments?: ChatImageAttachment[] } = { prompt };
       if (attachments && attachments.length > 0) {
@@ -443,6 +540,14 @@ export default function DesktopConsoleApp() {
       });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
+        if (optimistic) {
+          setBootstrap((prev) =>
+            prev
+              ? { ...prev, messages: removeOptimisticMessage(prev.messages, optimistic.id) }
+              : prev,
+          );
+          setComposerValue((cur) => resolveRestoredDraft(cur, prompt));
+        }
         appendLocalNotice(errData.error || `Request failed (${res.status}).`);
       } else {
         const data = await res.json().catch(() => ({}));
@@ -453,6 +558,14 @@ export default function DesktopConsoleApp() {
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         return;
+      }
+      if (optimistic) {
+        setBootstrap((prev) =>
+          prev
+            ? { ...prev, messages: removeOptimisticMessage(prev.messages, optimistic.id) }
+            : prev,
+        );
+        setComposerValue((cur) => resolveRestoredDraft(cur, prompt));
       }
       appendLocalNotice(err instanceof Error ? err.message : 'Network error sending prompt.');
     } finally {
@@ -719,6 +832,37 @@ export default function DesktopConsoleApp() {
     }
   };
 
+  const handleClearChat = async () => {
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    setSending(false);
+    const res = await fetch('/api/chat/clear', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      setBootstrap((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeSessionId: data.activeSessionId ?? prev.activeSessionId,
+              sessions: data.sessions ?? prev.sessions,
+              messages: [],
+              recentActions: [],
+            }
+          : prev,
+      );
+    }
+  };
+
+  const handleResetLiveQuota = async () => {
+    const res = await fetch('/api/live-quota/reset', { method: 'POST' });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.liveQuota) {
+        setBootstrap((prev) => (prev ? { ...prev, liveQuota: data.liveQuota } : prev));
+      }
+    }
+  };
+
   const handleDownloadLocalAsr = async (modelId: LocalAsrModelId) => {
     const res = await fetch('/api/voice/local-asr/download', {
       method: 'POST',
@@ -788,11 +932,7 @@ export default function DesktopConsoleApp() {
   }
 
   if (!bootstrap) {
-    return (
-      <div className="min-h-screen bg-white dark:bg-[#09090B] text-zinc-500 dark:text-zinc-400 flex items-center justify-center p-6">
-        <div className="text-xs font-mono">Connecting to OmniDesk MCP...</div>
-      </div>
-    );
+    return <StartupSplash />;
   }
 
   const googleConfigured =
@@ -895,40 +1035,61 @@ export default function DesktopConsoleApp() {
       }}
     >
       {capsuleMode ? (
-        <Suspense fallback={null}><MinimizedCapsule
-          live={liveControls}
-          arbiter={bootstrap.arbiter}
-          messages={bootstrap.messages.slice(-12)}
-          recentActions={bootstrap.recentActions ?? []}
-          lastAiCursor={bootstrap.lastAiCursor ?? null}
-          coSupportCursor={bootstrap.settings.coSupportCursor !== false}
-          sending={sending}
-          theme={theme}
-          composerValue={composerValue}
-          onComposerChange={setComposerValue}
-          onSendMessage={handleSendMessage}
-          onToggleTheme={handleToggleTheme}
-          onExpandConsole={() => setCapsuleMode(false)}
-          onOpenSettings={() => {
-            setCapsuleMode(false);
-            setActiveTab('settings');
-          }}
-          onTogglePauseHost={handleTogglePauseHost}
-          onAbortAll={handleAbortAll}
-          onHardStop={handleHardStop}
-          onResumeHardStop={handleResumeHardStop}
-          onToggleHostMode={handleToggleHostMode}
-          onChangeSafetyPolicy={handleChangeSafetyPolicy}
-          onResolveConfirmation={handleResolveConfirmation}
-          onRespondPauseUser={handleRespondPauseUser}
-        /></Suspense>
+        <div
+          data-testid="capsule-only-stage"
+          className="h-screen w-screen bg-transparent overflow-hidden"
+        >
+          <Suspense fallback={null}>
+            <MinimizedCapsule
+              live={liveControls}
+              arbiter={bootstrap.arbiter}
+              messages={bootstrap.messages.slice(-12)}
+              recentActions={bootstrap.recentActions ?? []}
+              lastAiCursor={bootstrap.lastAiCursor ?? null}
+              coSupportCursor={bootstrap.settings.coSupportCursor !== false}
+              controlTarget={bootstrap.controlTarget}
+              liveModel={bootstrap.settings.voice.liveModel || 'gemini-4-live'}
+              liveStatus={voice.liveStatus}
+              sending={sending}
+              theme={theme}
+              composerValue={composerValue}
+              onComposerChange={setComposerValue}
+              onSendMessage={handleSendMessage}
+              onSwapControlTarget={handleSwapControlTarget}
+              onToggleTheme={handleToggleTheme}
+              onExpandConsole={() => setCapsuleMode(false)}
+              onOpenSettings={() => {
+                setCapsuleMode(false);
+                setActiveTab('settings');
+              }}
+              onTogglePauseHost={handleTogglePauseHost}
+              onAbortAll={handleAbortAll}
+              onHardStop={handleHardStop}
+              onResumeHardStop={handleResumeHardStop}
+              onToggleHostMode={handleToggleHostMode}
+              onChangeSafetyPolicy={handleChangeSafetyPolicy}
+              onResolveConfirmation={handleResolveConfirmation}
+              onRespondPauseUser={handleRespondPauseUser}
+            />
+          </Suspense>
+        </div>
       ) : (
         <div className="h-screen flex flex-col bg-white dark:bg-[#09090B] text-zinc-900 dark:text-zinc-100 overflow-hidden animate-console-enter">
           <TopBar
             activeTab={activeTab}
-            onSelectTab={setActiveTab}
-            theme={theme}
-            onToggleTheme={handleToggleTheme}
+            onSelectTab={(tab) => {
+              if (tab === 'connect') {
+                setSettingsSection('connect');
+                setActiveTab('settings');
+                return;
+              }
+              setActiveTab(tab);
+            }}
+            onOpenSettings={() => {
+              setSettingsSection('general');
+              setActiveTab('settings');
+            }}
+            onPrefetchSettings={prefetchSettingsChunks}
             onEnterCapsuleMode={handleMinimizeToCapsule}
             sessionsOpen={sessionsOpen}
             onToggleSessions={() => setSessionsOpen((o) => !o)}
@@ -943,9 +1104,6 @@ export default function DesktopConsoleApp() {
           <ControlStrip
             arbiter={bootstrap.arbiter}
             live={liveControls}
-            controlTarget={bootstrap.controlTarget}
-            onSwapControlTarget={handleSwapControlTarget}
-            onChangeSafetyPolicy={handleChangeSafetyPolicy}
           />
           <UpdateBanner
             updateState={bootstrap.updateState}
@@ -967,7 +1125,12 @@ export default function DesktopConsoleApp() {
             activeSessionId={bootstrap.activeSessionId}
             compacting={compactingSession}
             autoCompact={bootstrap.settings.autoCompactSessions !== false}
+            freshSessionPerTask={bootstrap.settings.freshSessionPerTask !== false}
             onToggleAutoCompact={(enabled) => handleSaveSettings({ autoCompactSessions: enabled })}
+            onToggleFreshSessionPerTask={(enabled) =>
+              handleSaveSettings({ freshSessionPerTask: enabled })
+            }
+            onClearChat={handleClearChat}
             onCreateSession={handleCreateSession}
             onSwitchSession={handleSwitchSession}
             onRenameSession={handleRenameSession}
@@ -976,106 +1139,151 @@ export default function DesktopConsoleApp() {
           /></Suspense>
 
           <main className="flex-1 flex min-h-0 overflow-hidden">
-            {activeTab === 'console' && (
-              <>
-                <ConsoleView
-                  messages={bootstrap.messages}
-                  recentActions={bootstrap.recentActions ?? []}
-                  arbiter={bootstrap.arbiter}
-                  sending={sending}
-                  activeModel={effectiveActiveModel}
-                  isLiveModel={isLiveExecutionActive}
-                  inspectorOpen={inspectorOpen}
-                  onToggleInspector={() => setInspectorOpen((o) => !o)}
-                  onSendMessage={handleSendMessage}
-                  onResolveConfirmation={handleResolveConfirmation}
-                  onRespondPauseUser={handleRespondPauseUser}
-                  onTogglePauseHost={handleTogglePauseHost}
-                  onAbortAll={handleAbortAll}
-                  onHardStop={handleHardStop}
-                  onResumeHardStop={handleResumeHardStop}
-                  onToggleHostMode={handleToggleHostMode}
-                  onChangeSafetyPolicy={handleChangeSafetyPolicy}
-                  onOpenProviderSettings={() => setActiveTab('settings')}
-                  liveActive={liveControls.voice}
-                  voiceMode={liveControls.voiceMode}
-                  voicePending={liveControls.voicePending}
-                  outputMuted={voice.outputMuted}
-                  liveStatus={voice.liveStatus}
-                  idleRemainingSec={voice.idleRemainingSec}
-                  liveScreenActive={voice.liveScreenActive}
-                  screenStats={voice.screenStats}
-                  liveToolStatus={voice.liveToolStatus}
-                  noVision={visionDisabled}
-                  onToggleLiveVoice={liveControls.toggleVoice}
-                  onToggleOutputMute={voice.toggleOutputMute}
-                  onToggleLiveScreen={liveControls.toggleScreen}
-                  composerValue={composerValue}
-                  onComposerChange={setComposerValue}
-                  showFloatingPill={bootstrap.environment !== 'packaged-exe'}
-                  activeSession={activeSession}
-                  compactingSession={compactingSession}
-                  autoCompactSessions={bootstrap.settings.autoCompactSessions !== false}
-                  onOpenSessions={() => setSessionsOpen(true)}
-                  onNewSession={() => handleCreateSession()}
-                  onCompactSession={() => handleCompactSession()}
-                />
-              <Suspense fallback={null}><InspectorDrawer
-                open={inspectorOpen}
-                onClose={() => setInspectorOpen(false)}
-                servers={bootstrap.servers}
-                snapshot={bootstrap.lastSnapshot}
-                compiledUi={bootstrap.lastCompiledUi}
-                lastVerification={bootstrap.lastVerification}
-                noVision={
-                  bootstrap.settings.noVision ||
-                  bootstrap.settings.keyStatus.visionForcedDisabledByEnv
-                }
-                auditLogs={bootstrap.auditLogs}
-                onRefreshSnapshot={() =>
-                  handleRunInspectorTool('get_desktop_state', {
-                    include_ui_tree: true,
-                    include_screenshot: !bootstrap.settings.noVision,
-                  })
-                }
-                onCompileUi={() => handleRunInspectorTool('compile_ui', { force_ocr: true })}
-                onStartServer={() =>
-                  handleRunInspectorTool('start_background_server', {
-                    command: 'npm run dev -- --port 5173',
-                    check_url: 'http://127.0.0.1:5173',
-                    timeout_sec: 15,
-                  })
-                }
-                onStopServer={handleStopServer}
-              /></Suspense>
-            </>
-          )}
+            {(() => {
+              const inSettings = activeTab === 'settings' || activeTab === 'connect';
+              const settingsPanel = resolveKeepMountedPanel(inSettings, settingsMounted);
+              return (
+                <>
+                  <div
+                    data-testid="console-tab-panel"
+                    className={
+                      activeTab === 'console'
+                        ? 'flex-1 flex min-h-0 overflow-hidden'
+                        : 'hidden'
+                    }
+                  >
+                    <ConsoleView
+                      messages={bootstrap.messages}
+                      recentActions={bootstrap.recentActions ?? []}
+                      arbiter={bootstrap.arbiter}
+                      sending={sending}
+                      activeModel={effectiveActiveModel}
+                      isLiveModel={isLiveExecutionActive}
+                      inspectorOpen={inspectorOpen}
+                      onToggleInspector={() => setInspectorOpen((o) => !o)}
+                      onSendMessage={handleSendMessage}
+                      onResolveConfirmation={handleResolveConfirmation}
+                      onRespondPauseUser={handleRespondPauseUser}
+                      onTogglePauseHost={handleTogglePauseHost}
+                      onAbortAll={handleAbortAll}
+                      onHardStop={handleHardStop}
+                      onResumeHardStop={handleResumeHardStop}
+                      onToggleHostMode={handleToggleHostMode}
+                      onChangeSafetyPolicy={handleChangeSafetyPolicy}
+                      onOpenProviderSettings={() => setActiveTab('settings')}
+                      liveActive={liveControls.voice}
+                      voiceMode={liveControls.voiceMode}
+                      voicePending={liveControls.voicePending}
+                      outputMuted={voice.outputMuted}
+                      liveStatus={voice.liveStatus}
+                      idleRemainingSec={voice.idleRemainingSec}
+                      liveScreenActive={voice.liveScreenActive}
+                      screenStats={voice.screenStats}
+                      liveToolStatus={voice.liveToolStatus}
+                      noVision={visionDisabled}
+                      onToggleLiveVoice={liveControls.toggleVoice}
+                      onToggleOutputMute={voice.toggleOutputMute}
+                      onToggleLiveScreen={liveControls.toggleScreen}
+                      composerValue={composerValue}
+                      onComposerChange={setComposerValue}
+                      showFloatingPill={bootstrap.environment !== 'packaged-exe'}
+                      activeSession={activeSession}
+                      compactingSession={compactingSession}
+                      autoCompactSessions={bootstrap.settings.autoCompactSessions !== false}
+                      freshSessionPerTask={bootstrap.settings.freshSessionPerTask !== false}
+                      onToggleFreshSessionPerTask={(enabled) =>
+                        void handleSaveSettings({ freshSessionPerTask: enabled })
+                      }
+                      onOpenSessions={() => setSessionsOpen(true)}
+                      onNewSession={() => handleCreateSession()}
+                      onClearChat={() => void handleClearChat()}
+                      onCompactSession={() => handleCompactSession()}
+                    />
+                    <Suspense fallback={null}>
+                      <InspectorDrawer
+                        open={inspectorOpen}
+                        onClose={() => setInspectorOpen(false)}
+                        servers={bootstrap.servers}
+                        snapshot={bootstrap.lastSnapshot}
+                        compiledUi={bootstrap.lastCompiledUi}
+                        lastVerification={bootstrap.lastVerification}
+                        noVision={
+                          bootstrap.settings.noVision ||
+                          bootstrap.settings.keyStatus.visionForcedDisabledByEnv
+                        }
+                        auditLogs={bootstrap.auditLogs}
+                        onRefreshSnapshot={() =>
+                          handleRunInspectorTool('get_desktop_state', {
+                            include_ui_tree: true,
+                            include_screenshot: !bootstrap.settings.noVision,
+                          })
+                        }
+                        onCompileUi={() => handleRunInspectorTool('compile_ui', { force_ocr: true })}
+                        onStartServer={() =>
+                          handleRunInspectorTool('start_background_server', {
+                            command: 'npm run dev -- --port 5173',
+                            check_url: 'http://127.0.0.1:5173',
+                            timeout_sec: 15,
+                          })
+                        }
+                        onStopServer={handleStopServer}
+                      />
+                    </Suspense>
+                  </div>
 
-          {activeTab === 'connect' && (
-            <Suspense fallback={null}><ConnectModelsView
-              environment={bootstrap.environment}
-              httpPort={bootstrap.httpPort}
-            /></Suspense>
-          )}
-
-          {activeTab === 'settings' && (
-            <Suspense fallback={null}><SettingsView
-              settings={bootstrap.settings}
-              updateState={bootstrap.updateState}
-              localAsr={bootstrap.localAsr}
-              visionStats={bootstrap.visionStats}
-              repoUrl={bootstrap.repoUrl}
-              initialSection={settingsSection}
-              onSaveSettings={handleSaveSettings}
-              onCheckUpdates={handleCheckUpdates}
-              onDownloadUpdate={handleDownloadUpdate}
-              onInstallUpdate={handleInstallUpdate}
-              onDownloadLocalAsr={handleDownloadLocalAsr}
-              onCancelLocalAsr={handleCancelLocalAsr}
-              onDeleteLocalAsr={handleDeleteLocalAsr}
-              onSelectLocalAsr={handleSelectLocalAsr}
-            /></Suspense>
-          )}
+                  {settingsPanel.shouldRender && (
+                    <div
+                      data-testid="settings-tab-panel"
+                      className={
+                        settingsPanel.isVisible
+                          ? 'flex-1 flex min-h-0 overflow-hidden'
+                          : 'hidden'
+                      }
+                    >
+                      <Suspense
+                        fallback={
+                          <div className="flex-1 bg-white dark:bg-[#09090B] flex items-center justify-center text-xs text-zinc-400">
+                            Opening settings…
+                          </div>
+                        }
+                      >
+                        <SettingsView
+                          settings={bootstrap.settings}
+                          updateState={bootstrap.updateState}
+                          localAsr={bootstrap.localAsr}
+                          visionStats={bootstrap.visionStats}
+                          liveQuota={bootstrap.liveQuota}
+                          onResetLiveQuota={handleResetLiveQuota}
+                          repoUrl={bootstrap.repoUrl}
+                          initialSection={activeTab === 'connect' ? 'connect' : settingsSection}
+                          environment={bootstrap.environment}
+                          httpPort={bootstrap.httpPort}
+                          theme={theme}
+                          onToggleTheme={handleToggleTheme}
+                          arbiter={bootstrap.arbiter}
+                          live={liveControls}
+                          controlTarget={bootstrap.controlTarget}
+                          inspectorOpen={inspectorOpen}
+                          onToggleInspector={() => setInspectorOpen((o) => !o)}
+                          onClearChat={() => void handleClearChat()}
+                          onSwapControlTarget={handleSwapControlTarget}
+                          onChangeSafetyPolicy={handleChangeSafetyPolicy}
+                          onCloseSettings={() => setActiveTab('console')}
+                          onSaveSettings={handleSaveSettings}
+                          onCheckUpdates={handleCheckUpdates}
+                          onDownloadUpdate={handleDownloadUpdate}
+                          onInstallUpdate={handleInstallUpdate}
+                          onDownloadLocalAsr={handleDownloadLocalAsr}
+                          onCancelLocalAsr={handleCancelLocalAsr}
+                          onDeleteLocalAsr={handleDeleteLocalAsr}
+                          onSelectLocalAsr={handleSelectLocalAsr}
+                        />
+                      </Suspense>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </main>
         </div>
       )}

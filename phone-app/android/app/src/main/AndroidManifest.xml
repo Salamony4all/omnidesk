@@ -39,7 +39,6 @@
         <uses-permission android:name="android.permission.RECORD_AUDIO"/>
         <uses-permission android:name="android.permission.CAMERA"/>
         <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-        <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
         <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
         <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
         <uses-permission android:name="android.permission.WAKE_LOCK"/>
@@ -49,7 +48,7 @@
         <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
         <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
-    <application android:theme="@style/Theme.Dive" android:icon="@drawable/icon"
+    <application android:name=".OmniApplication" android:largeHeap="true" android:theme="@style/Theme.Dive" android:icon="@drawable/icon"
             android:allowBackup="false" android:label="OmniDesk Phone" android:networkSecurityConfig="@xml/network">
             <activity android:name=".OmniActivity" android:theme="@style/Theme.Omni" android:exported="true"
                 android:launchMode="singleTop"

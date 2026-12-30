@@ -21,7 +21,9 @@ import {
   Plus,
   RotateCcw,
   ShieldAlert,
+  Sparkles,
   Square,
+  Trash2,
   Volume2,
   VolumeX,
   X,
@@ -97,8 +99,11 @@ interface ConsoleViewProps {
   activeSession?: ChatSessionSummary | null;
   compactingSession?: boolean;
   autoCompactSessions?: boolean;
+  freshSessionPerTask?: boolean;
+  onToggleFreshSessionPerTask?: (enabled: boolean) => void;
   onOpenSessions?: () => void;
   onNewSession?: () => void;
+  onClearChat?: () => void;
   onCompactSession?: () => void;
 }
 
@@ -303,8 +308,11 @@ export function ConsoleView({
   activeSession = null,
   compactingSession = false,
   autoCompactSessions = true,
+  freshSessionPerTask = true,
+  onToggleFreshSessionPerTask,
   onOpenSessions,
   onNewSession,
+  onClearChat,
   onCompactSession,
 }: ConsoleViewProps) {
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
@@ -612,10 +620,10 @@ export function ConsoleView({
           </div>
         ) : (
           <>
-            {activeSession && (
+            {activeSession && messages.some((m) => m.role === 'user' || m.role === 'assistant') && (
               <div
                 data-testid="session-context-strip"
-                className="shrink-0 border-b border-zinc-100 dark:border-white/[0.06] px-5 sm:px-8 py-1.5"
+                className="shrink-0 px-5 sm:px-8 pt-2 pb-0.5"
               >
                 <div className="max-w-2xl mx-auto flex items-center justify-between gap-3 text-[11px]">
                   <button
@@ -627,31 +635,7 @@ export function ConsoleView({
                     {activeSession.title}
                   </button>
 
-                  <div className="flex items-center gap-2.5 shrink-0 text-zinc-400 dark:text-zinc-500">
-                    <span
-                      className={`font-mono tabular-nums ${
-                        activeSession.contextStats.utilizationPercent >= 75
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : ''
-                      }`}
-                      title={`Estimated active model context (~${activeSession.contextStats.estimatedTokens} / ${activeSession.contextStats.budgetTokens} tokens)`}
-                    >
-                      ~
-                      {activeSession.contextStats.estimatedTokens >= 1000
-                        ? `${(activeSession.contextStats.estimatedTokens / 1000).toFixed(1).replace(/\.0$/, '')}k`
-                        : activeSession.contextStats.estimatedTokens}{' '}
-                      tok
-                      {activeSession.contextStats.savedTokens > 0
-                        ? ` · saved ~${
-                            activeSession.contextStats.savedTokens >= 1000
-                              ? `${(activeSession.contextStats.savedTokens / 1000).toFixed(1).replace(/\.0$/, '')}k`
-                              : activeSession.contextStats.savedTokens
-                          }`
-                        : autoCompactSessions
-                          ? ' · auto'
-                          : ''}
-                    </span>
-
+                  <div className="flex items-center gap-3 shrink-0 text-zinc-400 dark:text-zinc-500">
                     {messages.length > 0 && (
                       <button
                         type="button"
@@ -663,7 +647,7 @@ export function ConsoleView({
                           )
                         }
                         title="Copy entire chat transcript"
-                        className="inline-flex items-center gap-1 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
+                        className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-900 dark:text-zinc-500 dark:hover:text-zinc-100 transition-colors"
                       >
                         {copiedId === 'copy-full-chat' ? (
                           <>
@@ -673,7 +657,7 @@ export function ConsoleView({
                         ) : (
                           <>
                             <Copy className="w-3 h-3" />
-                            <span>Copy chat</span>
+                            <span>Copy</span>
                           </>
                         )}
                       </button>
@@ -685,23 +669,24 @@ export function ConsoleView({
                         data-testid="inline-compact-btn"
                         disabled={compactingSession}
                         onClick={onCompactSession}
-                        title="Compact older turns into rolling memory to reduce token usage"
-                        className="inline-flex items-center gap-1 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 disabled:opacity-40 transition-colors"
+                        title="Compact older turns into rolling memory"
+                        className="inline-flex items-center gap-1 text-zinc-400 hover:text-zinc-900 dark:text-zinc-500 dark:hover:text-zinc-100 disabled:opacity-40 transition-colors"
                       >
                         <Minimize2 className="w-3 h-3" />
                         <span>{compactingSession ? 'Compacting' : 'Compact'}</span>
                       </button>
                     )}
 
-                    {onNewSession && (
+                    {onClearChat && messages.length > 0 && (
                       <button
                         type="button"
-                        onClick={onNewSession}
-                        title="Start a fresh session"
-                        className="inline-flex items-center gap-0.5 text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 transition-colors"
+                        data-testid="clear-chat-btn"
+                        onClick={onClearChat}
+                        title="Clear chat history for this session (also clears paired phones)"
+                        className="inline-flex items-center gap-1 text-zinc-400 hover:text-red-600 dark:text-zinc-500 dark:hover:text-red-400 transition-colors"
                       >
-                        <Plus className="w-3 h-3" />
-                        <span>New</span>
+                        <Trash2 className="w-3 h-3" />
+                        <span>Clear</span>
                       </button>
                     )}
                   </div>
@@ -1236,23 +1221,27 @@ export function ConsoleView({
           </>
         )}
 
-        {/* Whisper-Quiet Collapsed Floating Capsule (hidden when native OS capsule is active) */}
-        {showFloatingPill && (
-          <div className="pointer-events-none absolute bottom-3 right-5 z-20 flex justify-end">
-            <div className="pointer-events-auto">
-              <FloatingStatusPill
-                arbiter={arbiter}
-                onTogglePauseHost={onTogglePauseHost}
-                onAbortAll={onAbortAll}
-                onHardStop={onHardStop}
-                onResumeHardStop={onResumeHardStop}
-                onToggleHostMode={onToggleHostMode}
-                onChangeSafetyPolicy={onChangeSafetyPolicy}
-                onOpenProviderSettings={onOpenProviderSettings}
-              />
+        {/* Contextual status control only when actively paused, stopped, or running */}
+        {showFloatingPill &&
+          (arbiter.hardStopped ||
+            arbiter.hostPausedByUser ||
+            arbiter.humanIdleYielding ||
+            arbiter.overlayState !== 'idle') && (
+            <div className="pointer-events-none absolute bottom-3 right-5 z-20 flex justify-end">
+              <div className="pointer-events-auto">
+                <FloatingStatusPill
+                  arbiter={arbiter}
+                  onTogglePauseHost={onTogglePauseHost}
+                  onAbortAll={onAbortAll}
+                  onHardStop={onHardStop}
+                  onResumeHardStop={onResumeHardStop}
+                  onToggleHostMode={onToggleHostMode}
+                  onChangeSafetyPolicy={onChangeSafetyPolicy}
+                  onOpenProviderSettings={onOpenProviderSettings}
+                />
+              </div>
             </div>
-          </div>
-        )}
+          )}
       </div>
 
       {/* Interactive Roadblock Handoff Card */}
@@ -1408,46 +1397,26 @@ export function ConsoleView({
               onChange={(e) => onComposerChange(e.target.value)}
               onKeyDown={handleComposerKeyDown}
               onPaste={handleComposerPaste}
-              placeholder="Ask OmniDesk anything... (Alt+Enter or Shift+Enter for new line, paste or drop screenshots)"
-              className="w-full resize-none bg-transparent px-1 py-0.5 text-sm leading-relaxed text-start [unicode-bidi:plaintext] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none max-h-44 overflow-y-auto"
+              placeholder="Message OmniDesk…"
+              className="w-full resize-none bg-transparent px-1.5 py-1 text-sm leading-relaxed text-start [unicode-bidi:plaintext] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none max-h-44 overflow-y-auto"
             />
 
-            <div className="flex items-center justify-between gap-2 pt-1.5 mt-1 border-t border-zinc-200/50 dark:border-white/[0.06]">
+            <div className="flex items-center justify-between gap-2 pt-1.5 mt-0.5">
               <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={onToggleInspector}
-                  aria-label="Toggle Inspector"
-                  aria-expanded={inspectorOpen}
-                  title="Toggle Desktop & Server Inspector (Ctrl+I)"
-                  className={`w-7 h-7 rounded-full inline-flex items-center justify-center transition-colors shrink-0 ${
-                    inspectorOpen
-                      ? 'bg-zinc-900 text-white dark:bg-white/[0.14] dark:text-white'
-                      : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
-                  }`}
-                >
-                  <PanelRight className="w-3.5 h-3.5" />
-                </button>
-
                 <button
                   type="button"
                   data-testid="console-attach-screenshot-btn"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={attachments.length >= MAX_CHAT_ATTACHMENTS}
                   aria-label="Upload screenshot"
-                  title="Upload screenshot (or paste with Ctrl+V / drag & drop)"
-                  className="h-7 px-2 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-35 transition-colors shrink-0"
+                  title="Attach screenshot (or paste / drop)"
+                  className="w-7 h-7 rounded-full inline-flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/60 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-35 transition-colors shrink-0"
                 >
                   <ImagePlus className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Screenshot</span>
                 </button>
               </div>
 
               <div className="flex items-center gap-1">
-                <span className="hidden md:inline text-[10.5px] text-zinc-400 dark:text-zinc-500 pr-1.5 select-none">
-                  Alt+Enter · new line
-                </span>
-
                 <button
                   type="button"
                   data-testid="composer-voice-toggle"

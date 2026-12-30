@@ -67,6 +67,27 @@ final class LocalPhoneControlDispatcher {
                 response.put("result", "stopped");
                 return response;
             }
+            if ("POST".equals(method) && "/return-to-app".equals(path)) {
+                boolean returned = AutoControlService.returnToOmniApp(appCtx);
+                response.put("ok", true);
+                response.put("returned", returned);
+                return response;
+            }
+            if ("POST".equals(method) && "/overlay-state".equals(path)) {
+                JSONObject overlayParams = (body == null || body.isEmpty()) ? new JSONObject() : new JSONObject(body);
+                String model = overlayParams.optString("model", "");
+                String caption = overlayParams.optString("caption", "");
+                boolean running = overlayParams.optBoolean("running", false);
+                String target = overlayParams.optString("target", "phone");
+                if (!model.isEmpty()) {
+                    AutoControlService.updateOverlayModel(model);
+                }
+                if (!caption.isEmpty()) {
+                    AutoControlService.updateExecutionOverlay(target, caption, running, OmniActivity.isActivityResumed(), model);
+                }
+                response.put("ok", true);
+                return response;
+            }
 
             AutoControlService service = AutoControlService.get();
             if ("GET".equals(method) && "/ui".equals(path)) {

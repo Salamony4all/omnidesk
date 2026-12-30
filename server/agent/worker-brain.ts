@@ -35,6 +35,7 @@ import {
   shouldDeferRemainingCallsInTurn,
 } from './loop-guard.ts';
 import { computeFrameHash, type VisionDeltaTracker } from '../drivers/vision-optimizer.ts';
+import { isSafetyBlockError } from '../../shared/task-context-utils.ts';
 
 export interface ConversationTurn {
   role: 'user' | 'assistant';
@@ -840,6 +841,7 @@ export class WorkerBrain {
     let useImage = initialImages.length > 0;
     let thinkingLevel: GoogleThinkingLevel = resolveGoogleThinkingLevel(currentModel);
     let lastFallbackReason: string | undefined;
+    const safetyRetryStage = new Map<string, number>();
 
     let transcriptSteps: Array<Record<string, unknown>> = [
       ...historySteps,
@@ -939,6 +941,29 @@ export class WorkerBrain {
             ];
             step -= 1;
             continue;
+          }
+          if (isSafetyBlockError(err)) {
+            const stage = safetyRetryStage.get(currentModel) ?? 0;
+            const hasUserAttachments = (input.userAttachments?.length ?? 0) > 0;
+            if (stage === 0 && historySteps.length > 0) {
+              // Retry once with clean task-isolated history (drop any earlier turns that tripped safety)
+              safetyRetryStage.set(currentModel, 1);
+              transcriptSteps = [
+                { type: 'user_input', content: buildCurrentUserBlocks(useImage) },
+              ];
+              step -= 1;
+              continue;
+            }
+            if (stage < 2 && useImage && !hasUserAttachments) {
+              // Auto-captured desktop screenshot can occasionally trip false-positive safety filters on benign prompts
+              safetyRetryStage.set(currentModel, 2);
+              useImage = false;
+              transcriptSteps = [
+                { type: 'user_input', content: buildCurrentUserBlocks(false) },
+              ];
+              step -= 1;
+              continue;
+            }
           }
         }
 

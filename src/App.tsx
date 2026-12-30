@@ -1,20 +1,26 @@
 import { Component, lazy, Suspense, useEffect, type ErrorInfo, type ReactNode } from 'react';
+import { isPhoneRemoteLocation } from '../shared/startup-state.ts';
+import { StartupSplash } from './components/StartupSplash.tsx';
 
-const PhoneRemoteView = lazy(() =>
-  import('./components/PhoneRemoteView.tsx').then((m) => ({ default: m.PhoneRemoteView })),
-);
-const DesktopConsoleApp = lazy(() => import('./DesktopConsoleApp.tsx'));
+const loadPhoneRemoteView = () =>
+  import('./components/PhoneRemoteView.tsx').then((m) => ({ default: m.PhoneRemoteView }));
+const loadDesktopConsoleApp = () => import('./DesktopConsoleApp.tsx');
+
+const PhoneRemoteView = lazy(loadPhoneRemoteView);
+const DesktopConsoleApp = lazy(loadDesktopConsoleApp);
 
 function isPhoneRemoteRoute(): boolean {
   if (typeof window === 'undefined') return false;
-  const params = new URLSearchParams(window.location.search);
-  return (
-    window.location.hostname === 'omnidesk.local' ||
-    window.location.pathname === '/remote' ||
-    window.location.pathname.startsWith('/remote/') ||
-    params.get('remote') === '1' ||
-    params.get('standalone') === '1'
-  );
+  return isPhoneRemoteLocation(window.location);
+}
+
+// Start fetching the active route module immediately in parallel with React initialization.
+if (typeof window !== 'undefined') {
+  if (isPhoneRemoteRoute()) {
+    void loadPhoneRemoteView();
+  } else {
+    void loadDesktopConsoleApp();
+  }
 }
 
 function isChunkLoadError(err: unknown): boolean {
@@ -94,14 +100,6 @@ class RootErrorBoundary extends Component<
   }
 }
 
-function RouteFallback() {
-  return (
-    <div className="min-h-[100dvh] bg-zinc-50 dark:bg-[#09090B] text-zinc-500 dark:text-zinc-400 flex items-center justify-center p-6">
-      <div className="text-xs font-mono">Loading OmniDesk…</div>
-    </div>
-  );
-}
-
 export default function App() {
   useEffect(() => {
     const win = window as unknown as { __OMNIDESK_MOUNTED__?: boolean };
@@ -115,7 +113,7 @@ export default function App() {
 
   return (
     <RootErrorBoundary>
-      <Suspense fallback={<RouteFallback />}>
+      <Suspense fallback={<StartupSplash />}>
         {isPhoneRemoteRoute() ? <PhoneRemoteView /> : <DesktopConsoleApp />}
       </Suspense>
     </RootErrorBoundary>

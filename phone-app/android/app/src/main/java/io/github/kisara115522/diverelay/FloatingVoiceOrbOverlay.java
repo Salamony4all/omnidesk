@@ -1,12 +1,13 @@
 package io.github.kisara115522.diverelay;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.RectF;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,18 +18,20 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.PathInterpolator;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.util.List;
+
 /**
- * System-wide floating Voice Orb capsule rendered over other Android apps while
- * OmniDesk Phone is minimized during an active live conversation — mirroring
- * the PC Minimized Floating Capsule.
+ * Ultra-compact single-row system-wide floating Micro-Capsule rendered over other
+ * Android apps during active tasks or Live Voice conversations.
  *
- * Uses TYPE_ACCESSIBILITY_OVERLAY via AutoControlService so zero extra
- * "Display over other apps" permissions are required, and stays completely
- * non-focusable and hidden from accessibility tree scans so phone automation
- * never interacts with its own orb.
+ * - Razor-slim 36dp height showing live real-time activity + kinetic voice/pulse orb.
+ * - Smoothly glides (ValueAnimator) into empty screen areas discovered from the
+ *   active Accessibility tree and automatically dodges incoming AI tap/swipe targets.
+ * - Fully draggable anywhere by finger with subtle magnetic edge snapping.
  */
 public final class FloatingVoiceOrbOverlay {
     private static final String TAG = "OmniVoiceOverlay";
@@ -43,15 +46,16 @@ public final class FloatingVoiceOrbOverlay {
     private final Context context;
     private final WindowManager windowManager;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final PathInterpolator glideInterpolator = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
 
     private LinearLayout rootPill;
     private GradientDrawable pillBg;
     private VoiceOrbBarsView orbView;
-    private TextView targetLabel;
-    private TextView captionLabel;
+    private TextView tickerLabel;
     private ActionIconButton muteButton;
     private ActionIconButton stopButton;
     private WindowManager.LayoutParams layoutParams;
+    private ValueAnimator glideAnimator;
 
     private Callbacks callbacks;
     private boolean attached;
@@ -60,7 +64,8 @@ public final class FloatingVoiceOrbOverlay {
     private int savedY;
 
     private String currentTarget = "phone";
-    private String currentCaption = "Listening · Phone";
+    private String currentModel = "";
+    private String currentCaption = "Listening…";
     private boolean currentConnecting;
     private boolean currentAiMuted;
     private boolean currentExecMode;
@@ -79,6 +84,15 @@ public final class FloatingVoiceOrbOverlay {
             final String target,
             final String caption,
             final boolean running) {
+        showExecution(nextCallbacks, target, caption, running, null);
+    }
+
+    public void showExecution(
+            final Callbacks nextCallbacks,
+            final String target,
+            final String caption,
+            final boolean running,
+            final String model) {
         mainHandler.post(() -> {
             if (autoHideRunnable != null) {
                 mainHandler.removeCallbacks(autoHideRunnable);
@@ -86,6 +100,9 @@ public final class FloatingVoiceOrbOverlay {
             }
             this.currentExecMode = true;
             this.currentRunning = running;
+            if (model != null && !model.trim().isEmpty()) {
+                this.currentModel = model.trim();
+            }
             showOnMain(nextCallbacks, target, caption, false, currentAiMuted);
             if (!running) {
                 autoHideRunnable = () -> {
@@ -94,8 +111,25 @@ public final class FloatingVoiceOrbOverlay {
                         hideOnMain();
                     }
                 };
-                mainHandler.postDelayed(autoHideRunnable, 2500L);
+                mainHandler.postDelayed(autoHideRunnable, 2000L);
             }
+        });
+    }
+
+    public void setActiveModel(final String model) {
+        if (model == null || model.trim().isEmpty()) return;
+        mainHandler.post(() -> {
+            this.currentModel = model.trim();
+            if (attached) renderState();
+        });
+    }
+
+    public void appendActivity(final String caption, final boolean running) {
+        if (caption == null || caption.trim().isEmpty()) return;
+        mainHandler.post(() -> {
+            this.currentCaption = caption.trim();
+            this.currentRunning = running;
+            if (attached) renderState();
         });
     }
 
@@ -105,6 +139,148 @@ public final class FloatingVoiceOrbOverlay {
 
     public boolean isAttached() {
         return attached;
+    }
+
+    /**
+     * Smoothly glides the micro-capsule into the emptiest screen perimeter zone,
+     * dodging any active gesture focus point `(focusX, focusY)` and avoiding
+     * dense UI element rectangles collected from the active Accessibility tree.
+     */
+    public void floatToEmptyArea(
+            final List<Rect> obstacles,
+            final float focusX,
+            final float focusY,
+            final boolean hasFocus) {
+        mainHandler.post(() -> floatToEmptyAreaOnMain(obstacles, focusX, focusY, hasFocus));
+    }
+
+    private void floatToEmptyAreaOnMain(
+            List<Rect> obstacles,
+            float focusX,
+            float focusY,
+            boolean hasFocus) {
+        if (!attached || rootPill == null || layoutParams == null || windowManager == null) return;
+
+        DisplayMetrics dm = context.getResources().getDisplayMetrics();
+        int screenW = Math.max(1, dm.widthPixels);
+        int screenH = Math.max(1, dm.heightPixels);
+        int pillW = rootPill.getWidth() > dp(60) ? rootPill.getWidth() : dp(188);
+        int pillH = rootPill.getHeight() > dp(24) ? rootPill.getHeight() : dp(36);
+
+        int marginX = dp(10);
+        int topY = dp(44);
+        int bottomY = Math.max(topY, screenH - pillH - dp(72));
+        int midY = Math.round((topY + bottomY) * 0.48f);
+        int leftX = marginX;
+        int rightX = Math.max(leftX, screenW - pillW - marginX);
+        float clearance = dp(116);
+
+        // If user manually placed the capsule, keep it there unless a live AI gesture lands near it
+        if (hasUserPosition) {
+            if (!hasFocus) return;
+            float distToCur = distancePointToRect(focusX, focusY, layoutParams.x, layoutParams.y, pillW, pillH);
+            if (distToCur >= clearance) return;
+        }
+
+        int[][] candidates = new int[][]{
+                {rightX, topY},
+                {leftX, topY},
+                {rightX, midY},
+                {leftX, midY},
+                {rightX, bottomY},
+                {leftX, bottomY}
+        };
+
+        float pillArea = Math.max(1f, pillW * pillH);
+        float diag = (float) Math.hypot(screenW, screenH);
+        int bestX = layoutParams.x;
+        int bestY = layoutParams.y;
+        float bestScore = Float.MAX_VALUE;
+
+        for (int i = 0; i < candidates.length; i++) {
+            int cx = candidates[i][0];
+            int cy = candidates[i][1];
+            float score = i * 12f;
+
+            if (obstacles != null) {
+                float overlap = 0f;
+                for (Rect obs : obstacles) {
+                    if (obs == null) continue;
+                    int ox1 = Math.max(cx, obs.left);
+                    int oy1 = Math.max(cy, obs.top);
+                    int ox2 = Math.min(cx + pillW, obs.right);
+                    int oy2 = Math.min(cy + pillH, obs.bottom);
+                    if (ox2 > ox1 && oy2 > oy1) {
+                        overlap += (ox2 - ox1) * (oy2 - oy1);
+                    }
+                }
+                score += Math.min(3f, overlap / pillArea) * 1000f;
+            }
+
+            if (hasFocus) {
+                float dist = distancePointToRect(focusX, focusY, cx, cy, pillW, pillH);
+                if (dist < clearance) {
+                    float prox = (clearance - dist) / clearance;
+                    score += 2400f * prox * prox + 600f;
+                } else {
+                    score += Math.max(0f, 80f - (dist / diag) * 80f);
+                }
+            }
+
+            // Gentle stability bias to avoid unnecessary hopping
+            float moveDist = (float) Math.hypot(cx - layoutParams.x, cy - layoutParams.y);
+            score += (moveDist / diag) * 65f;
+
+            if (score < bestScore) {
+                bestScore = score;
+                bestX = cx;
+                bestY = cy;
+            }
+        }
+
+        if (Math.abs(bestX - layoutParams.x) > dp(4) || Math.abs(bestY - layoutParams.y) > dp(4)) {
+            glideToPositionOnMain(bestX, bestY);
+        }
+    }
+
+    private void glideToPositionOnMain(final int targetX, final int targetY) {
+        if (!attached || rootPill == null || layoutParams == null || windowManager == null) return;
+        if (glideAnimator != null) {
+            glideAnimator.cancel();
+            glideAnimator = null;
+        }
+        final int startX = layoutParams.x;
+        final int startY = layoutParams.y;
+        final int dx = targetX - startX;
+        final int dy = targetY - startY;
+        if (Math.hypot(dx, dy) <= dp(2)) return;
+
+        glideAnimator = ValueAnimator.ofFloat(0f, 1f);
+        glideAnimator.setDuration(300L);
+        glideAnimator.setInterpolator(glideInterpolator);
+        glideAnimator.addUpdateListener(anim -> {
+            if (!attached || rootPill == null || layoutParams == null || windowManager == null) {
+                anim.cancel();
+                return;
+            }
+            float t = (float) anim.getAnimatedValue();
+            layoutParams.x = Math.round(startX + dx * t);
+            layoutParams.y = Math.round(startY + dy * t);
+            savedX = layoutParams.x;
+            savedY = layoutParams.y;
+            try {
+                windowManager.updateViewLayout(rootPill, layoutParams);
+            } catch (Exception ignored) {
+                anim.cancel();
+            }
+        });
+        glideAnimator.start();
+    }
+
+    private static float distancePointToRect(float px, float py, int rx, int ry, int rw, int rh) {
+        float dx = Math.max(rx - px, Math.max(0f, px - (rx + rw)));
+        float dy = Math.max(ry - py, Math.max(0f, py - (ry + rh)));
+        return (float) Math.hypot(dx, dy);
     }
 
     /**
@@ -230,8 +406,9 @@ public final class FloatingVoiceOrbOverlay {
             ensureViews();
             DisplayMetrics dm = context.getResources().getDisplayMetrics();
             if (!hasUserPosition) {
-                savedX = dp(12);
-                savedY = Math.max(dp(48), Math.round(dm.heightPixels * 0.12f));
+                // Default to uncluttered top-right safe area
+                savedX = Math.max(dp(10), dm.widthPixels - dp(196) - dp(10));
+                savedY = dp(44);
             }
             layoutParams = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
@@ -248,7 +425,7 @@ public final class FloatingVoiceOrbOverlay {
                 windowManager.addView(rootPill, layoutParams);
                 attached = true;
             } catch (Exception e) {
-                Log.w(TAG, "Failed to attach floating voice orb overlay", e);
+                Log.w(TAG, "Failed to attach floating micro-capsule overlay", e);
                 attached = false;
                 return;
             }
@@ -260,6 +437,10 @@ public final class FloatingVoiceOrbOverlay {
         if (autoHideRunnable != null) {
             mainHandler.removeCallbacks(autoHideRunnable);
             autoHideRunnable = null;
+        }
+        if (glideAnimator != null) {
+            glideAnimator.cancel();
+            glideAnimator = null;
         }
         currentExecMode = false;
         currentRunning = false;
@@ -285,75 +466,51 @@ public final class FloatingVoiceOrbOverlay {
         if (caption != null && !caption.trim().isEmpty()) {
             this.currentCaption = caption.trim();
         } else if (connecting) {
-            this.currentCaption = "Connecting voice…";
+            this.currentCaption = "Connecting…";
         } else {
-            this.currentCaption = "Listening · " + ("phone".equals(currentTarget) ? "Phone" : "PC");
+            this.currentCaption = "Listening…";
         }
     }
 
     private void ensureViews() {
         if (rootPill != null) return;
 
+        // Ultra-compact single-row 36dp micro-capsule
         rootPill = new LinearLayout(context);
         rootPill.setOrientation(LinearLayout.HORIZONTAL);
         rootPill.setGravity(Gravity.CENTER_VERTICAL);
-        rootPill.setPadding(dp(7), dp(6), dp(8), dp(6));
+        rootPill.setPadding(dp(7), dp(5), dp(6), dp(5));
         rootPill.setElevation(dp(10));
         rootPill.setContentDescription(OVERLAY_TAG);
         rootPill.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
 
         pillBg = new GradientDrawable();
         pillBg.setCornerRadius(dp(999));
-        pillBg.setColor(0xEB0E1116);
-        pillBg.setStroke(Math.max(2, dp(1)), 0x7714B8A6);
+        pillBg.setColor(0xF0111317);
+        pillBg.setStroke(Math.max(2, dp(1)), 0x44FFFFFF);
         rootPill.setBackground(pillBg);
 
-        // 1. Reactive dual-level voice orb emblem (User teal + AI amber)
         orbView = new VoiceOrbBarsView(context);
-        LinearLayout.LayoutParams orbLp = new LinearLayout.LayoutParams(dp(38), dp(38));
-        orbLp.rightMargin = dp(8);
+        LinearLayout.LayoutParams orbLp = new LinearLayout.LayoutParams(dp(24), dp(24));
+        orbLp.rightMargin = dp(7);
         rootPill.addView(orbView, orbLp);
 
-        // 2. Compact live target + status caption column
-        LinearLayout textCol = new LinearLayout(context);
-        textCol.setOrientation(LinearLayout.VERTICAL);
-        textCol.setGravity(Gravity.CENTER_VERTICAL);
-
-        targetLabel = new TextView(context);
-        targetLabel.setTextSize(10f);
-        targetLabel.setTypeface(Typeface.DEFAULT_BOLD);
-        targetLabel.setSingleLine(true);
-        targetLabel.setLetterSpacing(0.04f);
-        targetLabel.setTextColor(0xFF2DD4BF);
-        textCol.addView(targetLabel);
-
-        captionLabel = new TextView(context);
-        captionLabel.setTextSize(11.5f);
-        captionLabel.setTextColor(0xFFF4F4F5);
-        captionLabel.setSingleLine(true);
-        captionLabel.setEllipsize(TextUtils.TruncateAt.END);
-        captionLabel.setMaxWidth(dp(146));
-        textCol.addView(captionLabel);
-
-        LinearLayout.LayoutParams colLp = new LinearLayout.LayoutParams(
+        tickerLabel = new TextView(context);
+        tickerLabel.setTextSize(11.5f);
+        tickerLabel.setTextColor(0xFFF4F4F5);
+        tickerLabel.setSingleLine(true);
+        tickerLabel.setEllipsize(TextUtils.TruncateAt.END);
+        tickerLabel.setMaxWidth(dp(124));
+        LinearLayout.LayoutParams tickerLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        colLp.rightMargin = dp(8);
-        rootPill.addView(textCol, colLp);
+        tickerLp.rightMargin = dp(7);
+        rootPill.addView(tickerLabel, tickerLp);
 
-        // Drag or tap the orb/caption body to move or jump straight back into OmniDesk
-        View.OnTouchListener dragOrOpenListener = new DragOrTapListener(() -> {
-            Callbacks cb = callbacks;
-            if (cb != null) cb.onOpenApp();
-        });
-        orbView.setOnTouchListener(dragOrOpenListener);
-        textCol.setOnTouchListener(dragOrOpenListener);
-        rootPill.setOnTouchListener(dragOrOpenListener);
-
-        // 3. Mute / Unmute AI voice button
+        // Mute / Unmute AI voice button (shown only during live voice sessions)
         muteButton = new ActionIconButton(context, ActionIconButton.KIND_MUTE);
-        LinearLayout.LayoutParams muteLp = new LinearLayout.LayoutParams(dp(34), dp(34));
-        muteLp.rightMargin = dp(6);
+        LinearLayout.LayoutParams muteLp = new LinearLayout.LayoutParams(dp(24), dp(24));
+        muteLp.rightMargin = dp(4);
         muteButton.setOnClickListener(v -> {
             currentAiMuted = !currentAiMuted;
             muteButton.setMuted(currentAiMuted);
@@ -365,9 +522,9 @@ public final class FloatingVoiceOrbOverlay {
         });
         rootPill.addView(muteButton, muteLp);
 
-        // 4. Stop button: short tap aborts active task/voice; long press triggers full Hard Stop
+        // Stop button: short tap aborts active task/voice; long press triggers full Hard Stop
         stopButton = new ActionIconButton(context, ActionIconButton.KIND_STOP);
-        LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        LinearLayout.LayoutParams stopLp = new LinearLayout.LayoutParams(dp(24), dp(24));
         stopButton.setOnClickListener(v -> {
             hideOnMain();
             Callbacks cb = callbacks;
@@ -380,28 +537,31 @@ public final class FloatingVoiceOrbOverlay {
             return true;
         });
         rootPill.addView(stopButton, stopLp);
+
+        // Drag or tap body to smoothly reposition or open OmniDesk Phone
+        View.OnTouchListener dragOrOpenListener = new DragOrTapListener(() -> {
+            Callbacks cb = callbacks;
+            if (cb != null) cb.onOpenApp();
+        });
+        orbView.setOnTouchListener(dragOrOpenListener);
+        tickerLabel.setOnTouchListener(dragOrOpenListener);
+        rootPill.setOnTouchListener(dragOrOpenListener);
     }
 
     private void renderState() {
         if (rootPill == null) return;
         boolean phoneTarget = "phone".equals(currentTarget);
-        pillBg.setStroke(Math.max(2, dp(1)), phoneTarget ? 0x8814B8A6 : 0x55E4E4E7);
-        if (currentExecMode) {
-            targetLabel.setText(currentRunning
-                    ? (phoneTarget ? "EXEC · PHONE" : "EXEC · PC")
-                    : (phoneTarget ? "DONE · PHONE" : "DONE · PC"));
-            targetLabel.setTextColor(currentRunning
-                    ? (phoneTarget ? 0xFF2DD4BF : 0xFF60A5FA)
-                    : 0xFFA1A1AA);
-        } else {
-            targetLabel.setText(currentConnecting
-                    ? "CONNECTING"
-                    : (phoneTarget ? "LIVE · PHONE" : "LIVE · PC"));
-            targetLabel.setTextColor(currentConnecting
-                    ? 0xFFFBBF24
-                    : (phoneTarget ? 0xFF2DD4BF : 0xFFE4E4E7));
-        }
-        captionLabel.setText(currentCaption);
+        pillBg.setStroke(
+                Math.max(2, dp(1)),
+                (currentExecMode && currentRunning) || !currentExecMode
+                        ? (phoneTarget ? 0x7714B8A6 : 0x7738BDF8)
+                        : 0x38E4E4E7);
+
+        String displayText = currentCaption != null && !currentCaption.trim().isEmpty()
+                ? currentCaption.trim()
+                : (currentConnecting ? "Connecting…" : "Listening…");
+        tickerLabel.setText(displayText);
+
         orbView.setTargetPhone(phoneTarget);
         float execPulse = (currentExecMode && currentRunning) ? 0.65f : 0f;
         orbView.setLevels(
@@ -439,6 +599,10 @@ public final class FloatingVoiceOrbOverlay {
             if (layoutParams == null || !attached) return false;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    if (glideAnimator != null) {
+                        glideAnimator.cancel();
+                        glideAnimator = null;
+                    }
                     moved = false;
                     downRawX = event.getRawX();
                     downRawY = event.getRawY();
@@ -453,10 +617,12 @@ public final class FloatingVoiceOrbOverlay {
                     }
                     if (moved) {
                         DisplayMetrics dm = context.getResources().getDisplayMetrics();
-                        int maxW = Math.max(0, dm.widthPixels - Math.max(rootPill.getWidth(), dp(120)));
-                        int maxH = Math.max(dp(48), dm.heightPixels - Math.max(rootPill.getHeight(), dp(56)) - dp(24));
-                        layoutParams.x = Math.max(dp(6), Math.min(maxW - dp(6), Math.round(startX + dx)));
-                        layoutParams.y = Math.max(dp(32), Math.min(maxH, Math.round(startY + dy)));
+                        int pillW = Math.max(rootPill.getWidth(), dp(120));
+                        int pillH = Math.max(rootPill.getHeight(), dp(36));
+                        int maxX = Math.max(dp(8), dm.widthPixels - pillW - dp(8));
+                        int maxY = Math.max(dp(32), dm.heightPixels - pillH - dp(24));
+                        layoutParams.x = Math.max(dp(8), Math.min(maxX, Math.round(startX + dx)));
+                        layoutParams.y = Math.max(dp(32), Math.min(maxY, Math.round(startY + dy)));
                         savedX = layoutParams.x;
                         savedY = layoutParams.y;
                         hasUserPosition = true;
@@ -469,6 +635,25 @@ public final class FloatingVoiceOrbOverlay {
                 case MotionEvent.ACTION_UP:
                     if (!moved && onTap != null) {
                         onTap.run();
+                    } else if (moved) {
+                        // Subtle magnetic edge snap when dropped near a screen border
+                        DisplayMetrics dm = context.getResources().getDisplayMetrics();
+                        int pillW = Math.max(rootPill.getWidth(), dp(120));
+                        int pillH = Math.max(rootPill.getHeight(), dp(36));
+                        int minX = dp(10);
+                        int maxX = Math.max(minX, dm.widthPixels - pillW - dp(10));
+                        int minY = dp(40);
+                        int maxY = Math.max(minY, dm.heightPixels - pillH - dp(48));
+                        int snapX = layoutParams.x;
+                        int snapY = layoutParams.y;
+                        int threshold = dp(24);
+                        if (Math.abs(snapX - minX) <= threshold) snapX = minX;
+                        else if (Math.abs(snapX - maxX) <= threshold) snapX = maxX;
+                        if (Math.abs(snapY - minY) <= threshold) snapY = minY;
+                        else if (Math.abs(snapY - maxY) <= threshold) snapY = maxY;
+                        if (snapX != layoutParams.x || snapY != layoutParams.y) {
+                            glideToPositionOnMain(snapX, snapY);
+                        }
                     }
                     return true;
                 default:
@@ -477,7 +662,7 @@ public final class FloatingVoiceOrbOverlay {
         }
     }
 
-    /** Custom circular Voice Orb with live reactive User (teal) & AI (amber) level bars. */
+    /** Ultra-compact 24dp circular Voice Orb with live reactive audio bars. */
     private final class VoiceOrbBarsView extends View {
         private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -494,7 +679,7 @@ public final class FloatingVoiceOrbOverlay {
         VoiceOrbBarsView(Context ctx) {
             super(ctx);
             ringPaint.setStyle(Paint.Style.STROKE);
-            ringPaint.setStrokeWidth(Math.max(2f, dp(1.5f)));
+            ringPaint.setStrokeWidth(Math.max(1.8f, dp(1.2f)));
             userBarPaint.setColor(0xFF5EEAD4);
             aiBarPaint.setColor(0xFFFCD34D);
         }
@@ -524,7 +709,7 @@ public final class FloatingVoiceOrbOverlay {
             float h = getHeight();
             float cx = w / 2f;
             float cy = h / 2f;
-            float radius = Math.min(w, h) / 2f - dp(1.5f);
+            float radius = Math.min(w, h) / 2f - dp(1f);
 
             bgPaint.setColor(phoneTarget ? 0xFF042F2E : 0xFF18181B);
             canvas.drawCircle(cx, cy, radius, bgPaint);
@@ -536,27 +721,26 @@ public final class FloatingVoiceOrbOverlay {
             } else if (phoneTarget) {
                 ringPaint.setColor(Color.argb(ringAlpha, 45, 212, 191));
             } else {
-                ringPaint.setColor(Color.argb(ringAlpha, 228, 228, 231));
+                ringPaint.setColor(Color.argb(ringAlpha, 56, 189, 248));
             }
             canvas.drawCircle(cx, cy, radius, ringPaint);
 
-            // Draw 4 centered rounded audio bars: [userInner, userOuter, aiInner, aiOuter]
-            float barW = dp(3.2f);
-            float gap = dp(2.4f);
-            float totalW = barW * 4f + gap * 3f;
+            // 3 crisp micro equalizer bars
+            float barW = dp(2.4f);
+            float gap = dp(2f);
+            float totalW = barW * 3f + gap * 2f;
             float startX = cx - totalW / 2f;
-            float maxBarH = h * 0.48f;
-            float minBarH = h * 0.16f;
+            float maxBarH = h * 0.50f;
+            float minBarH = h * 0.18f;
 
-            float u1 = minBarH + (maxBarH - minBarH) * Math.min(1f, 0.20f + userLevel * 0.95f);
-            float u2 = minBarH + (maxBarH - minBarH) * Math.min(1f, 0.34f + userLevel * 1.15f);
+            float b1 = minBarH + (maxBarH - minBarH) * Math.min(1f, 0.22f + userLevel * 0.95f);
+            float b2 = minBarH + (maxBarH - minBarH) * Math.min(1f, 0.36f + Math.max(userLevel, aiMuted ? 0f : aiLevel) * 1.05f);
             float effectiveAi = aiMuted ? 0f : aiLevel;
-            float a1 = minBarH + (maxBarH - minBarH) * Math.min(1f, (aiMuted ? 0.05f : 0.30f) + effectiveAi * 1.15f);
-            float a2 = minBarH + (maxBarH - minBarH) * Math.min(1f, (aiMuted ? 0.05f : 0.18f) + effectiveAi * 0.95f);
+            float b3 = minBarH + (maxBarH - minBarH) * Math.min(1f, (aiMuted ? 0.08f : 0.24f) + effectiveAi * 0.95f);
 
             aiBarPaint.setColor(aiMuted ? 0xFF71717A : 0xFFFCD34D);
-            float[] heights = new float[]{u1, u2, a1, a2};
-            for (int i = 0; i < 4; i++) {
+            float[] heights = new float[]{b1, b2, b3};
+            for (int i = 0; i < 3; i++) {
                 float left = startX + i * (barW + gap);
                 float bh = heights[i];
                 barRect.set(left, cy - bh / 2f, left + barW, cy + bh / 2f);
@@ -565,7 +749,7 @@ public final class FloatingVoiceOrbOverlay {
         }
     }
 
-    /** Compact crisp circular vector button for Mute AI and Stop Voice. */
+    /** Crisp 24dp circular micro button for Mute AI and Stop. */
     private final class ActionIconButton extends View {
         static final int KIND_MUTE = 1;
         static final int KIND_STOP = 2;
@@ -582,7 +766,7 @@ public final class FloatingVoiceOrbOverlay {
             strokePaint.setStyle(Paint.Style.STROKE);
             strokePaint.setStrokeCap(Paint.Cap.ROUND);
             strokePaint.setStrokeJoin(Paint.Join.ROUND);
-            strokePaint.setStrokeWidth(Math.max(2f, dp(1.8f)));
+            strokePaint.setStrokeWidth(Math.max(1.8f, dp(1.5f)));
         }
 
         private float dp(float v) {
@@ -605,10 +789,10 @@ public final class FloatingVoiceOrbOverlay {
             float r = Math.min(w, h) / 2f;
 
             if (kind == KIND_STOP) {
-                fillPaint.setColor(0x33F43F5E);
+                fillPaint.setColor(0x40F43F5E);
                 canvas.drawCircle(cx, cy, r, fillPaint);
                 strokePaint.setColor(0xFFFDA4AF);
-                float arm = dp(5f);
+                float arm = dp(3.8f);
                 canvas.drawLine(cx - arm, cy - arm, cx + arm, cy + arm, strokePaint);
                 canvas.drawLine(cx + arm, cy - arm, cx - arm, cy + arm, strokePaint);
                 return;
@@ -618,20 +802,17 @@ public final class FloatingVoiceOrbOverlay {
             canvas.drawCircle(cx, cy, r, fillPaint);
             strokePaint.setColor(muted ? 0xFFFBBF24 : 0xFFE4E4E7);
 
-            // Minimal geometric speaker icon
-            float sx = cx - dp(4.5f);
-            canvas.drawRect(sx - dp(1.5f), cy - dp(2.2f), sx + dp(1.2f), cy + dp(2.2f), strokePaint);
-            canvas.drawLine(sx + dp(1.2f), cy - dp(2.2f), sx + dp(4.6f), cy - dp(5f), strokePaint);
-            canvas.drawLine(sx + dp(4.6f), cy - dp(5f), sx + dp(4.6f), cy + dp(5f), strokePaint);
-            canvas.drawLine(sx + dp(4.6f), cy + dp(5f), sx + dp(1.2f), cy + dp(2.2f), strokePaint);
+            float sx = cx - dp(3.6f);
+            canvas.drawRect(sx - dp(1.2f), cy - dp(1.8f), sx + dp(1.0f), cy + dp(1.8f), strokePaint);
+            canvas.drawLine(sx + dp(1.0f), cy - dp(1.8f), sx + dp(3.8f), cy - dp(4f), strokePaint);
+            canvas.drawLine(sx + dp(3.8f), cy - dp(4f), sx + dp(3.8f), cy + dp(4f), strokePaint);
+            canvas.drawLine(sx + dp(3.8f), cy + dp(4f), sx + dp(1.0f), cy + dp(1.8f), strokePaint);
 
             if (muted) {
-                // Crisp mute slash
-                canvas.drawLine(cx + dp(2.2f), cy - dp(3f), cx + dp(6.6f), cy + dp(3f), strokePaint);
-                canvas.drawLine(cx + dp(6.6f), cy - dp(3f), cx + dp(2.2f), cy + dp(3f), strokePaint);
+                canvas.drawLine(cx + dp(1.8f), cy - dp(2.4f), cx + dp(5.2f), cy + dp(2.4f), strokePaint);
+                canvas.drawLine(cx + dp(5.2f), cy - dp(2.4f), cx + dp(1.8f), cy + dp(2.4f), strokePaint);
             } else {
-                // Sound wave arc
-                RectF arc = new RectF(cx + dp(0.5f), cy - dp(4.2f), cx + dp(6.5f), cy + dp(4.2f));
+                RectF arc = new RectF(cx + dp(0.4f), cy - dp(3.4f), cx + dp(5.2f), cy + dp(3.4f));
                 canvas.drawArc(arc, -48f, 96f, false, strokePaint);
             }
         }

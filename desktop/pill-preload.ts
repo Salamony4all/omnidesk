@@ -24,4 +24,7 @@ contextBridge.exposeInMainWorld('omnideskPill', {
   hidePill: () => {
     ipcRenderer.send('omnidesk:hide-pill');
   },
+  autoFloat: () => {
+    ipcRenderer.send('omnidesk:pill-auto-float');
+  },
 });

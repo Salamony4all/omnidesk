@@ -7,6 +7,7 @@ import type {
 } from '../../shared/types.ts';
 import { ensureDataDir, safeResolveInside } from './env-sanitizer.ts';
 import { redactSecretsFromSummary } from '../../shared/safety-guards.ts';
+import { sanitizeHistoryForModel } from '../../shared/task-context-utils.ts';
 
 export interface StoredChatSession {
   id: string;
@@ -281,6 +282,19 @@ export class SessionStore {
     return { deleted: true, activeSession: this.getActiveSession() };
   }
 
+  clearActiveSession(): { session: StoredChatSession; summary: ChatSessionSummary } {
+    const active = this.getActiveSession();
+    active.messages = [];
+    active.rollingSummary = '';
+    active.compactedUntilIndex = 0;
+    active.savedTokens = 0;
+    active.lastAutoCompactedAt = null;
+    active.title = 'New session';
+    active.updatedAt = new Date().toISOString();
+    this.save();
+    return { session: active, summary: summarizeSession(active) };
+  }
+
   appendMessage(item: ChatStreamItem): ChatStreamItem {
     const session = this.getActiveSession();
     session.messages.push(item);
@@ -484,7 +498,7 @@ export class SessionStore {
       : '';
 
     return {
-      history,
+      history: sanitizeHistoryForModel(history),
       memoryBlock,
       stats,
       autoCompacted,

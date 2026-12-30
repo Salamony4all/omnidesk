@@ -551,6 +551,11 @@ export function isGoogleFallbackableError(err: unknown): {
     return { fallbackable: true, reason: 'http_client_error', cooldownMs: 20_000 };
   }
 
+  // False-positive 400 safety block (e.g. benign desktop prompt blocked by one preview endpoint) -> 15s cooldown + fallback
+  if (/safety violations?|harmful content|blocked due to safety|PROHIBITED_CONTENT|SAFETY/i.test(msg) && /\b400\b|blocked|safety/i.test(msg)) {
+    return { fallbackable: true, reason: 'safety_filter', cooldownMs: 15_000 };
+  }
+
   // Network / request timeout -> 45s cooldown
   if (/timed?\s*out|timeout|etimedout|econnreset|socket hang up|fetch failed/i.test(msg)) {
     return { fallbackable: true, reason: 'timeout', cooldownMs: 45_000 };

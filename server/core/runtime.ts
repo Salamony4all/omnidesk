@@ -18,6 +18,7 @@ import type {
   HostOperatingMode,
   InstalledBrowserOption,
   LiveActionStep,
+  LiveVoiceQuotaSnapshot,
   RemotePairingPublicState,
   SafetyPolicy,
   ScreenAnnotation,
@@ -54,12 +55,24 @@ import {
   shouldRestoreUserCursor,
   upsertLiveAction,
 } from '../../shared/action-stream.ts';
+import {
+  resolveRunningModelLabel,
+  shouldAutoRestoreConsoleOnTaskEnd,
+  type TaskLifecycleEvent,
+} from '../../shared/task-lifecycle.ts';
 import { PriorityArbiter } from './arbiter.ts';
 import { AuditLogger } from './audit-log.ts';
 import { ScreenRingBuffer, computeScreenBufferSchedule } from './screen-ring-buffer.ts';
 import { SettingsStore } from './settings-store.ts';
 import { ProviderStore } from './provider-store.ts';
 import { SessionStore } from './session-store.ts';
+import { LiveQuotaStore } from './live-quota-store.ts';
+import {
+  detectRequestedNonChromeBrowser,
+  isPureConversationalPrompt,
+  selectTaskHistory,
+} from '../../shared/task-context-utils.ts';
+import { shouldUseSilentLiveForTypedChat } from '../../shared/live-quota.ts';
 import {
   checkAiAssistantWindowGuard,
   checkSelfPauseInteractionGuard,
@@ -182,6 +195,7 @@ export class OmniDeskRuntime extends EventEmitter {
   readonly settingsStore: SettingsStore;
   readonly providerStore: ProviderStore;
   readonly sessionStore: SessionStore;
+  readonly liveQuotaStore: LiveQuotaStore;
   readonly auditLogger: AuditLogger;
   readonly windowsDriver: WindowsDesktopDriver;
   readonly androidDriver: AndroidAdbDriver;
@@ -227,6 +241,9 @@ export class OmniDeskRuntime extends EventEmitter {
   private screenBufferUnchangedTicks = 0;
   private screenBufferDisposed = false;
   private minimizedForActiveTask = false;
+  private pendingAutoRestoreTimer: ReturnType<typeof setTimeout> | null = null;
+  private activeRunningModel: string | null = null;
+  private lastTaskLifecycle: TaskLifecycleEvent | null = null;
   private systemActivityProvider:
     | (() => { idleSeconds: number; screenLocked: boolean; systemSuspended: boolean })
     | null = null;
@@ -238,6 +255,7 @@ export class OmniDeskRuntime extends EventEmitter {
     this.settingsStore = new SettingsStore();
     this.providerStore = new ProviderStore();
     this.sessionStore = new SessionStore();
+    this.liveQuotaStore = new LiveQuotaStore();
     const initial = this.settingsStore.get();
 
     this.arbiter = new PriorityArbiter(
@@ -1022,6 +1040,67 @@ export class OmniDeskRuntime extends EventEmitter {
     };
   }
 
+  clearActiveChatSession(): {
+    session: ChatSessionSummary;
+    activeSessionId: string;
+    sessions: ChatSessionSummary[];
+    messages: ChatStreamItem[];
+  } {
+    if (this.arbiter.getState().activeController === 'text_chat') {
+      this.arbiter.abortActive('Chat cleared');
+    }
+    const { summary } = this.sessionStore.clearActiveSession();
+    this.liveActions = [];
+    this.lastVerification = null;
+    this.broadcast('actions', []);
+    this.broadcastSessionsState(true);
+    this.broadcast('chat_cleared', { sessionId: summary.id });
+    return {
+      session: summary,
+      ...this.listSessions(),
+      messages: [],
+    };
+  }
+
+  private resolveLiveQuotaTier(): 'free' | 'billed' {
+    const pub = this.providerStore.getPublicState();
+    return pub.activeTier === 'billed' ? 'billed' : 'free';
+  }
+
+  getLiveQuotaSnapshot(): LiveVoiceQuotaSnapshot {
+    const model = this.getSettings().voice.liveModel || 'gemini-4-live';
+    return this.liveQuotaStore.getSnapshot(model, this.resolveLiveQuotaTier());
+  }
+
+  recordLiveSessionStart(model: string): LiveVoiceQuotaSnapshot {
+    this.liveQuotaStore.syncTier(this.resolveLiveQuotaTier());
+    const snap = this.liveQuotaStore.recordSessionStart(model);
+    this.broadcast('live_quota', snap);
+    return snap;
+  }
+
+  recordLiveUsageSeconds(model: string, seconds: number): LiveVoiceQuotaSnapshot {
+    this.liveQuotaStore.syncTier(this.resolveLiveQuotaTier());
+    const snap = this.liveQuotaStore.recordUsageSeconds(model, seconds);
+    this.broadcast('live_quota', snap);
+    return snap;
+  }
+
+  markLiveQuotaExhausted(model: string, rawError: string): LiveVoiceQuotaSnapshot {
+    this.liveQuotaStore.syncTier(this.resolveLiveQuotaTier());
+    const snap = this.liveQuotaStore.markExhausted(model, rawError);
+    this.broadcast('live_quota', snap);
+    return snap;
+  }
+
+  resetLiveQuota(): LiveVoiceQuotaSnapshot {
+    const model = this.getSettings().voice.liveModel || 'gemini-4-live';
+    this.liveQuotaStore.syncTier(this.resolveLiveQuotaTier());
+    const snap = this.liveQuotaStore.reset(model);
+    this.broadcast('live_quota', snap);
+    return snap;
+  }
+
   getRecentMessages(limit = 8): Array<{
     id: string;
     role: ChatStreamItem['role'];
@@ -1063,13 +1142,58 @@ export class OmniDeskRuntime extends EventEmitter {
     );
   }
 
+  getRunningModelName(): string {
+    if (this.activeRunningModel) return this.activeRunningModel;
+    const settings = this.getSettings();
+    const prov = this.providerStore.getPublicState();
+    const liveOnly = settings.voice?.liveAutoDelegate === false;
+    const liveQuota = this.getLiveQuotaSnapshot();
+    const liveQuotaExhausted = Boolean(
+      liveQuota && (liveQuota.status === 'exhausted' || liveQuota.modelExhausted),
+    );
+    return resolveRunningModelLabel({
+      liveActive: hasActiveLiveSession(this) || (liveOnly && !liveQuotaExhausted),
+      liveModel: settings.voice?.liveModel,
+      activeModel: prov.activeModel || settings.geminiModel,
+      fallbackModel: settings.geminiModel,
+    });
+  }
+
+  getLastTaskLifecycle(): TaskLifecycleEvent | null {
+    return this.lastTaskLifecycle ? { ...this.lastTaskLifecycle } : null;
+  }
+
+  private cancelPendingAutoRestore(): void {
+    if (this.pendingAutoRestoreTimer) {
+      clearTimeout(this.pendingAutoRestoreTimer);
+      this.pendingAutoRestoreTimer = null;
+    }
+  }
+
+  private notifyTaskLifecycle(event: TaskLifecycleEvent): void {
+    this.lastTaskLifecycle = event;
+    this.broadcast('task_lifecycle', event);
+    if (event.autoRestore) {
+      this.cancelPendingAutoRestore();
+      this.pendingAutoRestoreTimer = setTimeout(() => {
+        this.pendingAutoRestoreTimer = null;
+        if (this.arbiter.getState().activeController === 'idle') {
+          this.emit('window_expand_console');
+        }
+      }, 650);
+    }
+  }
+
   private recordLiveAction(step: LiveActionStep): void {
     const enriched: LiveActionStep = {
       ...step,
       device: step.device ?? (this.isPhoneControlTool(step.toolName) ? 'phone' : 'pc'),
     };
     this.liveActions = upsertLiveAction(this.liveActions, enriched, 12);
-    this.broadcast('action_event', enriched);
+    this.broadcast('action_event', {
+      ...enriched,
+      model: this.getRunningModelName(),
+    });
   }
 
   private emitAiCursor(event: AiCursorEvent): void {
@@ -1361,6 +1485,7 @@ export class OmniDeskRuntime extends EventEmitter {
       controlTarget: this.getControlTargetState(),
       androidBridge: this.androidDriver.getCachedStatus(),
       phoneControl: this.getPhoneControlStatus(),
+      liveQuota: this.getLiveQuotaSnapshot(),
     };
   }
 
@@ -2222,6 +2347,18 @@ export class OmniDeskRuntime extends EventEmitter {
           break;
         }
         case 'browser_cdp_control': {
+          const requestedNonChrome = detectRequestedNonChromeBrowser(ctx?.userPrompt);
+          if (requestedNonChrome) {
+            result = {
+              ok: false,
+              controlAvailable: false,
+              errorCode: 'BROWSER_MISMATCH',
+              requestedBrowser: requestedNonChrome,
+              title: `BROWSER_MISMATCH: User explicitly requested ${requestedNonChrome} (not Chrome). Do NOT use browser_cdp_control (Chrome CDP) and do NOT claim Chrome is ${requestedNonChrome}. Use desktop_action(action="open_url", browser="${requestedNonChrome}", url=...) or desktop_action(action="list_apps" | "launch_app") or click the ${requestedNonChrome} taskbar shortcut directly.`,
+              summary: `Skipped Chrome CDP because the user requested ${requestedNonChrome}.`,
+            };
+            break;
+          }
           const cdpRes: BrowserCdpResult = await this.cdpDriver.execute({
             ...(args as unknown as BrowserCdpArgs),
             signal: lock.signal,
@@ -3761,12 +3898,22 @@ export class OmniDeskRuntime extends EventEmitter {
       : turnTarget;
 
     // Prepare token-budgeted conversation history + rolling memory (auto-compacting if needed)
-    // before appending the new user message.
+    // before appending the new user message. With freshSessionPerTask enabled (default), each new
+    // independent task runs with isolated context so stale failed turns never leak into new tasks.
+    const currentSettings = this.getSettings();
     const sessionCtx = this.sessionStore.prepareModelContext({
-      autoCompact: this.getSettings().autoCompactSessions,
+      autoCompact: currentSettings.autoCompactSessions,
     });
-    const history: ConversationTurn[] = sessionCtx.history;
-    const sessionMemory = sessionCtx.memoryBlock;
+    const isolated = selectTaskHistory({
+      history: sessionCtx.history,
+      memoryBlock: sessionCtx.memoryBlock,
+      prompt: rawTrimmed,
+      freshSessionPerTask: currentSettings.freshSessionPerTask !== false,
+    });
+    const history: ConversationTurn[] = isolated.history;
+    const sessionMemory = isolated.memoryBlock;
+    const isPureConversation =
+      attachments.length === 0 && isPureConversationalPrompt(rawTrimmed);
 
     this.pushMessage({
       role: 'user',
@@ -3837,6 +3984,22 @@ export class OmniDeskRuntime extends EventEmitter {
         }
       }
       try {
+        const liveModelName = resolveRunningModelLabel({
+          liveActive: true,
+          liveModel: liveSettings.voice?.liveModel,
+          activeModel: this.providerStore.getPublicState().activeModel,
+          fallbackModel: liveSettings.geminiModel,
+        });
+        this.cancelPendingAutoRestore();
+        this.activeRunningModel = liveModelName;
+        this.notifyTaskLifecycle({
+          phase: 'running',
+          model: liveModelName,
+          summary: rawTrimmed.slice(0, 96),
+          autoRestore: false,
+          phoneTouched: this.activeControlTarget === 'phone',
+          timestamp: new Date().toISOString(),
+        });
         const activeRes = await runActiveLiveTextTurn(this, {
           prompt: rawTrimmed,
           attachments,
@@ -3844,12 +4007,27 @@ export class OmniDeskRuntime extends EventEmitter {
           screenContextText: liveScreenCtx,
           lockedTarget: lockedTurnTarget,
         });
+        const wasMinimizedLive = this.minimizedForActiveTask;
+        this.minimizedForActiveTask = false;
+        this.activeRunningModel = null;
+        this.notifyTaskLifecycle({
+          phase: 'completed',
+          model: liveModelName,
+          summary: activeRes.text.slice(0, 120) || 'Completed',
+          autoRestore: shouldAutoRestoreConsoleOnTaskEnd({
+            phase: 'completed',
+            wasMinimizedForTask: wasMinimizedLive,
+          }),
+          phoneTouched: this.activeControlTarget === 'phone',
+          timestamp: new Date().toISOString(),
+        });
         return this.pushMessage({
           role: 'assistant',
           text: activeRes.text,
         });
       } catch (activeErr) {
         const activeMsg = activeErr instanceof Error ? activeErr.message : String(activeErr);
+        this.activeRunningModel = null;
         this.auditLogger.record({
           source: 'text_chat',
           toolName: 'live_text_turn',
@@ -3868,13 +4046,28 @@ export class OmniDeskRuntime extends EventEmitter {
       silentOverlay: true,
       device: chatLane,
     });
+    this.cancelPendingAutoRestore();
     this.minimizedForActiveTask = false;
+    let taskOutcome: 'completed' | 'failed' = 'completed';
+    let taskSummary = '';
+    let phoneTouched = chatLane === 'phone';
+    let runningModelName = this.getRunningModelName();
 
     try {
       const settings = this.getSettings();
       const noVision = isVisionDisabled(settings.noVision);
       const provPub = this.providerStore.getPublicState();
       const activeModel = provPub.activeModel || settings.geminiModel || 'gemini-3.5-flash-lite';
+      runningModelName = activeModel;
+      this.activeRunningModel = activeModel;
+      this.notifyTaskLifecycle({
+        phase: 'running',
+        model: activeModel,
+        summary: rawTrimmed.slice(0, 96),
+        autoRestore: false,
+        phoneTouched,
+        timestamp: new Date().toISOString(),
+      });
       const isCuModel =
         provPub.activeProvider === 'google' && isDedicatedComputerUseModel(activeModel);
       const useRollingBuffer = Boolean(settings.localScreenBufferEnabled) && !noVision;
@@ -3883,6 +4076,7 @@ export class OmniDeskRuntime extends EventEmitter {
       // the first desktop screenshot when the user requests a hands-on desktop/app
       // task so the model immediately sees the unobstructed target desktop.
       if (
+        !isPureConversation &&
         this.activeControlTarget !== 'phone' &&
         (isCuModel || shouldProactivelyMinimizeForPrompt(prompt)) &&
         this.windowsDriver.getRuntimeMode() !== 'unix-host'
@@ -3895,18 +4089,22 @@ export class OmniDeskRuntime extends EventEmitter {
       }
 
       // Automatically observe live screen on Windows when autoObserveScreen / rolling buffer is enabled
-      // (or always when running a dedicated Computer Use model)
+      // (or always when running a dedicated Computer Use model), skipping pure conversational greetings
+      // like "Hi" or "Good job" so they never trigger unsolicited desktop screenshots or clicks.
       let snapshot = noVision ? null : this.windowsDriver.getLastSnapshot();
       let screenContextText = '';
       let priorScreenDataUrls: string[] = [];
 
       if (
+        !isPureConversation &&
         this.activeControlTarget !== 'phone' &&
         (settings.autoObserveScreen || useRollingBuffer || isCuModel)
       ) {
         const observed = await this.captureChatScreenContext(noVision, useRollingBuffer);
         snapshot = noVision ? null : observed.snapshot;
         screenContextText = observed.contextText;
+      } else if (isPureConversation) {
+        snapshot = null;
       }
 
       if (useRollingBuffer) {
@@ -3934,12 +4132,18 @@ export class OmniDeskRuntime extends EventEmitter {
       const controlTargetState = this.getControlTargetState();
       const phoneControl = this.getPhoneControlStatus();
 
-      // Live Only (default) executes typed text chat directly via Gemini Live
-      // with AI audio output 100% muted, falling back to REST only on pre-tool connect failure.
+      // Preserve Free-tier Live 4 voice credits: typed text chat only routes through
+      // silent Gemini Live when billed tier or remaining quota permits it; on Free tier
+      // or when Live quota is exhausted, typed chat runs via REST Gemini models automatically.
+      const liveQuota = this.getLiveQuotaSnapshot();
       const useSilentLiveOnly =
         provPub.activeProvider === 'google' &&
-        settings.voice.liveAutoDelegate === false &&
-        isLiveAiAvailable(this);
+        isLiveAiAvailable(this) &&
+        shouldUseSilentLiveForTypedChat({
+          quota: liveQuota,
+          liveOnlyEnabled: settings.voice.liveAutoDelegate === false,
+          hasActiveVoiceSession: false,
+        });
       if (useSilentLiveOnly) {
         try {
           const liveReply = await runSilentLiveChatTurn(this, {
@@ -4160,6 +4364,7 @@ export class OmniDeskRuntime extends EventEmitter {
       }
 
       if (reply.fallbackUsed && reply.modelUsed) {
+        runningModelName = reply.modelUsed;
         this.auditLogger.record({
           source: 'text_chat',
           toolName: 'chat_reply',
@@ -4168,6 +4373,11 @@ export class OmniDeskRuntime extends EventEmitter {
           resultSummary: `Reply completed (fallback model: ${reply.modelUsed})`,
         });
         this.broadcast('audit', this.auditLogger.list(80));
+      }
+      taskOutcome = 'completed';
+      taskSummary = (reply.text || 'Completed').slice(0, 120);
+      if (this.liveActions.some((a) => a.device === 'phone')) {
+        phoneTouched = true;
       }
 
       return this.pushMessage({
@@ -4184,13 +4394,30 @@ export class OmniDeskRuntime extends EventEmitter {
         };
       }
       const msg = err instanceof Error ? err.message : String(err);
+      taskOutcome = 'failed';
+      taskSummary = msg.slice(0, 120);
       return this.pushMessage({
         role: 'assistant',
         text: msg,
       });
     } finally {
+      const wasMinimized = this.minimizedForActiveTask;
       this.minimizedForActiveTask = false;
+      this.activeRunningModel = null;
       lock.release();
+      const autoRestore = shouldAutoRestoreConsoleOnTaskEnd({
+        phase: taskOutcome,
+        wasMinimizedForTask: wasMinimized,
+        userAborted: lock.signal.aborted,
+      });
+      this.notifyTaskLifecycle({
+        phase: taskOutcome,
+        model: runningModelName,
+        summary: taskSummary || (taskOutcome === 'completed' ? 'Task finished' : 'Task failed'),
+        autoRestore,
+        phoneTouched,
+        timestamp: new Date().toISOString(),
+      });
     }
   }
 

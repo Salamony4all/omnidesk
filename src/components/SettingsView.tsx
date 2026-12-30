@@ -1,24 +1,60 @@
-import { useEffect, useState } from 'react';
-import { Check, Download, ExternalLink, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import {
+  AudioLines,
+  Check,
+  Download,
+  ExternalLink,
+  Eye,
+  Gauge,
+  Monitor,
+  Moon,
+  PanelRight,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Smartphone,
+  Sparkles,
+  Sun,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+  Zap,
+} from 'lucide-react';
 import type {
+  ArbiterState,
+  ControlTarget,
+  ControlTargetState,
   LiveScreenResolution,
   LiveThinkingLevel,
+  LiveVoiceQuotaSnapshot,
   LocalAsrModelId,
   LocalAsrState,
+  RuntimeMode,
+  SafetyPolicy,
   UpdateState,
   VisionSavingsStats,
   WorkerSettings,
 } from '../../shared/types.ts';
 import { partitionGoogleModels } from '../../shared/google-models.ts';
 import { useProviders } from '../context/ProviderContext.tsx';
+import type { LiveControls } from './ControlStrip.tsx';
+import type { ThemeMode } from './TopBar.tsx';
 import { ProviderSettings } from './ProviderSettings.tsx';
 import { CustomAutomationsPanel } from './CustomAutomationsPanel.tsx';
+
+const loadConnectModelsView = () =>
+  import('./ConnectModelsView.tsx').then((m) => ({ default: m.ConnectModelsView }));
+
+const ConnectModelsView = lazy(loadConnectModelsView);
 
 interface SettingsViewProps {
   settings: WorkerSettings;
   updateState: UpdateState;
   localAsr: LocalAsrState;
   visionStats?: VisionSavingsStats;
+  liveQuota?: LiveVoiceQuotaSnapshot | null;
+  onResetLiveQuota?: () => Promise<void>;
   repoUrl: string;
   onSaveSettings: (patch: Partial<WorkerSettings>) => Promise<void>;
   onCheckUpdates: () => Promise<void>;
@@ -29,15 +65,38 @@ interface SettingsViewProps {
   onDeleteLocalAsr: (modelId: LocalAsrModelId) => Promise<void>;
   onSelectLocalAsr: (modelId: LocalAsrModelId) => Promise<void>;
   initialSection?: SettingsSection;
+  // Unified controls & connectivity props
+  environment?: RuntimeMode;
+  httpPort?: number;
+  theme?: ThemeMode;
+  onToggleTheme?: () => void;
+  arbiter?: ArbiterState;
+  live?: LiveControls;
+  controlTarget?: ControlTargetState;
+  inspectorOpen?: boolean;
+  onToggleInspector?: () => void;
+  onClearChat?: () => void;
+  onSwapControlTarget?: (target: ControlTarget) => void;
+  onChangeSafetyPolicy?: (policy: SafetyPolicy) => void;
+  onCloseSettings?: () => void;
 }
 
-export type SettingsSection = 'providers' | 'automation' | 'routines' | 'voice' | 'updates';
+export type SettingsSection =
+  | 'general'
+  | 'providers'
+  | 'connect'
+  | 'voice'
+  | 'automation'
+  | 'routines'
+  | 'updates';
 
 const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
-  { id: 'providers', label: 'Providers & Models' },
+  { id: 'general', label: 'General' },
+  { id: 'providers', label: 'Models & Providers' },
+  { id: 'connect', label: 'Connect & Devices' },
+  { id: 'voice', label: 'Voice & Live' },
   { id: 'automation', label: 'Automation & Safety' },
   { id: 'routines', label: 'Custom Actions' },
-  { id: 'voice', label: 'Voice' },
   { id: 'updates', label: 'Updates & Shell' },
 ];
 
@@ -46,6 +105,8 @@ export function SettingsView({
   updateState,
   localAsr,
   visionStats,
+  liveQuota,
+  onResetLiveQuota,
   repoUrl,
   onSaveSettings,
   onCheckUpdates,
@@ -55,7 +116,20 @@ export function SettingsView({
   onCancelLocalAsr,
   onDeleteLocalAsr,
   onSelectLocalAsr,
-  initialSection = 'providers',
+  initialSection = 'general',
+  environment = 'unix-host',
+  httpPort = 3840,
+  theme = 'light',
+  onToggleTheme,
+  arbiter,
+  live,
+  controlTarget,
+  inspectorOpen = false,
+  onToggleInspector,
+  onClearChat,
+  onSwapControlTarget,
+  onChangeSafetyPolicy,
+  onCloseSettings,
 }: SettingsViewProps) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const { state: providerState } = useProviders();
@@ -66,6 +140,10 @@ export function SettingsView({
   useEffect(() => {
     setSection(initialSection);
   }, [initialSection]);
+
+  useEffect(() => {
+    void loadConnectModelsView();
+  }, []);
   const [hostMode, setHostMode] = useState(settings.hostMode);
   const [maxSteps, setMaxSteps] = useState(String(settings.maxSteps));
   const [portsText, setPortsText] = useState(settings.allowedLocalhostPorts.join(', '));
@@ -128,6 +206,9 @@ export function SettingsView({
   const [autoCompactSessions, setAutoCompactSessions] = useState(
     settings.autoCompactSessions !== false,
   );
+  const [freshSessionPerTask, setFreshSessionPerTask] = useState(
+    settings.freshSessionPerTask !== false,
+  );
   const [noVision, setNoVision] = useState(settings.noVision);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
@@ -164,6 +245,7 @@ export function SettingsView({
     setExcludeOverlayFromCapture(settings.excludeOverlayFromCapture !== false);
     setFastVerifierModel(settings.fastVerifierModel || '');
     setAutoCompactSessions(settings.autoCompactSessions !== false);
+    setFreshSessionPerTask(settings.freshSessionPerTask !== false);
     setNoVision(settings.noVision);
   }, [settings]);
 
@@ -208,6 +290,7 @@ export function SettingsView({
       excludeOverlayFromCapture,
       fastVerifierModel: fastVerifierModel.trim(),
       autoCompactSessions,
+      freshSessionPerTask,
       noVision,
       maxSteps:
         maxSteps.trim() === '0'
@@ -277,8 +360,338 @@ export function SettingsView({
         </aside>
 
         {/* Focused Active Section Content */}
-        <div className="flex-1 min-w-0 max-w-2xl">
+        <div
+          className={`flex-1 min-w-0 ${section === 'connect' ? 'max-w-3xl' : 'max-w-2xl'}`}
+          data-testid="unified-settings-content"
+        >
+          {section === 'general' && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                  General
+                </h2>
+                <p className="text-xs text-zinc-500 mt-0.5">
+                  Core controls, appearance, active device target, and session management.
+                </p>
+              </div>
+
+              <div className="divide-y divide-zinc-200/80 dark:divide-white/[0.07] border-y border-zinc-200/80 dark:border-white/[0.07] text-xs">
+                {/* Appearance */}
+                {onToggleTheme && (
+                  <div className="py-3.5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="font-medium text-zinc-900 dark:text-zinc-100">Appearance</div>
+                      <p className="text-zinc-500 mt-0.5">Switch between light and dark interface.</p>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="Theme appearance"
+                      data-testid="theme-toggle-btn"
+                      className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] p-0.5 shrink-0"
+                    >
+                      <button
+                        type="button"
+                        data-testid="theme-light-btn"
+                        aria-pressed={theme === 'light'}
+                        onClick={() => {
+                          if (theme !== 'light') onToggleTheme();
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                          theme === 'light'
+                            ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                            : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white'
+                        }`}
+                      >
+                        <Sun className="w-3.5 h-3.5" />
+                        <span>Light</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="theme-dark-btn"
+                        aria-pressed={theme === 'dark'}
+                        onClick={() => {
+                          if (theme !== 'dark') onToggleTheme();
+                        }}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                          theme === 'dark'
+                            ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                            : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white'
+                        }`}
+                      >
+                        <Moon className="w-3.5 h-3.5" />
+                        <span>Dark</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Control Target */}
+                {onSwapControlTarget && (
+                  <div className="py-3.5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="font-medium text-zinc-900 dark:text-zinc-100">Active Target</div>
+                      <p className="text-zinc-500 mt-0.5">Choose whether tasks control this PC or a paired phone.</p>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="Active control target"
+                      data-testid="control-target-switcher"
+                      className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] p-0.5 shrink-0"
+                    >
+                      <button
+                        type="button"
+                        data-testid="target-pc-btn"
+                        aria-pressed={(controlTarget?.activeTarget ?? 'pc') === 'pc'}
+                        onClick={() => onSwapControlTarget('pc')}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                          (controlTarget?.activeTarget ?? 'pc') === 'pc'
+                            ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                            : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white'
+                        }`}
+                      >
+                        <Monitor className="w-3.5 h-3.5" />
+                        PC
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="target-phone-btn"
+                        aria-pressed={controlTarget?.activeTarget === 'phone'}
+                        onClick={() => onSwapControlTarget('phone')}
+                        className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                          controlTarget?.activeTarget === 'phone'
+                            ? 'bg-teal-600 text-white'
+                            : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white'
+                        }`}
+                      >
+                        <Smartphone className="w-3.5 h-3.5" />
+                        Phone
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Safety Policy */}
+                {arbiter && onChangeSafetyPolicy && (
+                  <div className="py-3.5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="font-medium text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-zinc-500" />
+                        Safety Policy
+                      </div>
+                      <p className="text-zinc-500 mt-0.5">Control confirmation prompts before risky desktop actions.</p>
+                    </div>
+                    <select
+                      aria-label="Automation safety policy"
+                      data-testid="control-strip-policy-select"
+                      value={arbiter.safetyPolicy}
+                      onChange={(e) => onChangeSafetyPolicy(e.target.value as SafetyPolicy)}
+                      className="rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-zinc-900 dark:text-zinc-100 outline-none shrink-0"
+                    >
+                      <option value="full" className="bg-white dark:bg-[#111114]">Full access</option>
+                      <option value="confirm_risky" className="bg-white dark:bg-[#111114]">Confirm risky</option>
+                      <option value="guide" className="bg-white dark:bg-[#111114]">Guide only</option>
+                      <option value="dry_run" className="bg-white dark:bg-[#111114]">Dry run</option>
+                      <option value="read_only" className="bg-white dark:bg-[#111114]">Read only</option>
+                    </select>
+                  </div>
+                )}
+
+                {/* Live Voice & Screen Quick Controls */}
+                {live && (
+                  <div className="py-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-medium text-zinc-900 dark:text-zinc-100">Live Voice &amp; Screen</div>
+                        <p className="text-zinc-500 mt-0.5">Toggle live voice, screen observation, and audio output.</p>
+                      </div>
+                      {liveQuota && live.voiceMode !== 'local_asr' && (
+                        <div
+                          data-testid="live-quota-meter"
+                          className="inline-flex items-center gap-1.5 text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400"
+                        >
+                          <Gauge className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            {liveQuota.modelExhausted
+                              ? 'Live 4 limit reached'
+                              : liveQuota.tier === 'billed'
+                                ? `${liveQuota.usedMinutes}m used`
+                                : `${liveQuota.remainingMinutes}/${liveQuota.dailyMinuteLimit}m left`}
+                          </span>
+                          {onResetLiveQuota && (
+                            <button
+                              type="button"
+                              onClick={() => void onResetLiveQuota()}
+                              title="Reset Live 4 meter"
+                              className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-white/[0.08]"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <button
+                        type="button"
+                        aria-pressed={live.voice}
+                        onClick={live.toggleVoice}
+                        className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                          live.voice
+                            ? 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-medium'
+                            : 'border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <AudioLines className="w-3.5 h-3.5 shrink-0" />
+                        <span>{live.voiceMode === 'local_asr' ? 'Local Voice' : 'Live Voice'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={live.screen}
+                        onClick={live.toggleScreen}
+                        className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                          live.screen
+                            ? 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-medium'
+                            : 'border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <Monitor className="w-3.5 h-3.5 shrink-0" />
+                        <span>Live Screen</span>
+                      </button>
+                      {live.toggleLiveOnly && live.voiceMode !== 'local_asr' && (
+                        <button
+                          type="button"
+                          data-testid="control-strip-live-only-toggle"
+                          aria-pressed={Boolean(live.liveOnly)}
+                          onClick={live.toggleLiveOnly}
+                          className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                            live.liveOnly
+                              ? 'border-sky-500/40 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 font-medium'
+                              : 'border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-white/[0.05]'
+                          }`}
+                        >
+                          <Zap className="w-3.5 h-3.5 shrink-0" />
+                          <span>{live.liveOnly ? 'Live Only' : 'Hybrid'}</span>
+                        </button>
+                      )}
+                      {live.toggleOutputMute && live.voiceMode !== 'local_asr' && (
+                        <button
+                          type="button"
+                          data-testid="ai-voice-mute-toggle"
+                          aria-pressed={Boolean(live.outputMuted)}
+                          onClick={live.toggleOutputMute}
+                          className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                            live.outputMuted
+                              ? 'border-amber-500/40 bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 font-medium'
+                              : 'border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-white/[0.05]'
+                          }`}
+                        >
+                          {live.outputMuted ? (
+                            <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                          ) : (
+                            <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>{live.outputMuted ? 'AI Muted' : 'AI Voice'}</span>
+                        </button>
+                      )}
+                      {live.screen && live.toggleWatchMode && live.voiceMode !== 'local_asr' && (
+                        <button
+                          type="button"
+                          data-testid="control-strip-watch-toggle"
+                          aria-pressed={Boolean(live.watchMode)}
+                          onClick={live.toggleWatchMode}
+                          className={`col-span-2 sm:col-span-4 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                            live.watchMode
+                              ? 'border-violet-500/40 bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 font-medium'
+                              : 'border-zinc-200 dark:border-white/[0.1] text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-white/[0.05]'
+                          }`}
+                        >
+                          <Eye className="w-3.5 h-3.5 shrink-0" />
+                          <span>Proactive Watch {live.watchMode ? 'On' : 'Off'}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Fresh Session Per Task */}
+                <div className="py-3.5 flex items-center justify-between gap-4">
+                  <div>
+                    <div className="font-medium text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
+                      Fresh Session per Task
+                    </div>
+                    <p className="text-zinc-500 mt-0.5">
+                      Start each independent task with clean context while keeping brief follow-ups working.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    aria-label="Fresh session per task"
+                    checked={freshSessionPerTask}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setFreshSessionPerTask(next);
+                      void onSaveSettings({ freshSessionPerTask: next });
+                    }}
+                    className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                  />
+                </div>
+
+                {/* Desktop Inspector */}
+                {onToggleInspector && (
+                  <div className="py-3.5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="font-medium text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+                        <PanelRight className="w-3.5 h-3.5 text-zinc-500" />
+                        Desktop &amp; Server Inspector
+                      </div>
+                      <p className="text-zinc-500 mt-0.5">Inspect live UI trees, screenshots, and audit logs (Ctrl+I).</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onToggleInspector();
+                        onCloseSettings?.();
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] text-zinc-800 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/[0.08] transition-colors shrink-0"
+                    >
+                      {inspectorOpen ? 'Close Inspector' : 'Open Inspector'}
+                    </button>
+                  </div>
+                )}
+
+                {/* Clear Chat History */}
+                {onClearChat && (
+                  <div className="py-3.5 flex items-center justify-between gap-4">
+                    <div>
+                      <div className="font-medium text-zinc-900 dark:text-zinc-100">Chat History</div>
+                      <p className="text-zinc-500 mt-0.5">Clear messages in the active session across PC and paired phones.</p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="settings-clear-chat-btn"
+                      onClick={() => {
+                        onClearChat();
+                        onCloseSettings?.();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Clear Chat
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {section === 'providers' && <ProviderSettings />}
+
+          {section === 'connect' && (
+            <Suspense fallback={<div className="text-xs text-zinc-500 py-6">Loading connections…</div>}>
+              <ConnectModelsView embedded environment={environment} httpPort={httpPort} />
+            </Suspense>
+          )}
 
           {section === 'routines' && (
             <CustomAutomationsPanel
@@ -289,7 +702,10 @@ export function SettingsView({
             />
           )}
 
-          {section !== 'providers' && section !== 'routines' && (
+          {section !== 'general' &&
+            section !== 'providers' &&
+            section !== 'connect' &&
+            section !== 'routines' && (
             <form onSubmit={handleSave} className="space-y-6">
               {section === 'automation' && (
                 <div className="space-y-6">
@@ -580,6 +996,27 @@ export function SettingsView({
                     </label>
 
                     <label
+                      htmlFor="fresh-session-per-task-settings-toggle"
+                      className="py-4 flex items-start justify-between gap-4 cursor-pointer"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                          Fresh Session Context per Task
+                        </div>
+                        <p className="text-xs text-zinc-500">
+                          Starts each new independent task with clean model context while keeping your visible chat history intact — prevents stale screenshots, safety blocks, or failed clicks from leaking into new requests.
+                        </p>
+                      </div>
+                      <input
+                        id="fresh-session-per-task-settings-toggle"
+                        type="checkbox"
+                        checked={freshSessionPerTask}
+                        onChange={(e) => setFreshSessionPerTask(e.target.checked)}
+                        className="mt-1 w-4 h-4 rounded border-zinc-300 dark:border-zinc-600 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                      />
+                    </label>
+
+                    <label
                       htmlFor="no-vision-toggle"
                       className="py-4 flex items-start justify-between gap-4 cursor-pointer"
                     >
@@ -652,6 +1089,55 @@ export function SettingsView({
                   </div>
 
                   <div className="divide-y divide-zinc-200/80 dark:divide-white/[0.07] border-y border-zinc-200/80 dark:border-white/[0.07]">
+                    {liveQuota && (
+                      <div
+                        data-testid="settings-live-quota-card"
+                        className="py-4 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                              Live 4 Voice Credit Meter ({liveQuota.tier === 'billed' ? 'Billed Tier' : 'Free Tier'})
+                            </div>
+                            <p className="text-xs text-zinc-500 mt-0.5">
+                              {liveQuota.modelExhausted
+                                ? `Quota limit reached${liveQuota.cooldownRemainingSec > 0 ? ` · cooldown ${Math.ceil(liveQuota.cooldownRemainingSec / 60)}m` : ''}. Typed chat automatically uses standard Gemini models.`
+                                : liveQuota.tier === 'billed'
+                                  ? `${liveQuota.usedMinutes}m used today across ${liveQuota.sessionsToday} Live sessions.`
+                                  : `${liveQuota.remainingMinutes} of ${liveQuota.dailyMinuteLimit} free-tier voice min remaining today (${liveQuota.sessionsToday} sessions). Typed text chat stays on standard models to save Live 4 credits.`}
+                            </p>
+                          </div>
+                          {onResetLiveQuota && (
+                            <button
+                              type="button"
+                              data-testid="settings-reset-live-quota-btn"
+                              onClick={() => void onResetLiveQuota()}
+                              className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-white/[0.1] px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.06] shrink-0 transition-colors"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              Reset Meter
+                            </button>
+                          )}
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-zinc-200/80 dark:bg-white/[0.08] overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${
+                              liveQuota.modelExhausted || liveQuota.usedPercent >= 90
+                                ? 'bg-red-500'
+                                : liveQuota.usedPercent >= 70
+                                  ? 'bg-amber-500'
+                                  : 'bg-emerald-500'
+                            }`}
+                            style={{ width: `${Math.max(liveQuota.usedPercent > 0 ? 4 : 0, Math.min(100, liveQuota.usedPercent))}%` }}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 tabular-nums">
+                          <span>Used: {liveQuota.usedMinutes} min ({liveQuota.usedPercent}%)</span>
+                          <span>Daily limit: {liveQuota.dailyMinuteLimit} min · Resets {liveQuota.dateKey} UTC</span>
+                        </div>
+                      </div>
+                    )}
+
                     <div className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <label
                         htmlFor="voice-default-mode"

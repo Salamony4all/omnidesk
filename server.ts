@@ -291,6 +291,21 @@ export async function startOmniDeskServer(options?: {
     res.json({ ok: true, ...result });
   });
 
+  app.post('/api/chat/clear', (_req: Request, res: Response) => {
+    const result = runtime.clearActiveChatSession();
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/sessions/clear', (_req: Request, res: Response) => {
+    const result = runtime.clearActiveChatSession();
+    res.json({ ok: true, ...result });
+  });
+
+  app.post('/api/live-quota/reset', (_req: Request, res: Response) => {
+    const liveQuota = runtime.resetLiveQuota();
+    res.json({ ok: true, liveQuota });
+  });
+
   // Direct backend tool trigger for Inspector Drawer controls (keeps chat 100% free of slash commands)
   const INSPECTOR_ALLOWED_TOOLS = new Set([
     'get_desktop_state',

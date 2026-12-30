@@ -598,6 +598,27 @@ export interface LocalAsrState {
 
 export type LiveThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 
+export type LiveVoiceQuotaTier = 'free' | 'billed';
+
+export interface LiveVoiceQuotaSnapshot {
+  dateKey: string;
+  tier: LiveVoiceQuotaTier;
+  activeModel: string;
+  dailyMinuteLimit: number;
+  dailySessionLimit: number;
+  usedMinutes: number;
+  remainingMinutes: number;
+  sessionsToday: number;
+  usedPercent: number;
+  remainingPercent: number;
+  modelExhausted: boolean;
+  cooldownRemainingSec: number;
+  status: 'ok' | 'low' | 'exhausted';
+  statusLabel: string;
+  lastError: string | null;
+  updatedAt: string;
+}
+
 export interface VoiceSettings {
   defaultMode: 'ptt' | 'live';
   liveModel: string;
@@ -682,6 +703,8 @@ export interface WorkerSettings {
   localScreenBufferMaxFrames: number;
   coSupportCursor: boolean;
   autoCompactSessions: boolean;
+  /** When true (default), each new independent task starts with a fresh isolated model context. */
+  freshSessionPerTask?: boolean;
     hardStopped: boolean;
     maxSteps: number;
     /** When false, the run_plan tool is still advertised but returns a disabled result. */
@@ -765,6 +788,7 @@ export interface ConsoleBootstrapState {
   controlTarget?: ControlTargetState;
   androidBridge?: AndroidAdbStatus;
   phoneControl?: PhoneControlStatus;
+  liveQuota?: LiveVoiceQuotaSnapshot;
 }
 
 export type McpHostId = 'codex' | 'claude' | 'antigravity' | 'cursor';

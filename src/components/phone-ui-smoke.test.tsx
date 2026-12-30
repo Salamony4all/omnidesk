@@ -139,10 +139,35 @@ test('PhoneControlsDrawer renders paired Quick tab with Live Only switch and med
       theme="light"
       onToggleTheme={() => {}}
       onDisconnect={() => {}}
+      freshSessionPerTask={true}
+      onToggleFreshSessionPerTask={() => {}}
+      canClearChat={true}
+      onClearChat={() => {}}
+      liveQuota={{
+        dateKey: '2026-12-29',
+        tier: 'free',
+        activeModel: 'gemini-4-live',
+        dailyMinuteLimit: 15,
+        dailySessionLimit: 20,
+        usedMinutes: 2.5,
+        remainingMinutes: 12.5,
+        sessionsToday: 2,
+        usedPercent: 17,
+        remainingPercent: 83,
+        modelExhausted: false,
+        cooldownRemainingSec: 0,
+        status: 'ok',
+        statusLabel: 'Live 4 Free · 12.5/15m left',
+        lastError: null,
+        updatedAt: '2026-12-29T00:00:00.000Z',
+      }}
+      onResetLiveQuota={() => {}}
     />,
   );
 
   assert.match(html, /phone-quick-live-only-toggle/);
+  assert.match(html, /phone-quick-clear-chat-btn/);
+  assert.match(html, /phone-live-quota-meter/);
   assert.match(html, /Live Only/);
   assert.match(html, /Play or pause media/);
   assert.match(html, /Phone Keys/);

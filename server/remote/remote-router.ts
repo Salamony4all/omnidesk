@@ -220,6 +220,9 @@ export function createRemoteControlRouter(
     const allowedEvents = new Set([
       'arbiter',
       'message',
+      'messages_replaced',
+      'chat_cleared',
+      'live_quota',
       'actions',
       'action_event',
       'vision_stats',
@@ -229,17 +232,20 @@ export function createRemoteControlRouter(
       'control_target',
       'android_bridge',
       'phone_control',
+      'task_lifecycle',
     ]);
 
     const onRuntimeEvent = ({ type, data }: { type: string; data: unknown }) => {
       if (type === 'settings' && data && typeof data === 'object') {
         const s = data as {
           noVision?: unknown;
+          freshSessionPerTask?: unknown;
           customAutomations?: unknown;
           voice?: { liveAutoDelegate?: unknown };
         };
         sendEvent('remote_settings', {
           noVision: Boolean(s.noVision),
+          freshSessionPerTask: s.freshSessionPerTask !== false,
           customAutomations: Array.isArray(s.customAutomations) ? s.customAutomations : [],
           liveAutoDelegate: Boolean(s.voice?.liveAutoDelegate),
         });
@@ -319,16 +325,31 @@ export function createRemoteControlRouter(
       phoneControl: boot.phoneControl,
       customAutomations: boot.settings.customAutomations ?? [],
       liveAutoDelegate: Boolean(boot.settings.voice.liveAutoDelegate),
+      freshSessionPerTask: boot.settings.freshSessionPerTask !== false,
+      liveQuota: boot.liveQuota ?? runtime.getLiveQuotaSnapshot(),
     });
   });
 
-  // Read & update user-defined custom automations and Direct Live Only toggle from paired phone
+  // Clear active chat history for both paired phone and PC console
+  router.post('/chat/clear', requireRemoteAuth, (_req: AuthenticatedRemoteRequest, res) => {
+    const result = runtime.clearActiveChatSession();
+    res.json({ ok: true, ...result });
+  });
+
+  // Reset Live 4 free-tier quota meter
+  router.post('/live-quota/reset', requireRemoteAuth, (_req: AuthenticatedRemoteRequest, res) => {
+    const liveQuota = runtime.resetLiveQuota();
+    res.json({ ok: true, liveQuota });
+  });
+
+  // Read & update user-defined custom automations, Direct Live Only, and Fresh Session per Task toggles from paired phone
   router.get('/automations', requireRemoteAuth, (_req, res) => {
     const settings = runtime.getSettings();
     res.json({
       ok: true,
       customAutomations: settings.customAutomations ?? [],
       liveAutoDelegate: Boolean(settings.voice.liveAutoDelegate),
+      freshSessionPerTask: settings.freshSessionPerTask !== false,
     });
   });
 
@@ -345,11 +366,15 @@ export function createRemoteControlRouter(
           liveAutoDelegate: req.body.liveAutoDelegate,
         };
       }
+      if (typeof req.body?.freshSessionPerTask === 'boolean') {
+        patch.freshSessionPerTask = req.body.freshSessionPerTask;
+      }
       const updated = runtime.updateSettings(patch);
       res.json({
         ok: true,
         customAutomations: updated.customAutomations ?? [],
         liveAutoDelegate: Boolean(updated.voice.liveAutoDelegate),
+        freshSessionPerTask: updated.freshSessionPerTask !== false,
       });
     } catch (err) {
       res.status(400).json({

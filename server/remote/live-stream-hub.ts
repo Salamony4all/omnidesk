@@ -163,6 +163,7 @@ export class RemoteLiveStreamHub {
       'control_target',
       'android_bridge',
       'phone_control',
+      'task_lifecycle',
     ]);
 
     this.onRuntimeSse = ({ type, data }) => {

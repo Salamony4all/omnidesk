@@ -40,6 +40,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -56,8 +58,13 @@ public class AutoControlService extends AccessibilityService {
     private static final int MAX_UI_DEPTH = 28;
 
     private static volatile AutoControlService instance;
+    private static final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private static Runnable pendingReturnRunnable;
     private FloatingVoiceOrbOverlay voiceOverlay;
     private AccessibilityWsRelay wsRelay;
+    private ExecutorService screenshotExecutor;
+    private ExecutorService overlayPlacementExecutor;
+    private volatile long lastOverlayFloatScanAtMs;
     private volatile CountDownLatch activeGestureLatch;
     private volatile boolean activeGestureCancelled;
 
@@ -149,16 +156,83 @@ public class AutoControlService extends AccessibilityService {
             String caption,
             boolean running,
             boolean activityResumed) {
+        updateExecutionOverlay(device, caption, running, activityResumed, null);
+    }
+
+    public static void updateExecutionOverlay(
+            String device,
+            String caption,
+            boolean running,
+            boolean activityResumed,
+            String model) {
         AutoControlService service = instance;
         if (service == null) return;
         FloatingVoiceOrbOverlay overlay = service.ensureVoiceOverlay();
-        if (overlay.isVoiceModeShowing()) {
-            // Keep active Live Voice controls & AI mute state intact; just refresh target & caption
-            overlay.updateCaptionAndTarget(device, caption);
+        if (model != null && !model.trim().isEmpty()) {
+            overlay.setActiveModel(model.trim());
+        }
+        if (activityResumed) {
+            overlay.hide();
             return;
         }
-        if (activityResumed) return;
-        overlay.showExecution(service.fallbackOverlayCallbacks, device, caption, running);
+        if (overlay.isVoiceModeShowing()) {
+            // Keep active Live Voice controls & AI mute state intact; refresh target, model & activity stream
+            overlay.updateCaptionAndTarget(device, caption);
+            overlay.appendActivity(caption, running);
+            return;
+        }
+        overlay.showExecution(service.fallbackOverlayCallbacks, device, caption, running, model);
+        service.scheduleOverlayFloatToEmptyArea(overlay);
+    }
+
+    public static void updateOverlayModel(String model) {
+        AutoControlService service = instance;
+        if (service == null || model == null || model.trim().isEmpty()) return;
+        FloatingVoiceOrbOverlay overlay = service.voiceOverlay;
+        if (overlay != null) {
+            overlay.setActiveModel(model.trim());
+        }
+    }
+
+    public static boolean returnToOmniApp(android.content.Context context) {
+        android.content.Context ctx = context != null ? context.getApplicationContext() : instance;
+        if (ctx == null) return false;
+        try {
+            cancelPendingReturn();
+            if (OmniActivity.isActivityResumed()) {
+                return false;
+            }
+            String active = activePackage();
+            if (ctx.getPackageName().equals(active)) {
+                return false;
+            }
+            Intent intent = new Intent(ctx, OmniActivity.class);
+            intent.setAction(Intent.ACTION_MAIN);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            ctx.startActivity(intent);
+            return true;
+        } catch (Throwable t) {
+            Log.w(TAG, "returnToOmniApp failed", t);
+            return false;
+        }
+    }
+
+    public static void returnToOmniAppDelayed(final android.content.Context context, long delayMs) {
+        cancelPendingReturn();
+        pendingReturnRunnable = () -> {
+            pendingReturnRunnable = null;
+            returnToOmniApp(context);
+        };
+        mainHandler.postDelayed(pendingReturnRunnable, Math.max(150L, delayMs));
+    }
+
+    public static void cancelPendingReturn() {
+        if (pendingReturnRunnable != null) {
+            mainHandler.removeCallbacks(pendingReturnRunnable);
+            pendingReturnRunnable = null;
+        }
     }
 
     public static void detachActivityCallbacks() {
@@ -191,6 +265,92 @@ public class AutoControlService extends AccessibilityService {
         if (overlay != null && overlay.isAttached()) {
             overlay.setPassThrough(enabled);
         }
+    }
+
+    private synchronized ExecutorService ensureOverlayPlacementExecutor() {
+        if (overlayPlacementExecutor == null || overlayPlacementExecutor.isShutdown()) {
+            overlayPlacementExecutor = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "omni-a11y-overlay-scan");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return overlayPlacementExecutor;
+    }
+
+    private void scheduleOverlayFloatToEmptyArea(final FloatingVoiceOrbOverlay overlay) {
+        if (overlay == null) return;
+        long now = SystemClock.uptimeMillis();
+        if (now - lastOverlayFloatScanAtMs < 900L) return;
+        lastOverlayFloatScanAtMs = now;
+        try {
+            ensureOverlayPlacementExecutor().execute(() -> {
+                final java.util.List<android.graphics.Rect> rects = collectInteractiveObstacleRects();
+                mainHandler.post(() -> {
+                    try {
+                        if (instance == AutoControlService.this && overlay.isAttached()) {
+                            overlay.floatToEmptyArea(rects, 0f, 0f, false);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                });
+            });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Collects up to 36 visible interactive/editable node bounds from the active
+     * window on a background thread with strict node & time budgets so the main
+     * Accessibility Binder thread is never blocked.
+     */
+    private java.util.List<android.graphics.Rect> collectInteractiveObstacleRects() {
+        java.util.List<android.graphics.Rect> rects = new java.util.ArrayList<>();
+        AccessibilityNodeInfo root = null;
+        try {
+            root = getRootInActiveWindow();
+            if (root == null) return rects;
+            long deadline = SystemClock.uptimeMillis() + 80L;
+            int visited = 0;
+            java.util.ArrayDeque<AccessibilityNodeInfo> queue = new java.util.ArrayDeque<>();
+            queue.add(root);
+            while (!queue.isEmpty() && rects.size() < 36 && visited < 120) {
+                if (SystemClock.uptimeMillis() > deadline) break;
+                AccessibilityNodeInfo node = queue.poll();
+                if (node == null) continue;
+                visited++;
+                try {
+                    if (isOverlayNode(node)) continue;
+                    boolean important = node.isClickable() || node.isEditable() || node.isCheckable();
+                    if (important && node.isVisibleToUser()) {
+                        android.graphics.Rect r = new android.graphics.Rect();
+                        node.getBoundsInScreen(r);
+                        if (!r.isEmpty() && r.width() > 24 && r.height() > 24) {
+                            rects.add(r);
+                        }
+                    }
+                    int count = node.getChildCount();
+                    for (int i = 0; i < count; i++) {
+                        AccessibilityNodeInfo child = node.getChild(i);
+                        if (child != null) queue.add(child);
+                    }
+                } finally {
+                    if (node != root) node.recycle();
+                }
+            }
+            while (!queue.isEmpty()) {
+                AccessibilityNodeInfo remaining = queue.poll();
+                if (remaining != null && remaining != root) {
+                    try { remaining.recycle(); } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (root != null) {
+                try { root.recycle(); } catch (Throwable ignored) {}
+            }
+        }
+        return rects;
     }
 
     public static String activePackage() {
@@ -266,14 +426,36 @@ public class AutoControlService extends AccessibilityService {
         }
     }
 
+    private synchronized ExecutorService ensureScreenshotExecutor() {
+        if (screenshotExecutor == null || screenshotExecutor.isShutdown()) {
+            screenshotExecutor = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "omni-a11y-screenshot");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return screenshotExecutor;
+    }
+
     @Override
     public void onDestroy() {
         try {
             cancelActiveGesture();
+            cancelPendingReturn();
             AccessibilityWsRelay relay = wsRelay;
             wsRelay = null;
             if (relay != null) {
                 relay.stop();
+            }
+            ExecutorService exec = screenshotExecutor;
+            screenshotExecutor = null;
+            if (exec != null) {
+                exec.shutdownNow();
+            }
+            ExecutorService overlayExec = overlayPlacementExecutor;
+            overlayPlacementExecutor = null;
+            if (overlayExec != null) {
+                overlayExec.shutdownNow();
             }
             FloatingVoiceOrbOverlay overlay = voiceOverlay;
             voiceOverlay = null;
@@ -289,6 +471,21 @@ public class AutoControlService extends AccessibilityService {
             super.onDestroy();
         } catch (Throwable t) {
             Log.e(TAG, "super.onDestroy error safely absorbed", t);
+        }
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        try {
+            super.onTrimMemory(level);
+            if (level >= TRIM_MEMORY_MODERATE) {
+                FloatingVoiceOrbOverlay overlay = voiceOverlay;
+                if (overlay != null && !overlay.isVoiceModeShowing() && !overlay.isAttached()) {
+                    voiceOverlay = null;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "onTrimMemory safely absorbed", t);
         }
     }
 
@@ -432,7 +629,7 @@ public class AutoControlService extends AccessibilityService {
                         }
                         takeScreenshot(
                     Display.DEFAULT_DISPLAY,
-                    getMainExecutor(),
+                    ensureScreenshotExecutor(),
                     new TakeScreenshotCallback() {
                         @Override
                         public void onSuccess(ScreenshotResult result) {
@@ -879,6 +1076,14 @@ public class AutoControlService extends AccessibilityService {
                 .addStroke(stroke)
                 .build();
 
+        FloatingVoiceOrbOverlay activeOverlay = voiceOverlay;
+        if (activeOverlay != null && activeOverlay.isAttached()) {
+            activeOverlay.floatToEmptyArea(
+                    collectInteractiveObstacleRects(),
+                    (sx + ex) * 0.5f,
+                    (sy + ey) * 0.5f,
+                    true);
+        }
         setOverlayPassThrough(true);
         try {
             boolean started = dispatchGesture(gesture, new GestureResultCallback() {

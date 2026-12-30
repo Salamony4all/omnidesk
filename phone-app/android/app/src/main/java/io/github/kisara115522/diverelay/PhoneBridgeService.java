@@ -140,8 +140,14 @@ public class PhoneBridgeService extends Service {
         return null;
     }
 
+    private volatile boolean phoneActionRanInTask;
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // Always promote to foreground immediately before touching preferences/Keystore
+        // so Android 14–16 never throws ForegroundServiceDidNotStartInTimeException.
+        boolean promoted = startForegroundSafe();
+
         boolean isVoiceStateUpdateOnly = false;
         if (intent != null) {
             if (ACTION_STOP_LIVE_VOICE.equals(intent.getAction())) {
@@ -155,7 +161,7 @@ public class PhoneBridgeService extends Service {
                     releaseLocks();
                     return START_NOT_STICKY;
                 }
-                stopForegroundSafe();
+                if (promoted) stopForegroundSafe();
                 releaseLocks();
                 stopSelf();
                 return START_NOT_STICKY;
@@ -169,9 +175,6 @@ public class PhoneBridgeService extends Service {
         }
 
         boolean shouldStayForPc = OmniPairing.shouldAutoConnectPc(this);
-        // Always call startForegroundSafe() first so Android 14–16 never throws
-        // ForegroundServiceDidNotStartInTimeException when stopping early.
-        boolean promoted = startForegroundSafe();
         if (!liveVoiceActive && !shouldStayForPc) {
             // Standalone idle mode does not hold a ForegroundService, HTTP port, or WakeLocks.
             if (promoted) stopForegroundSafe();
@@ -185,6 +188,8 @@ public class PhoneBridgeService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        // Refresh notification text now that liveVoiceActive/liveVoiceCaption are parsed.
+        startForegroundSafe();
 
         if (liveVoiceActive || shouldStayForPc) {
             acquireLocks();
@@ -470,18 +475,14 @@ public class PhoneBridgeService extends Service {
                 startForeground(
                         NOTICE_ID,
                         notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
                 return true;
             } catch (Throwable e) {
-                Log.w(TAG, "microphone foreground service unavailable; falling back to dataSync", e);
+                Log.w(TAG, "microphone foreground service unavailable; falling back to default foreground notification", e);
             }
         }
         try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTICE_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-            } else {
-                startForeground(NOTICE_ID, notification);
-            }
+            startForeground(NOTICE_ID, notification);
             return true;
         } catch (Throwable t) {
             Log.w(TAG, "Foreground service promotion failed cleanly", t);
@@ -610,6 +611,9 @@ public class PhoneBridgeService extends Service {
                     final String path = msg.optString("path", "/status");
                     final String method = msg.optString("method", "GET");
                     final String body = msg.optString("body", "");
+                    if ("POST".equals(method) && !"/stop".equals(path) && !"/return-to-app".equals(path)) {
+                        phoneActionRanInTask = true;
+                    }
                     if (clients != null && !clients.isShutdown()) {
                         clients.execute(() -> {
                             try {
@@ -641,9 +645,29 @@ public class PhoneBridgeService extends Service {
                         String device = "phone".equalsIgnoreCase(data.optString("device", "pc")) ? "phone" : "pc";
                         String label = data.optString("label", data.optString("toolName", "Working…"));
                         String status = data.optString("status", "");
+                        String model = data.optString("model", "");
                         boolean isRunning = "running".equals(status);
-                        AutoControlService.updateExecutionOverlay(device, label, isRunning, OmniActivity.isActivityResumed());
+                        if ("phone".equals(device)) phoneActionRanInTask = true;
+                        AutoControlService.updateExecutionOverlay(device, label, isRunning, OmniActivity.isActivityResumed(), model);
+                    } else if ("task_lifecycle".equals(ev) && data != null) {
+                        String phase = data.optString("phase", "");
+                        String model = data.optString("model", "");
+                        String summary = data.optString("summary", "");
+                        if ("completed".equals(phase) || "failed".equals(phase)) {
+                            boolean shouldReturn = phoneActionRanInTask || data.optBoolean("phoneTouched", false);
+                            phoneActionRanInTask = false;
+                            AutoControlService.updateExecutionOverlay(
+                                    "phone",
+                                    summary.isEmpty() ? ("completed".equals(phase) ? "Task finished" : "Task failed") : summary,
+                                    false,
+                                    OmniActivity.isActivityResumed(),
+                                    model);
+                            if (shouldReturn && !OmniActivity.isActivityResumed()) {
+                                AutoControlService.returnToOmniAppDelayed(PhoneBridgeService.this, 550L);
+                            }
+                        }
                     } else if ("arbiter".equals(ev) && data != null && data.optBoolean("hardStopped", false)) {
+                        phoneActionRanInTask = false;
                         AutoControlService.cancelActiveGesture();
                         AutoControlService.hideVoiceOverlay();
                     }

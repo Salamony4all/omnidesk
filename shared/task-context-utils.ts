@@ -1,0 +1,202 @@
+export interface ModelHistoryTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+const PURE_CONVERSATION_EXACT_RE =
+  /^(?:hi|hello|hey|yo|sup|hiya|good\s+(?:morning|afternoon|evening|night)|good\s+job|nice\s+job|great\s+job|well\s+done|awesome|nice|cool|great|thanks|thank\s+you|thx|ty|ok|okay|got\s+it|sure|bye|goodbye|see\s+ya|cheers|welcome|how\s+are\s+you|what'?s\s+up)[!?.…\s]*$/i;
+
+const PURE_META_QUESTION_RE =
+  /^(?:can\s+you\s+(?:talk|speak|hear\s+me)|talk\s+with\s+voice|speak\s+to\s+me|which\s+model\s+(?:is\s+that|are\s+you(?:\s+using)?)|what\s+model\s+(?:is\s+that|are\s+you(?:\s+using)?)|who\s+are\s+you)[!?.…\s]*$/i;
+
+const ACTION_OR_SCREEN_HINT_RE =
+  /\b(?:open|launch|click|tap|press|type|write|draw|paint|play|pause|stop|skip|next|prev|previous|mute|volume|scroll|swipe|search|find|check|see|look|inspect|screen|desktop|window|windows|browser|chrome|brave|edge|firefox|taskbar|shortcut|app|file|folder|terminal|command|url|http|youtube|music|spotify|phone|pc|computer|laptop|run|close|minimize|maximize|screenshot|capture|copy|paste|retry|continue)\b/i;
+
+const FOLLOW_UP_START_RE =
+  /^(?:retry|try\s+again|continue(?:\s+differently)?|do\s+it|do\s+that|play\s+it|open\s+it|close\s+it|fix\s+it|fix\s+that|that'?s\s+|no[,!.\s]+|not\s+that|instead[,:\s]+|wrong\s+|why\s+did\s+(?:you|it|that)|actually[,:\s]+|same\s+(?:thing|song|music|one)|and\s+(?:then\s+)?(?:play|open|click|tap|send|type))/i;
+
+const FOLLOW_UP_PRONOUN_RE =
+  /\b(?:play\s+it|open\s+it|run\s+it|try\s+it|do\s+it|send\s+it|that\s+one|same\s+song|same\s+track|instead\s+of\s+(?:chrome|brave|edge|firefox)|not\s+(?:chrome|brave|edge|firefox))\b/i;
+
+const POISONED_ERROR_RE =
+  /(?:^\s*400\s+request\s+blocked\s+due\s+to\s+safety|safety\s+violations?\s*\(harmful\s+content\)|^live\s+session\s+(?:opened|failed\s+to\s+connect|disconnected)|you\s+exceeded\s+your\s+current\s+quota|gemini\s+live\s+(?:setup\s+closed|quota\s+exhausted)|stopped\s+automatically\s+to\s+prevent\s+an\s+infinite\s+loop|detected\s+repeating\s+\d+-step\s+oscillation|blocked\s+by\s+gemini\s+(?:computer\s+use\s+)?safety\s+system|request\s+blocked\s+by\s+safety)/i;
+
+const SAFETY_BLOCK_ERROR_RE =
+  /(?:request\s+blocked\s+due\s+to\s+safety|safety\s+violations?|harmful\s+content|prohibited_content|blocked\s+by\s+.*safety|finish_reason.*safety|\bsafety\b.*\bblocked\b)/i;
+
+/**
+ * Returns true when a prompt is a short greeting, acknowledgment, or assistant meta-question
+ * that should NEVER trigger unsolicited desktop inspection, auto-minimize, or re-execution of
+ * a stale prior task.
+ */
+export function isPureConversationalPrompt(rawPrompt: string): boolean {
+  const trimmed = (rawPrompt || '').trim();
+  if (!trimmed || trimmed.length > 90) return false;
+  if (PURE_CONVERSATION_EXACT_RE.test(trimmed)) return true;
+  if (PURE_META_QUESTION_RE.test(trimmed)) return true;
+  if (ACTION_OR_SCREEN_HINT_RE.test(trimmed)) return false;
+  // Very short 1–3 word casual chat without any action/screen/device words
+  const words = trimmed.replace(/[^\p{L}\p{N}\s']/gu, ' ').trim().split(/\s+/).filter(Boolean);
+  return words.length <= 3 && /^(?:hi|hey|hello|thanks|thank|good|great|nice|ok|okay|yes|no|cool|awesome|lol|haha|sup|yo)$/i.test(words[0] || '');
+}
+
+/**
+ * Returns true when the user prompt explicitly refers to, corrects, or retries the
+ * immediately preceding turn (e.g. "That's chrome browser not brave", "Play it on my phone",
+ * "Retry", "Continue differently").
+ */
+export function isFollowUpPrompt(rawPrompt: string): boolean {
+  const trimmed = (rawPrompt || '').trim();
+  if (!trimmed) return false;
+  if (isPureConversationalPrompt(trimmed)) return false;
+  if (FOLLOW_UP_START_RE.test(trimmed)) return true;
+  if (FOLLOW_UP_PRONOUN_RE.test(trimmed)) return true;
+  return false;
+}
+
+/**
+ * Detects assistant/system error bubbles and Live connection noise that must NEVER be
+ * replayed into future LLM turns (preventing safety-block loops and stale-task resurrection).
+ */
+export function isPoisonedErrorMessage(text: string | undefined | null): boolean {
+  if (!text || typeof text !== 'string') return false;
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  return POISONED_ERROR_RE.test(trimmed);
+}
+
+/**
+ * Detects Google/Gemini 400 safety-filter blocks so the agent can retry cleanly on fresh
+ * context or fall back to another model instead of poisoning the session.
+ */
+export function isSafetyBlockError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return SAFETY_BLOCK_ERROR_RE.test(msg);
+}
+
+/**
+ * Removes poisoned error responses (e.g., 400 safety blocks, quota failures, loop-guard stops)
+ * AND the orphaned failed user turn immediately preceding each poisoned response so failed
+ * turns never corrupt future prompts.
+ */
+export function sanitizeHistoryForModel(
+  history: readonly ModelHistoryTurn[],
+): ModelHistoryTurn[] {
+  const out: ModelHistoryTurn[] = [];
+  for (let i = 0; i < history.length; i += 1) {
+    const turn = history[i];
+    if (!turn || !turn.text?.trim()) continue;
+
+    if (turn.role === 'assistant' && isPoisonedErrorMessage(turn.text)) {
+      // Also drop the immediately preceding user message that produced this error
+      if (out.length > 0 && out[out.length - 1].role === 'user') {
+        out.pop();
+      }
+      continue;
+    }
+
+    // Drop duplicate live status/error text if it somehow entered as a user turn
+    if (isPoisonedErrorMessage(turn.text)) {
+      continue;
+    }
+
+    out.push({ role: turn.role, text: turn.text.trim() });
+  }
+  return out;
+}
+
+/**
+ * Selects the model conversation context for a single turn:
+ * - Always strips poisoned error turns first.
+ * - When `freshSessionPerTask` is true (default):
+ *   - Independent tasks and pure greetings start with a completely fresh context (`[]`, `""`)
+ *     so prior failed tasks, screenshots, or unrelated actions never bleed across tasks.
+ *   - Explicit follow-ups/corrections ("That's chrome not brave", "Play it on my phone",
+ *     "Retry") carry only the last 2 sanitized turns (4 messages max).
+ * - When `freshSessionPerTask` is false:
+ *   - Returns the sanitized rolling history and memory block.
+ */
+export function selectTaskHistory(options: {
+  history: readonly ModelHistoryTurn[];
+  memoryBlock: string;
+  prompt: string;
+  freshSessionPerTask: boolean;
+}): {
+  history: ModelHistoryTurn[];
+  memoryBlock: string;
+  isolated: boolean;
+} {
+  const cleaned = sanitizeHistoryForModel(options.history);
+  if (isPureConversationalPrompt(options.prompt)) {
+    return { history: [], memoryBlock: '', isolated: true };
+  }
+  if (!options.freshSessionPerTask) {
+    return {
+      history: cleaned,
+      memoryBlock: isPoisonedErrorMessage(options.memoryBlock) ? '' : options.memoryBlock,
+      isolated: false,
+    };
+  }
+  if (isFollowUpPrompt(options.prompt)) {
+    return {
+      history: cleaned.slice(-4),
+      memoryBlock: '',
+      isolated: false,
+    };
+  }
+  return {
+    history: [],
+    memoryBlock: '',
+    isolated: true,
+  };
+}
+
+export interface RequestedBrowserCheck {
+  browser: 'brave' | 'edge' | 'firefox' | 'opera' | 'vivaldi' | 'arc';
+  label: string;
+  wantsTaskbarOrShortcut: boolean;
+}
+
+/**
+ * Detects when a user prompt explicitly asks for a specific non-Chrome browser
+ * (e.g., Brave, Edge, Firefox) so OmniDesk never silently hijacks the task into Chrome CDP.
+ */
+export function detectRequestedNonChromeBrowser(
+  rawPrompt: string | undefined | null,
+): RequestedBrowserCheck | null {
+  if (!rawPrompt || typeof rawPrompt !== 'string') return null;
+  const text = rawPrompt.trim();
+  if (!text) return null;
+
+  const mentionsChrome = /\b(?:google\s+chrome|chrome)\b/i.test(text);
+  const explicitlyRejectsChrome =
+    /\bnot\s+(?:google\s+)?chrome\b|instead\s+of\s+(?:google\s+)?chrome\b|\b(?:that'?s|this\s+is|it'?s|opened)\s+(?:google\s+)?chrome\b.*\bnot\s+(?:brave|edge|firefox|opera|vivaldi|arc)\b/i.test(
+      text,
+    );
+  if (mentionsChrome && !explicitlyRejectsChrome) {
+    // If both Chrome and another browser are mentioned without rejecting Chrome, don't block CDP.
+    return null;
+  }
+
+  const wantsTaskbarOrShortcut = /\b(?:taskbar|shortcut|pinned|pin|icon)\b/i.test(text);
+
+  if (/\bbrave(?:\s+beta|\s+nightly)?\b/i.test(text)) {
+    return { browser: 'brave', label: 'Brave', wantsTaskbarOrShortcut };
+  }
+  if (/\b(?:microsoft\s+edge|msedge|edge\s+browser|in\s+edge|using\s+edge|on\s+edge)\b/i.test(text)) {
+    return { browser: 'edge', label: 'Microsoft Edge', wantsTaskbarOrShortcut };
+  }
+  if (/\bfirefox\b/i.test(text)) {
+    return { browser: 'firefox', label: 'Firefox', wantsTaskbarOrShortcut };
+  }
+  if (/\bopera(?:\s+gx)?\b/i.test(text)) {
+    return { browser: 'opera', label: 'Opera', wantsTaskbarOrShortcut };
+  }
+  if (/\bvivaldi\b/i.test(text)) {
+    return { browser: 'vivaldi', label: 'Vivaldi', wantsTaskbarOrShortcut };
+  }
+  if (/\barc\s+browser\b/i.test(text)) {
+    return { browser: 'arc', label: 'Arc', wantsTaskbarOrShortcut };
+  }
+  return null;
+}

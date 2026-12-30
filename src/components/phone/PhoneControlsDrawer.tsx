@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Gauge,
   Home,
   KeyRound,
   LayoutGrid,
@@ -13,9 +14,12 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   SkipBack,
   SkipForward,
+  Sparkles,
   Sun,
+  Trash2,
   Undo2,
   Volume1,
   Volume2,
@@ -28,6 +32,7 @@ import type {
   CustomAutomation,
   InstalledBrowserOption,
   LiveThinkingLevel,
+  LiveVoiceQuotaSnapshot,
   MediaControlAction,
 } from '../../../shared/types.ts';
 import { maskApiKey } from '../../lib/standalone-storage.ts';
@@ -98,6 +103,10 @@ export interface PhoneControlsDrawerProps {
   onConnectPc?: () => void;
   canClearChat?: boolean;
   onClearChat?: () => void;
+  freshSessionPerTask?: boolean;
+  onToggleFreshSessionPerTask?: (next: boolean) => void;
+  liveQuota?: LiveVoiceQuotaSnapshot | null;
+  onResetLiveQuota?: () => void;
 }
 
 export function PhoneControlsDrawer({
@@ -121,7 +130,6 @@ export function PhoneControlsDrawer({
   onFetchBrowsers,
   modelMenuOpen,
   onToggleModelMenu,
-  onOpenModelsFromQuick,
   remoteModels,
   remoteLiveModels,
   modelLoading,
@@ -155,251 +163,81 @@ export function PhoneControlsDrawer({
   onConnectPc,
   canClearChat = false,
   onClearChat,
+  freshSessionPerTask = true,
+  onToggleFreshSessionPerTask,
+  liveQuota = null,
+  onResetLiveQuota,
 }: PhoneControlsDrawerProps) {
   const [keyDraft, setKeyDraft] = useState(standaloneApiKey);
+  const [editingActions, setEditingActions] = useState(controlsTab === 'automations');
+
   useEffect(() => {
     setKeyDraft(standaloneApiKey);
   }, [standaloneApiKey]);
+
+  useEffect(() => {
+    if (controlsTab === 'automations') setEditingActions(true);
+  }, [controlsTab]);
+
   return (
     <div
       data-testid="phone-session-bar"
-      className="shrink-0 max-h-[72dvh] overflow-y-auto overscroll-contain border-b border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/95 dark:bg-[#0E0E11] px-3.5 py-2.5 space-y-3 text-xs"
+      className="shrink-0 max-h-[76dvh] overflow-y-auto overscroll-contain border-b border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#0D0D10] px-4 py-3.5 text-xs"
     >
-      <div
-        role="tablist"
-        aria-label="Phone remote controls"
-        className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-zinc-200/70 dark:bg-white/[0.06]"
-      >
-        {(
-          [
-            ['quick', 'Quick'],
-            ['automations', 'Actions'],
-            ['session', 'AI'],
-          ] as const
-        ).map(([tabId, label]) => {
-          const active = controlsTab === tabId;
-          return (
-            <button
-              key={tabId}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              data-testid={`phone-controls-tab-${tabId}`}
-              onClick={() => onSelectTab(tabId)}
-              className={`min-h-[32px] rounded-lg text-xs font-medium transition-colors ${
-                active
-                  ? 'bg-white text-zinc-950 shadow-xs dark:bg-zinc-100 dark:text-zinc-950'
-                  : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-white'
-              }`}
-            >
-              {label}
-            </button>
-          );
-        })}
-      </div>
-
-      {controlsTab === 'quick' && (
-        <div className="space-y-3">
-          {/* Compact Model + Live Only Switch Bar */}
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onOpenModelsFromQuick}
-              className="flex-1 min-w-0 min-h-[36px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] px-2.5 text-left"
-            >
-              <span className="font-mono text-[11px] font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                {liveOnly
-                  ? activeLiveModel || activeModel || 'gemini-4-live'
-                  : activeModel || 'AI Model'}
-              </span>
-              <ChevronDown className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
-            </button>
-            <button
-              type="button"
-              data-testid="phone-quick-live-only-toggle"
-              aria-pressed={liveOnly}
-              onClick={() => onToggleLiveOnly(liveOnly)}
-              className={`min-h-[36px] inline-flex items-center gap-1 rounded-xl border px-3 text-[11px] font-semibold shrink-0 transition-colors ${
-                liveOnly
-                  ? 'border-sky-300/80 bg-sky-600 text-white dark:border-sky-500/50'
-                  : 'border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-600 dark:text-zinc-300'
-              }`}
-            >
-              <Zap className="w-3 h-3 shrink-0" />
-              <span>{liveOnly ? 'Live Only' : 'Hybrid'}</span>
-            </button>
-          </div>
-
-          {/* Media Transport Bar */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-                {activeControlTarget === 'phone' ? 'Phone Media' : 'PC Media'}
-              </span>
-              {mediaFeedback && (
-                <span className="text-[11px] text-emerald-600 dark:text-emerald-400 truncate">
-                  {mediaFeedback}
+      <div className="divide-y divide-zinc-200/75 dark:divide-white/[0.07]">
+        {/* Section 1: AI & Models */}
+        <section className="pb-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              AI &amp; Models
+            </h2>
+            {liveQuota && (
+              <div
+                data-testid="phone-live-quota-meter"
+                className={`inline-flex items-center gap-1.5 text-[11px] tabular-nums ${
+                  liveQuota.modelExhausted || liveQuota.usedPercent >= 90
+                    ? 'text-red-600 dark:text-red-400'
+                    : liveQuota.usedPercent >= 70
+                      ? 'text-amber-700 dark:text-amber-300'
+                      : 'text-zinc-500 dark:text-zinc-400'
+                }`}
+              >
+                <Gauge className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {liveQuota.modelExhausted
+                    ? 'Live 4 limit reached'
+                    : `Live 4 · ${liveQuota.remainingMinutes}/${liveQuota.dailyMinuteLimit}m`}
                 </span>
-              )}
-            </div>
-            <div className="grid grid-cols-6 gap-1.5">
-              <button
-                type="button"
-                disabled={mediaBusy || hardStopped}
-                onClick={() => onSendMediaAction('previous', 'Previous')}
-                aria-label="Previous track"
-                className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
-              >
-                <SkipBack className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                disabled={mediaBusy || hardStopped}
-                onClick={() => onSendMediaAction('play_pause', 'Play / Pause')}
-                aria-label="Play or pause media"
-                className="min-h-[40px] inline-flex items-center justify-center rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 active:scale-95 disabled:opacity-40 transition-all"
-              >
-                <Play className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                disabled={mediaBusy || hardStopped}
-                onClick={() => onSendMediaAction('next', 'Next')}
-                aria-label="Next track"
-                className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
-              >
-                <SkipForward className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                disabled={mediaBusy || hardStopped}
-                onClick={() => onSendMediaAction('volume_mute', 'Mute')}
-                aria-label="Toggle mute"
-                className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
-              >
-                <VolumeX className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                disabled={mediaBusy || hardStopped}
-                onClick={() => onSendMediaAction('volume_down', 'Volume Down')}
-                aria-label="Volume down"
-                className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
-              >
-                <Volume1 className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                disabled={mediaBusy || hardStopped}
-                onClick={() => onSendMediaAction('volume_up', 'Volume Up')}
-                aria-label="Volume up"
-                className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
-              >
-                <Volume2 className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Phone Navigation Quick Keys when Phone is active */}
-          {activeControlTarget === 'phone' && (
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-                Phone Keys
-              </div>
-              <div className="grid grid-cols-4 gap-1.5">
-                {(
-                  [
-                    ['HOME', 'Home', Home],
-                    ['BACK', 'Back', Undo2],
-                    ['RECENTS', 'Recents', LayoutGrid],
-                    ['WAKEUP', 'Wake', Sun],
-                  ] as const
-                ).map(([keyCode, label, Icon]) => (
+                {onResetLiveQuota && (
                   <button
-                    key={keyCode}
                     type="button"
-                    disabled={mediaBusy || hardStopped}
-                    onClick={() => onQuickPhoneKey(keyCode, label)}
-                    className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-[11px] font-medium text-zinc-700 dark:text-zinc-200 disabled:opacity-40"
+                    data-testid="phone-reset-live-quota-btn"
+                    onClick={onResetLiveQuota}
+                    aria-label="Reset Live 4 credit meter"
+                    title="Reset Live 4 credit meter"
+                    className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-white/[0.08]"
                   >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    {label}
+                    <RotateCcw className="w-3 h-3" />
                   </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* 1-Tap Saved Actions */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium uppercase tracking-wide text-zinc-500">
-                Actions
-              </span>
-              <button
-                type="button"
-                onClick={() => onSelectTab('automations')}
-                className="text-[11px] font-medium text-teal-700 dark:text-teal-400 hover:underline"
-              >
-                Edit
-              </button>
-            </div>
-            {enabledAutomations.length === 0 ? (
-              <button
-                type="button"
-                onClick={() => onSelectTab('automations')}
-                className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-300 dark:border-white/[0.15] text-xs text-zinc-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-white/[0.04]"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add Action
-              </button>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {enabledAutomations.map((auto) => (
-                  <button
-                    key={auto.id}
-                    type="button"
-                    disabled={hardStopped}
-                    onClick={() => void onRunAutomation(auto.id)}
-                    className="min-h-[34px] inline-flex items-center gap-1.5 px-3 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] text-xs font-medium text-zinc-800 dark:text-zinc-100 hover:border-teal-400 dark:hover:border-teal-500/50 disabled:opacity-40"
-                  >
-                    <Play className="w-3 h-3 text-teal-600 dark:text-teal-400 shrink-0" />
-                    <span className="truncate max-w-[180px]">{auto.name}</span>
-                  </button>
-                ))}
+                )}
               </div>
             )}
           </div>
-        </div>
-      )}
 
-      {controlsTab === 'automations' && (
-        <CustomAutomationsPanel
-          compact
-          phoneOnly={standaloneMode}
-          automations={savedAutomations}
-          onChange={onSaveAutomations}
-          onRunAutomation={onRunAutomation}
-          onFetchBrowsers={onFetchBrowsers}
-        />
-      )}
-
-      {controlsTab === 'session' && (
-        <div className="space-y-2.5">
           {standaloneMode && onSaveStandaloneApiKey && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 void onSaveStandaloneApiKey(keyDraft);
               }}
-              className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] p-2.5 space-y-2"
+              className="space-y-1.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="standalone-gemini-key"
-                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-800 dark:text-zinc-200"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium text-zinc-700 dark:text-zinc-300"
                 >
-                  <KeyRound className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                  <KeyRound className="w-3.5 h-3.5 text-zinc-500" />
                   <span>Gemini API Key</span>
                 </label>
                 {standaloneApiKey && (
@@ -419,13 +257,13 @@ export function PhoneControlsDrawer({
                   placeholder="AIza…"
                   value={keyDraft}
                   onChange={(e) => setKeyDraft(e.target.value)}
-                  className="flex-1 min-w-0 min-h-[38px] px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] font-mono text-base sm:text-xs focus:outline-none focus:border-teal-500"
+                  className="flex-1 min-w-0 min-h-[40px] px-3 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] font-mono text-base sm:text-xs focus:outline-none focus:border-zinc-400 dark:focus:border-white/25"
                 />
                 <button
                   type="submit"
                   data-testid="standalone-api-key-save-btn"
                   disabled={standaloneKeyBusy}
-                  className="min-h-[38px] px-3 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 text-xs font-semibold disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0"
+                  className="min-h-[40px] px-3.5 rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 text-xs font-medium disabled:opacity-50 inline-flex items-center gap-1.5 shrink-0"
                 >
                   {standaloneKeyBusy && <RefreshCw className="w-3 h-3 animate-spin" />}
                   Save
@@ -438,119 +276,53 @@ export function PhoneControlsDrawer({
               )}
             </form>
           )}
-          <label
-            htmlFor="remote-live-auto-delegate"
-            className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] px-3 py-2 cursor-pointer"
-          >
-            <div className="inline-flex items-center gap-2 min-w-0">
-              <Zap
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  liveOnly ? 'text-sky-600 dark:text-sky-400' : 'text-zinc-400'
+
+          {/* Unified Agent Model + Live Only Toggle */}
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="remote-model-btn"
+              aria-expanded={modelMenuOpen}
+              aria-haspopup="listbox"
+              disabled={!hasBoot}
+              onClick={onToggleModelMenu}
+              className="flex-1 min-w-0 min-h-[40px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] px-3 text-left disabled:opacity-60"
+            >
+              <span className="font-mono text-xs text-zinc-900 dark:text-zinc-100 truncate">
+                {hasBoot
+                  ? liveOnly
+                    ? activeLiveModel || activeModel || 'gemini-4-live'
+                    : activeModel || 'Choose model'
+                  : 'Connecting…'}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 text-zinc-400 transition-transform ${
+                  modelMenuOpen ? 'rotate-180' : ''
                 }`}
               />
-              <span className="text-xs font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                Gemini Live Only
-              </span>
-              <span
-                className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold shrink-0 ${
-                  liveOnly
-                    ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-300'
-                    : 'bg-zinc-100 text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300'
-                }`}
-              >
-                {liveOnly ? 'Direct' : 'Hybrid'}
-              </span>
-            </div>
-            <input
-              id="remote-live-auto-delegate"
-              type="checkbox"
-              checked={liveOnly}
-              onChange={(e) => onToggleLiveOnly(!e.target.checked)}
-              className="w-4 h-4 accent-sky-600 shrink-0"
-            />
-          </label>
+            </button>
 
-          {standaloneMode && (
-            <div className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] px-3 py-2 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="standalone-live-thinking"
-                  className="text-xs font-medium text-zinc-800 dark:text-zinc-200"
-                >
-                  Live Thinking
-                </label>
-                <select
-                  id="standalone-live-thinking"
-                  value={standaloneThinkingLevel}
-                  onChange={(e) =>
-                    onChangeStandaloneThinkingLevel?.(e.target.value as LiveThinkingLevel)
-                  }
-                  className="rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#0B0B0D] px-2 py-1 text-[11px] text-zinc-900 dark:text-zinc-100"
-                >
-                  <option value="minimal">Minimal (&lt;1s)</option>
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                </select>
-              </div>
-              <div className="flex items-center justify-between gap-3 pt-1 border-t border-zinc-100 dark:border-white/[0.06]">
-                <label
-                  htmlFor="standalone-live-search"
-                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
-                >
-                  <input
-                    id="standalone-live-search"
-                    type="checkbox"
-                    checked={standaloneGoogleSearch}
-                    onChange={(e) => onToggleStandaloneGoogleSearch?.(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-sky-600"
-                  />
-                  Live Web Search
-                </label>
-                <label
-                  htmlFor="standalone-live-watch"
-                  className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
-                >
-                  <input
-                    id="standalone-live-watch"
-                    type="checkbox"
-                    checked={standaloneProactiveVideo}
-                    onChange={(e) => onToggleStandaloneProactiveVideo?.(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-violet-600"
-                  />
-                  Proactive Watch
-                </label>
-              </div>
-            </div>
-          )}
-
-          {/* 2. Agent Model selector + collapsible list */}
-          <button
-            type="button"
-            data-testid="remote-model-btn"
-            aria-expanded={modelMenuOpen}
-            aria-haspopup="listbox"
-            disabled={!hasBoot}
-            onClick={onToggleModelMenu}
-            className="w-full min-h-[38px] inline-flex items-center justify-between gap-2 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#141418] px-3 text-left disabled:opacity-60"
-          >
-            <span className="min-w-0 truncate flex items-center gap-2">
-              <span className="text-[11px] text-zinc-500 shrink-0">Agent</span>
-              <span className="font-mono text-xs text-zinc-900 dark:text-zinc-100 truncate">
-                {hasBoot ? activeModel || 'Choose model' : 'Connecting…'}
-              </span>
-            </span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 shrink-0 text-zinc-400 transition-transform ${
-                modelMenuOpen ? 'rotate-180' : ''
+            <button
+              type="button"
+              data-testid="phone-quick-live-only-toggle"
+              aria-pressed={liveOnly}
+              aria-label="Gemini Live Only"
+              onClick={() => onToggleLiveOnly(liveOnly)}
+              className={`min-h-[40px] inline-flex items-center gap-1 rounded-xl border px-3 text-xs font-medium shrink-0 transition-colors ${
+                liveOnly
+                  ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
+                  : 'border-zinc-200 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-700 dark:text-zinc-300'
               }`}
-            />
-          </button>
+            >
+              <Zap className="w-3.5 h-3.5 shrink-0" />
+              <span>{liveOnly ? 'Live Only' : 'Hybrid'}</span>
+            </button>
+          </div>
 
           {modelMenuOpen && (
             <div
               data-testid="remote-model-menu"
-              className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] max-h-[34vh] overflow-y-auto"
+              className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-zinc-50/60 dark:bg-[#141418] max-h-[30vh] overflow-y-auto"
             >
               {modelError && (
                 <div className="px-3 py-2 text-[11px] text-red-600 dark:text-red-400">
@@ -572,10 +344,10 @@ export function PhoneControlsDrawer({
                         data-testid={`remote-model-option-${model.id}`}
                         disabled={modelBusy}
                         onClick={() => onSelectRemoteModel(model.id)}
-                        className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 ${
+                        className={`w-full min-h-[38px] px-3 py-2 text-left text-xs flex items-center justify-between gap-2 ${
                           selected
-                            ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.08] dark:text-white'
-                            : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
+                            ? 'bg-zinc-200/70 text-zinc-950 dark:bg-white/[0.1] dark:text-white font-medium'
+                            : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.05]'
                         }`}
                       >
                         <span className="font-mono text-[11px] truncate">{model.id}</span>
@@ -588,15 +360,14 @@ export function PhoneControlsDrawer({
             </div>
           )}
 
-          {/* 3. Live Voice Model clean section */}
           {remoteLiveModels.length > 0 && (
             <div
               data-testid="remote-live-models-section"
-              className="rounded-xl border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141418] overflow-hidden"
+              className="rounded-xl border border-zinc-200/75 dark:border-white/[0.08] overflow-hidden"
             >
-              <div className="px-3 py-1.5 text-[10px] font-medium uppercase tracking-wider text-emerald-700 dark:text-emerald-400 border-b border-zinc-100 dark:border-white/[0.06] flex items-center justify-between gap-2">
-                <span>Live Voice</span>
-                <span className="font-mono normal-case text-zinc-500 truncate">
+              <div className="px-3 py-1.5 text-[11px] font-medium text-zinc-500 dark:text-zinc-400 border-b border-zinc-100 dark:border-white/[0.06] flex items-center justify-between gap-2">
+                <span>Live Voice Model</span>
+                <span className="font-mono text-zinc-700 dark:text-zinc-300 truncate">
                   {activeLiveModel}
                 </span>
               </div>
@@ -612,9 +383,9 @@ export function PhoneControlsDrawer({
                       data-testid={`remote-live-model-${model.id}`}
                       disabled={modelBusy}
                       onClick={() => onSelectRemoteLiveModel(model.id)}
-                      className={`w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 ${
+                      className={`w-full min-h-[36px] px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 ${
                         selected
-                          ? 'bg-emerald-50 text-zinc-950 dark:bg-emerald-500/[0.08] dark:text-white'
+                          ? 'bg-zinc-100 text-zinc-950 dark:bg-white/[0.08] dark:text-white font-medium'
                           : 'text-zinc-700 hover:bg-zinc-50 dark:text-zinc-300 dark:hover:bg-white/[0.04]'
                       }`}
                     >
@@ -627,50 +398,244 @@ export function PhoneControlsDrawer({
             </div>
           )}
 
-          {/* 4. Compact Connection & App Row */}
-          {standaloneMode ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-              <div className="flex items-center gap-1.5 min-w-0 text-[11px] text-zinc-500">
-                <span className="w-1.5 h-1.5 rounded-full bg-teal-500 shrink-0" />
-                <span>Standalone · PC optional</span>
+          {/* Session & Standalone Intelligence Toggles */}
+          <div className="space-y-1.5 pt-0.5">
+            {onToggleFreshSessionPerTask && (
+              <label
+                htmlFor="phone-fresh-session-per-task"
+                className="flex items-center justify-between gap-2 py-1 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                  <Sparkles className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  Fresh session per task
+                </span>
+                <input
+                  id="phone-fresh-session-per-task"
+                  data-testid="phone-fresh-session-toggle"
+                  type="checkbox"
+                  checked={freshSessionPerTask}
+                  onChange={(e) => onToggleFreshSessionPerTask(e.target.checked)}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                />
+              </label>
+            )}
+
+            {standaloneMode && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="standalone-live-thinking"
+                    className="text-[11px] text-zinc-500 dark:text-zinc-400"
+                  >
+                    Thinking
+                  </label>
+                  <select
+                    id="standalone-live-thinking"
+                    value={standaloneThinkingLevel}
+                    onChange={(e) =>
+                      onChangeStandaloneThinkingLevel?.(e.target.value as LiveThinkingLevel)
+                    }
+                    className="rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] px-2 py-1 text-[11px] text-zinc-900 dark:text-zinc-100"
+                  >
+                    <option value="minimal">Minimal</option>
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                  </select>
+                </div>
+                <div className="flex items-center gap-3">
+                  <label
+                    htmlFor="standalone-live-search"
+                    className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                  >
+                    <input
+                      id="standalone-live-search"
+                      type="checkbox"
+                      checked={standaloneGoogleSearch}
+                      onChange={(e) => onToggleStandaloneGoogleSearch?.(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100"
+                    />
+                    Web Search
+                  </label>
+                  <label
+                    htmlFor="standalone-live-watch"
+                    className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                  >
+                    <input
+                      id="standalone-live-watch"
+                      type="checkbox"
+                      checked={standaloneProactiveVideo}
+                      onChange={(e) => onToggleStandaloneProactiveVideo?.(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100"
+                    />
+                    Watch
+                  </label>
+                </div>
               </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {!isNativePhoneApp && <PWAInstallButton compact />}
-                {canClearChat && onClearChat && (
-                  <button
-                    type="button"
-                    data-testid="standalone-clear-chat-btn"
-                    onClick={onClearChat}
-                    className="min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-[11px] font-medium text-zinc-700 dark:text-zinc-300"
-                  >
-                    Clear Chat
-                  </button>
-                )}
-                {onConnectPc && (
-                  <button
-                    type="button"
-                    data-testid="standalone-connect-pc-btn"
-                    onClick={onConnectPc}
-                    className="min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-[11px] font-medium"
-                  >
-                    <Link2 className="w-3 h-3" />
-                    Connect PC
-                  </button>
-                )}
+            )}
+          </div>
+        </section>
+
+        {/* Section 2: Quick Device Controls (Media & Phone Keys) */}
+        <section className="py-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              {activeControlTarget === 'phone' ? 'Phone Controls' : 'PC Media'}
+            </h2>
+            {mediaFeedback && (
+              <span className="text-[11px] text-emerald-600 dark:text-emerald-400 truncate">
+                {mediaFeedback}
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-6 gap-1.5">
+            <button
+              type="button"
+              disabled={mediaBusy || hardStopped}
+              onClick={() => onSendMediaAction('previous', 'Previous')}
+              aria-label="Previous track"
+              className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
+            >
+              <SkipBack className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={mediaBusy || hardStopped}
+              onClick={() => onSendMediaAction('play_pause', 'Play / Pause')}
+              aria-label="Play or pause media"
+              className="min-h-[40px] inline-flex items-center justify-center rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 active:scale-95 disabled:opacity-40 transition-all"
+            >
+              <Play className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={mediaBusy || hardStopped}
+              onClick={() => onSendMediaAction('next', 'Next')}
+              aria-label="Next track"
+              className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
+            >
+              <SkipForward className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={mediaBusy || hardStopped}
+              onClick={() => onSendMediaAction('volume_mute', 'Mute')}
+              aria-label="Toggle mute"
+              className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
+            >
+              <VolumeX className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={mediaBusy || hardStopped}
+              onClick={() => onSendMediaAction('volume_down', 'Volume Down')}
+              aria-label="Volume down"
+              className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
+            >
+              <Volume1 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={mediaBusy || hardStopped}
+              onClick={() => onSendMediaAction('volume_up', 'Volume Up')}
+              aria-label="Volume up"
+              className="min-h-[40px] inline-flex items-center justify-center rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-700 dark:text-zinc-200 active:scale-95 disabled:opacity-40 transition-all"
+            >
+              <Volume2 className="w-4 h-4" />
+            </button>
+          </div>
+
+          {activeControlTarget === 'phone' && (
+            <div aria-label="Phone Keys" className="grid grid-cols-4 gap-1.5">
+              {(
+                [
+                  ['HOME', 'Home', Home],
+                  ['BACK', 'Back', Undo2],
+                  ['RECENTS', 'Recents', LayoutGrid],
+                  ['WAKEUP', 'Wake', Sun],
+                ] as const
+              ).map(([keyCode, label, Icon]) => (
                 <button
+                  key={keyCode}
                   type="button"
-                  onClick={onToggleTheme}
-                  aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-                  className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-zinc-600 dark:text-zinc-300"
+                  disabled={mediaBusy || hardStopped}
+                  onClick={() => onQuickPhoneKey(keyCode, label)}
+                  className="min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-[11px] font-medium text-zinc-700 dark:text-zinc-200 disabled:opacity-40"
                 >
-                  {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  {label}
                 </button>
-              </div>
+              ))}
             </div>
+          )}
+        </section>
+
+        {/* Section 3: Custom Actions */}
+        <section className="py-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              Custom Actions
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !editingActions;
+                setEditingActions(next);
+                onSelectTab(next ? 'automations' : 'quick');
+              }}
+              className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white"
+            >
+              {editingActions ? 'Done' : 'Manage'}
+            </button>
+          </div>
+
+          {editingActions ? (
+            <CustomAutomationsPanel
+              compact
+              phoneOnly={standaloneMode}
+              automations={savedAutomations}
+              onChange={onSaveAutomations}
+              onRunAutomation={onRunAutomation}
+              onFetchBrowsers={onFetchBrowsers}
+            />
+          ) : enabledAutomations.length === 0 ? (
+            <button
+              type="button"
+              onClick={() => setEditingActions(true)}
+              className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-300 dark:border-white/[0.15] text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-white transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Custom Action
+            </button>
           ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <div className="flex flex-wrap gap-1.5">
+              {enabledAutomations.map((auto) => (
+                <button
+                  key={auto.id}
+                  type="button"
+                  disabled={hardStopped}
+                  onClick={() => void onRunAutomation(auto.id)}
+                  className="min-h-[36px] inline-flex items-center gap-1.5 px-3 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-xs font-medium text-zinc-800 dark:text-zinc-100 disabled:opacity-40"
+                >
+                  <Play className="w-3 h-3 text-zinc-500 shrink-0" />
+                  <span className="truncate max-w-[180px]">{auto.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Section 4: Connection & App */}
+        <section className="pt-3.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {standaloneMode ? (
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Standalone · PC optional
+              </span>
+            ) : (
               <div className="flex items-center gap-1.5 min-w-0">
-                <KeyRound className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                <KeyRound className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                 <span
                   data-testid="phone-session-code"
                   className="font-mono text-xs font-semibold tracking-wider text-zinc-900 dark:text-zinc-100"
@@ -693,51 +658,115 @@ export function PhoneControlsDrawer({
                 )}
                 <span className="text-[11px] text-zinc-500">· {transportLabel}</span>
               </div>
+            )}
 
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {!isNativePhoneApp && <PWAInstallButton compact />}
-                {onOpenNativeScreen && (
-                  <button
-                    type="button"
-                    data-testid="phone-native-screen-btn"
-                    onClick={onOpenNativeScreen}
-                    className="min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-[11px] font-medium"
-                  >
-                    <Monitor className="w-3 h-3" />
-                    Native
-                  </button>
-                )}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {!isNativePhoneApp && <PWAInstallButton compact />}
+
+              {canClearChat && onClearChat && (
+                <button
+                  type="button"
+                  data-testid={
+                    standaloneMode ? 'standalone-clear-chat-btn' : 'phone-quick-clear-chat-btn'
+                  }
+                  onClick={onClearChat}
+                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-[11px] font-medium text-zinc-700 hover:text-red-600 dark:text-zinc-300 dark:hover:text-red-400"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  Clear Chat
+                </button>
+              )}
+
+              {standaloneMode && onConnectPc && (
+                <button
+                  type="button"
+                  data-testid="standalone-connect-pc-btn"
+                  onClick={onConnectPc}
+                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-[11px] font-medium text-zinc-800 dark:text-zinc-200"
+                >
+                  <Link2 className="w-3 h-3" />
+                  Connect PC
+                </button>
+              )}
+
+              {!standaloneMode && onOpenNativeScreen && (
+                <button
+                  type="button"
+                  data-testid="phone-native-screen-btn"
+                  onClick={onOpenNativeScreen}
+                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-[11px] font-medium"
+                >
+                  <Monitor className="w-3 h-3" />
+                  Native
+                </button>
+              )}
+
+              {!standaloneMode && (
                 <button
                   type="button"
                   data-testid="phone-revive-btn"
                   disabled={reviving}
                   onClick={onRevive}
-                  className="min-h-[32px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-[11px] font-medium disabled:opacity-50"
+                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-[11px] font-medium disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3 h-3 ${reviving ? 'animate-spin' : ''}`} />
                   {reviving ? 'Reviving…' : reviveFeedback || 'Reconnect'}
                 </button>
+              )}
+
+              <div
+                role="group"
+                aria-label="Theme appearance"
+                className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] p-0.5"
+              >
                 <button
                   type="button"
-                  onClick={onToggleTheme}
-                  aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-                  className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-zinc-200 dark:border-white/[0.12] bg-white dark:bg-white/[0.05] text-zinc-600 dark:text-zinc-300"
+                  aria-pressed={theme === 'light'}
+                  aria-label="Light mode"
+                  onClick={() => {
+                    if (theme !== 'light') onToggleTheme();
+                  }}
+                  className={`min-h-[30px] inline-flex items-center gap-1 px-2 rounded-md text-[11px] font-medium transition-colors ${
+                    theme === 'light'
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                      : 'text-zinc-500 dark:text-zinc-400'
+                  }`}
                 >
-                  {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                  <Sun className="w-3 h-3" />
+                  <span>Light</span>
                 </button>
+                <button
+                  type="button"
+                  aria-pressed={theme === 'dark'}
+                  aria-label="Dark mode"
+                  onClick={() => {
+                    if (theme !== 'dark') onToggleTheme();
+                  }}
+                  className={`min-h-[30px] inline-flex items-center gap-1 px-2 rounded-md text-[11px] font-medium transition-colors ${
+                    theme === 'dark'
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                      : 'text-zinc-500 dark:text-zinc-400'
+                  }`}
+                >
+                  <Moon className="w-3 h-3" />
+                  <span>Dark</span>
+                </button>
+              </div>
+
+              {!standaloneMode && (
                 <button
                   type="button"
                   onClick={onDisconnect}
                   aria-label="Disconnect phone remote"
-                  className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg border border-red-200/80 dark:border-red-500/30 text-red-600 dark:text-red-400"
+                  className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-red-200/80 dark:border-red-500/30 text-red-600 dark:text-red-400"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                 </button>
-              </div>
+              )}
             </div>
-          )}
-        </div>
-      )}
+          </div>
+        </section>
+      </div>
     </div>
   );
 }

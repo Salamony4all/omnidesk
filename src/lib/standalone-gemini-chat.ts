@@ -4,6 +4,7 @@ import {
 } from '../../shared/google-models.ts';
 import type { ChatStreamItem, CustomAutomation, DiscoveredModel } from '../../shared/types.ts';
 import { detectExplicitUtteranceDevice } from '../../shared/custom-automations.ts';
+import { isSafetyBlockError, selectTaskHistory } from '../../shared/task-context-utils.ts';
 import {
   executeStandalonePhoneTool,
   tryInstantLocalPhoneCommand,
@@ -429,14 +430,26 @@ export async function runStandaloneGeminiChat(options: {
   const model = (options.model || 'gemini-2.5-flash').replace(/^models\//, '').trim();
   const toolSteps: StandaloneToolEvent[] = [];
 
-  const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
+  const rawHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [];
   for (const item of options.history.slice(-12)) {
     if (item.toolCall || !item.text?.trim()) continue;
-    if (item.role === 'user') {
-      contents.push({ role: 'user', parts: [{ text: item.text.trim() }] });
-    } else if (item.role === 'assistant') {
-      contents.push({ role: 'model', parts: [{ text: item.text.trim() }] });
+    if (item.role === 'user' || item.role === 'assistant') {
+      rawHistory.push({ role: item.role, text: item.text.trim() });
     }
+  }
+  const isolated = selectTaskHistory({
+    history: rawHistory,
+    memoryBlock: '',
+    prompt,
+    freshSessionPerTask: true,
+  });
+
+  let contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
+  for (const item of isolated.history) {
+    contents.push({
+      role: item.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: item.text }],
+    });
   }
   contents.push({ role: 'user', parts: [{ text: prompt }] });
 
@@ -445,6 +458,7 @@ export async function runStandaloneGeminiChat(options: {
     parts: [{ text: buildStandaloneSystemInstruction(options.customAutomations) }],
   };
 
+  let retriedCleanSafety = false;
   const maxTurns = 10;
   try {
     for (let turn = 0; turn < maxTurns; turn += 1) {
@@ -479,6 +493,12 @@ export async function runStandaloneGeminiChat(options: {
       };
       if (!res.ok) {
         const errMsg = data?.error?.message || `Gemini API returned HTTP ${res.status}.`;
+        if (!retriedCleanSafety && turn === 0 && contents.length > 1 && isSafetyBlockError(errMsg)) {
+          retriedCleanSafety = true;
+          contents = [{ role: 'user', parts: [{ text: prompt }] }];
+          turn -= 1;
+          continue;
+        }
         return { ok: false, reply: '', toolSteps, error: errMsg };
       }
 

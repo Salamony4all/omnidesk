@@ -1,7 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
-import { Mic, Volume2, VolumeX, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2, Mic, Square, Volume2, VolumeX, X } from 'lucide-react';
 import type { ControlTarget } from '../../shared/types.ts';
 import { formatPhoneVoiceOrbCaption } from '../../shared/remote-ui-utils.ts';
+import {
+  chooseBestCapsulePosition,
+  clampCapsulePosition,
+  snapDraggedPosition,
+  type CapsulePoint,
+  type CapsuleRect,
+} from '../../shared/capsule-placement.ts';
 
 interface PhoneVoiceOrbProps {
   visible: boolean;
@@ -9,6 +16,8 @@ interface PhoneVoiceOrbProps {
   connecting?: boolean;
   handsFree?: boolean;
   speechDetected?: boolean;
+  taskRunning?: boolean;
+  activityHint?: string | null;
   activeTarget: ControlTarget;
   userLevel: number;
   aiLevel: number;
@@ -17,22 +26,45 @@ interface PhoneVoiceOrbProps {
   toolHint?: string | null;
   onActivate: () => void;
   onStop: () => void;
+  onStopTask?: () => void;
   onToggleAiMute: () => void;
   onToggleHandsFree?: () => void;
 }
 
-const ORB_SIZE = 60;
+const COMPACT_WIDTH = 204;
+const COMPACT_HEIGHT = 36;
+const MARGIN = { top: 60, right: 12, bottom: 76, left: 12 };
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
+function collectPhoneObstacles(selfNode: HTMLElement | null): CapsuleRect[] {
+  if (typeof document === 'undefined') return [];
+  const selectors = ['header', 'footer', 'textarea', '[data-testid="phone-session-bar"]', 'form'];
+  const rects: CapsuleRect[] = [];
+  for (const sel of selectors) {
+    const els = document.querySelectorAll<HTMLElement>(sel);
+    for (const el of els) {
+      if (selfNode && selfNode.contains(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 32 || r.height < 24) continue;
+      rects.push({ x: r.left, y: r.top, width: r.width, height: r.height });
+    }
+  }
+  return rects;
 }
 
+/**
+ * Ultra-compact 36px-tall draggable live-activity micro-capsule for mobile.
+ * Smoothly floats to the emptiest area of the phone viewport using compositor
+ * translate3d, tracks finger drags 1:1 with gentle edge snapping, and displays
+ * real-time voice/task activity in minimum possible footprint.
+ */
 export function PhoneVoiceOrb({
   visible,
   active,
   connecting = false,
   handsFree = false,
   speechDetected = false,
+  taskRunning = false,
+  activityHint = null,
   activeTarget,
   userLevel,
   aiLevel,
@@ -41,15 +73,24 @@ export function PhoneVoiceOrb({
   toolHint = null,
   onActivate,
   onStop,
+  onStopTask,
   onToggleAiMute,
 }: PhoneVoiceOrbProps) {
-  const [pos, setPos] = useState<{ x: number; y: number }>(() => {
-    if (typeof window === 'undefined') return { x: 16, y: 120 };
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const pillRef = useRef<HTMLDivElement | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [userPinned, setUserPinned] = useState(false);
+
+  const [pos, setPos] = useState<CapsulePoint>(() => {
+    if (typeof window === 'undefined') return { x: 12, y: 64 };
+    const w = Math.min(COMPACT_WIDTH, window.innerWidth - 24);
     return {
-      x: Math.max(12, window.innerWidth - ORB_SIZE - 16),
-      y: Math.max(76, window.innerHeight - ORB_SIZE - 96),
+      x: Math.max(MARGIN.left, window.innerWidth - w - MARGIN.right),
+      y: MARGIN.top,
     };
   });
+  const posRef = useRef(pos);
+  posRef.current = pos;
 
   const dragRef = useRef<{
     pointerId: number;
@@ -60,27 +101,64 @@ export function PhoneVoiceOrb({
     moved: boolean;
   } | null>(null);
 
+  const getSize = useCallback(() => {
+    const r = pillRef.current?.getBoundingClientRect();
+    return {
+      width: r && r.width > 72 ? Math.round(r.width) : COMPACT_WIDTH,
+      height: r && r.height > 20 ? Math.round(r.height) : COMPACT_HEIGHT,
+    };
+  }, []);
+
+  const floatToEmptyArea = useCallback(() => {
+    if (typeof window === 'undefined' || userPinned) return;
+    const next = chooseBestCapsulePosition({
+      workArea: { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight },
+      capsuleSize: getSize(),
+      margin: MARGIN,
+      currentPos: posRef.current,
+      userPinned: false,
+      obstacles: collectPhoneObstacles(rootRef.current),
+      preferredAnchors: [
+        'top-right',
+        'top-left',
+        'bottom-right',
+        'bottom-left',
+        'mid-right',
+        'mid-left',
+      ],
+    });
+    setPos({ x: next.x, y: next.y });
+  }, [getSize, userPinned]);
+
   useEffect(() => {
     if (!visible || typeof window === 'undefined') return;
+    const raf = window.requestAnimationFrame(floatToEmptyArea);
     const handleResize = () => {
-      setPos((prev) => ({
-        x: clamp(prev.x, 10, Math.max(10, window.innerWidth - ORB_SIZE - 10)),
-        y: clamp(prev.y, 64, Math.max(64, window.innerHeight - ORB_SIZE - 88)),
-      }));
+      setPos((prev) =>
+        clampCapsulePosition(
+          prev,
+          { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight },
+          getSize(),
+          { top: 10, right: 10, bottom: 10, left: 10 },
+        ),
+      );
+      if (!userPinned) floatToEmptyArea();
     };
-    handleResize();
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [visible]);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [visible, floatToEmptyArea, getSize, userPinned]);
 
   if (!visible) return null;
 
   const isLive = active || connecting;
-  const energy = Math.max(userLevel, aiMuted ? 0 : aiLevel);
-  const ringScale = 1 + Math.min(0.45, energy * 0.55);
-  const userBarScale = 0.55 + userLevel * 0.95;
-  const aiBarScale = 0.55 + (aiMuted ? 0 : aiLevel) * 0.95;
-  const caption =
+  const userBarScale = 0.4 + Math.min(1, userLevel) * 0.85;
+  const aiBarScale = 0.4 + Math.min(1, aiMuted ? 0 : aiLevel) * 0.85;
+
+  const liveCaption =
+    activityHint?.trim() ||
     formatPhoneVoiceOrbCaption({
       active,
       connecting,
@@ -89,163 +167,171 @@ export function PhoneVoiceOrb({
       transcript,
       aiMuted,
       aiLevel,
-    }) || null;
-
-  const placeCaptionLeft = typeof window !== 'undefined' && pos.x > window.innerWidth * 0.5;
+    }) ||
+    (taskRunning
+      ? 'Working…'
+      : handsFree
+        ? 'Voice wake'
+        : activeTarget === 'phone'
+          ? 'Phone'
+          : 'PC');
 
   return (
     <div
-      className="fixed z-50 flex items-center gap-2 select-none"
+      ref={rootRef}
+      data-testid="phone-voice-orb-shell"
+      data-dragging={dragging ? 'true' : 'false'}
+      data-pinned={userPinned ? 'true' : 'false'}
       style={{
-        left: pos.x,
-        top: pos.y,
-        flexDirection: placeCaptionLeft ? 'row-reverse' : 'row',
+        transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
+        transition: dragging
+          ? 'none'
+          : 'transform 420ms cubic-bezier(0.22, 1, 0.36, 1)',
       }}
+      className="fixed top-0 left-0 z-50 select-none will-change-transform"
     >
-      <div className="relative">
-        {/* Reactive speech halo */}
-        {(isLive || speechDetected || handsFree) && (
-          <span
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-0 rounded-full transition-transform duration-100 ${
-              isLive
-                ? activeTarget === 'phone'
-                  ? 'bg-teal-500/25 ring-2 ring-teal-400/60'
-                  : 'bg-zinc-900/20 dark:bg-white/20 ring-2 ring-zinc-900/40 dark:ring-white/40'
-                : speechDetected
-                  ? 'bg-teal-500/25 ring-2 ring-teal-400/70'
-                  : 'ring-1 ring-teal-500/40'
-            }`}
-            style={{
-              transform: `scale(${isLive || speechDetected ? ringScale : 1.08})`,
-            }}
-          />
-        )}
-
-        <button
-          type="button"
-          data-testid="phone-voice-orb"
-          aria-label={
-            isLive
-              ? 'Stop voice control'
-              : handsFree
-                ? 'Voice wake active — speak or tap to talk'
-                : 'Tap to start voice control'
+      <div
+        ref={pillRef}
+        data-testid="phone-voice-orb"
+        onPointerDown={(event) => {
+          const target = event.target as HTMLElement | null;
+          if (target?.closest('button')) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          dragRef.current = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            originX: posRef.current.x,
+            originY: posRef.current.y,
+            moved: false,
+          };
+        }}
+        onPointerMove={(event) => {
+          const drag = dragRef.current;
+          if (!drag || drag.pointerId !== event.pointerId) return;
+          const dx = event.clientX - drag.startX;
+          const dy = event.clientY - drag.startY;
+          if (!drag.moved && Math.hypot(dx, dy) > 5) {
+            drag.moved = true;
+            setDragging(true);
           }
-          title={
-            isLive
-              ? 'Drag to move · Tap to stop voice'
-              : 'Drag to move · Tap to talk (controls PC & Phone)'
+          if (!drag.moved) return;
+          setPos(
+            clampCapsulePosition(
+              { x: drag.originX + dx, y: drag.originY + dy },
+              { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight },
+              getSize(),
+              { top: 10, right: 10, bottom: 10, left: 10 },
+            ),
+          );
+        }}
+        onPointerUp={(event) => {
+          const drag = dragRef.current;
+          dragRef.current = null;
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+            event.currentTarget.releasePointerCapture(event.pointerId);
           }
-          onPointerDown={(event) => {
-            event.currentTarget.setPointerCapture(event.pointerId);
-            dragRef.current = {
-              pointerId: event.pointerId,
-              startX: event.clientX,
-              startY: event.clientY,
-              originX: pos.x,
-              originY: pos.y,
-              moved: false,
-            };
-          }}
-          onPointerMove={(event) => {
-            const drag = dragRef.current;
-            if (!drag || drag.pointerId !== event.pointerId) return;
-            const dx = event.clientX - drag.startX;
-            const dy = event.clientY - drag.startY;
-            if (Math.hypot(dx, dy) > 6) drag.moved = true;
-            setPos({
-              x: clamp(drag.originX + dx, 10, window.innerWidth - ORB_SIZE - 10),
-              y: clamp(drag.originY + dy, 64, window.innerHeight - ORB_SIZE - 88),
-            });
-          }}
-          onPointerUp={(event) => {
-            const drag = dragRef.current;
-            dragRef.current = null;
-            if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-              event.currentTarget.releasePointerCapture(event.pointerId);
-            }
-            if (drag && !drag.moved) {
-              if (isLive) onStop();
-              else onActivate();
-            }
-          }}
-          onPointerCancel={() => {
-            dragRef.current = null;
-          }}
-          className={`relative touch-none rounded-full flex flex-col items-center justify-center shadow-lg backdrop-blur-md transition-colors border ${
-            isLive
-              ? activeTarget === 'phone'
-                ? 'bg-teal-950/95 text-white border-teal-400/50'
-                : 'bg-zinc-950/95 text-white border-white/25'
-              : 'bg-white/95 dark:bg-zinc-900/95 text-zinc-900 dark:text-zinc-100 border-zinc-300/90 dark:border-white/15 hover:border-zinc-500 dark:hover:border-white/30'
-          }`}
-          style={{ width: ORB_SIZE, height: ORB_SIZE }}
-        >
-          {isLive ? (
-            <span className="flex flex-col items-center justify-center gap-0.5">
-              <span className="flex items-center gap-1.5 h-6">
-                <span
-                  data-testid="phone-voice-orb-user"
-                  className="block w-1.5 h-5 rounded-full bg-teal-300 transition-transform duration-75"
-                  style={{ transform: `scaleY(${userBarScale})` }}
-                />
-                <span
-                  data-testid="phone-voice-orb-ai"
-                  className={`block w-1.5 h-5 rounded-full transition-transform duration-75 ${
-                    aiMuted ? 'bg-zinc-500' : 'bg-amber-300'
-                  }`}
-                  style={{ transform: `scaleY(${aiBarScale})` }}
-                />
-              </span>
-              <span className="text-[9px] font-semibold tracking-tight opacity-90 leading-none">
-                {connecting ? '…' : activeTarget === 'phone' ? 'Phone' : 'PC'}
-              </span>
+          if (drag?.moved) {
+            setDragging(false);
+            setUserPinned(true);
+            setPos(
+              snapDraggedPosition(
+                posRef.current,
+                { x: 0, y: 0, width: window.innerWidth, height: window.innerHeight },
+                getSize(),
+                { top: 10, right: 10, bottom: 10, left: 10 },
+                22,
+              ),
+            );
+          } else if (drag) {
+            if (isLive) onStop();
+            else if (!taskRunning) onActivate();
+          }
+        }}
+        onPointerCancel={() => {
+          dragRef.current = null;
+          setDragging(false);
+        }}
+        className={`h-9 max-w-[216px] rounded-full border backdrop-blur-xl shadow-[0_8px_22px_rgba(0,0,0,0.22)] pl-2.5 pr-1.5 flex items-center gap-2 touch-none ${
+          dragging ? 'cursor-grabbing scale-[1.03]' : 'cursor-grab'
+        } ${
+          isLive || taskRunning
+            ? activeTarget === 'phone'
+              ? 'bg-zinc-950/94 text-white border-teal-400/45 omnidesk-capsule-glow-active'
+              : 'bg-zinc-950/94 text-white border-sky-400/45 omnidesk-capsule-glow-active'
+            : 'bg-white/95 dark:bg-zinc-900/95 text-zinc-900 dark:text-zinc-100 border-zinc-200/90 dark:border-white/15'
+        } transition-[box-shadow,border-color,transform] duration-150`}
+      >
+        {/* Ultra-compact kinetic live indicator */}
+        <div className="w-4 h-4 flex items-center justify-center shrink-0" aria-hidden="true">
+          {taskRunning && !isLive ? (
+            <Loader2 className="w-3.5 h-3.5 text-teal-400 animate-spin" />
+          ) : isLive ? (
+            <span className="flex items-center gap-[2.5px] h-3.5">
+              <span
+                data-testid="phone-voice-orb-user"
+                className="block w-[2.5px] h-3.5 rounded-full bg-teal-300 transition-transform duration-75"
+                style={{ transform: `scaleY(${userBarScale})` }}
+              />
+              <span
+                data-testid="phone-voice-orb-ai"
+                className={`block w-[2.5px] h-3.5 rounded-full transition-transform duration-75 ${
+                  aiMuted ? 'bg-zinc-500' : 'bg-amber-300'
+                }`}
+                style={{ transform: `scaleY(${aiBarScale})` }}
+              />
             </span>
           ) : (
-            <span className="flex flex-col items-center justify-center gap-0.5">
-              <Mic
-                className={`w-5 h-5 ${
-                  handsFree ? 'text-teal-600 dark:text-teal-400' : ''
-                }`}
-              />
-              <span className="text-[9px] font-semibold tracking-tight opacity-75 leading-none">
-                {handsFree ? 'Auto' : activeTarget === 'phone' ? 'Phone' : 'PC'}
-              </span>
-            </span>
+            <Mic
+              className={`w-3.5 h-3.5 ${
+                speechDetected || handsFree ? 'text-teal-500' : 'text-zinc-500'
+              }`}
+            />
           )}
-        </button>
-      </div>
-
-      {/* Compact live floating controls & caption only while active */}
-      {isLive && (
-        <div
-          data-testid="phone-voice-orb-bar"
-          className="flex items-center gap-1.5 max-w-[220px] rounded-2xl border border-zinc-200/80 dark:border-white/15 bg-white/95 dark:bg-zinc-950/95 px-2.5 py-1.5 shadow-lg backdrop-blur-md text-xs"
-        >
-          {caption && (
-            <span className="truncate text-[11px] font-medium text-zinc-800 dark:text-zinc-200">
-              {caption}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={onToggleAiMute}
-            aria-label={aiMuted ? 'Unmute AI voice' : 'Mute AI voice'}
-            className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-lg text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/10 shrink-0"
-          >
-            {aiMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-          </button>
-          <button
-            type="button"
-            onClick={onStop}
-            aria-label="Stop voice session"
-            className="min-h-[30px] min-w-[30px] inline-flex items-center justify-center rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/15 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
         </div>
-      )}
+
+        {/* Real-time single-line activity ticker */}
+        <span
+          key={liveCaption}
+          data-testid="phone-voice-orb-bar"
+          className="flex-1 min-w-0 truncate text-[11.5px] font-medium leading-none animate-ticker-in"
+        >
+          {liveCaption}
+        </span>
+
+        {/* Contextual micro action controls */}
+        <div className="flex items-center gap-0.5 shrink-0">
+          {isLive && (
+            <button
+              type="button"
+              onClick={onToggleAiMute}
+              aria-label={aiMuted ? 'Unmute AI voice' : 'Mute AI voice'}
+              className="w-6 h-6 inline-flex items-center justify-center rounded-full text-zinc-300 hover:bg-white/10"
+            >
+              {aiMuted ? <VolumeX className="w-3 h-3 text-amber-400" /> : <Volume2 className="w-3 h-3" />}
+            </button>
+          )}
+          {taskRunning && onStopTask ? (
+            <button
+              type="button"
+              onClick={onStopTask}
+              aria-label="Stop active task"
+              className="w-6 h-6 inline-flex items-center justify-center rounded-full bg-rose-500 text-white hover:bg-rose-600"
+            >
+              <Square className="w-2.5 h-2.5 fill-current" />
+            </button>
+          ) : isLive ? (
+            <button
+              type="button"
+              onClick={onStop}
+              aria-label="Stop voice session"
+              className="w-6 h-6 inline-flex items-center justify-center rounded-full bg-rose-500/20 text-rose-300 hover:bg-rose-500/35"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          ) : null}
+        </div>
+      </div>
     </div>
   );
 }

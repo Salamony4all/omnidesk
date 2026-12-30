@@ -34,6 +34,7 @@ import { PhoneApkDownloadCard } from './PhoneApkDownloadCard.tsx';
 interface ConnectModelsViewProps {
   environment: RuntimeMode;
   httpPort: number;
+  embedded?: boolean;
 }
 
 type ClientTab = 'phone' | 'codex' | 'claude' | 'antigravity' | 'hermes' | 'verify' | 'doctor';
@@ -48,7 +49,7 @@ const CLIENT_TABS: Array<{ id: ClientTab; label: string }> = [
   { id: 'doctor', label: 'Doctor' },
 ];
 
-export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewProps) {
+export function ConnectModelsView({ environment, httpPort, embedded = false }: ConnectModelsViewProps) {
   const [clientTab, setClientTab] = useState<ClientTab>('phone');
   const [remoteState, setRemoteState] = useState<RemotePairingPublicState | null>(null);
   const [remoteBusy, setRemoteBusy] = useState(false);
@@ -418,16 +419,16 @@ export function ConnectModelsView({ environment, httpPort }: ConnectModelsViewPr
   const httpDisplay = configs?.httpEndpoint ?? 'http://127.0.0.1:3840/mcp';
 
   return (
-    <div className="flex-1 overflow-y-auto bg-white dark:bg-[#09090B]">
-      <div className="max-w-4xl mx-auto px-5 sm:px-8 py-8 space-y-6">
+    <div className={embedded ? '' : 'flex-1 overflow-y-auto bg-white dark:bg-[#09090B]'}>
+      <div className={embedded ? 'space-y-6' : 'max-w-4xl mx-auto px-5 sm:px-8 py-8 space-y-6'}>
         {/* Clean Header + Mode Switch */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-zinc-200/80 dark:border-white/[0.07]">
           <div className="space-y-1">
-            <h1 className="font-display text-lg font-semibold text-zinc-900 dark:text-zinc-100">
-              Connect External MCP Hosts
-            </h1>
+            <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              Connect &amp; Devices
+            </h2>
             <p className="text-xs text-zinc-500">
-              Connected hosts via stdio or Streamable HTTP hold Priority 1 desktop and browser control.
+              Pair your phone or connect external MCP hosts via stdio or Streamable HTTP.
             </p>
           </div>
 

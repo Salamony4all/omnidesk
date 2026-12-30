@@ -2,11 +2,27 @@ import {
   migrateLegacyCustomAutomations,
   sanitizeCustomAutomations,
 } from '../../shared/custom-automations.ts';
-import type { ChatStreamItem, CustomAutomation, LiveThinkingLevel } from '../../shared/types.ts';
+import type {
+  ChatStreamItem,
+  CustomAutomation,
+  LiveThinkingLevel,
+  LiveVoiceQuotaSnapshot,
+} from '../../shared/types.ts';
+import {
+  createDefaultLiveQuotaState,
+  getLiveQuotaSnapshot,
+  markLiveModelQuotaExhausted,
+  normalizeLiveQuotaState,
+  recordLiveSessionStart,
+  recordLiveUsageSeconds,
+  resetLiveQuotaState,
+  type LiveVoiceQuotaState,
+} from '../../shared/live-quota.ts';
 
 export const STANDALONE_API_KEY_STORAGE = 'omnidesk_standalone_gemini_key';
 export const STANDALONE_SETTINGS_STORAGE = 'omnidesk_standalone_settings';
 export const STANDALONE_CHAT_STORAGE = 'omnidesk_standalone_chat_v1';
+export const STANDALONE_LIVE_QUOTA_STORAGE = 'omnidesk_standalone_live_quota_v1';
 const MAX_STORED_MESSAGES = 50;
 const MAX_STORED_TEXT_CHARS = 4000;
 
@@ -14,6 +30,7 @@ export interface StandalonePhoneSettings {
   chatModel: string;
   liveModel: string;
   liveOnly: boolean;
+  freshSessionPerTask: boolean;
   liveThinkingLevel: LiveThinkingLevel;
   liveGoogleSearch: boolean;
   liveProactiveVideo: boolean;
@@ -25,6 +42,7 @@ export const DEFAULT_STANDALONE_SETTINGS: StandalonePhoneSettings = {
   chatModel: 'gemini-2.5-flash',
   liveModel: 'gemini-4-live',
   liveOnly: true,
+  freshSessionPerTask: true,
   liveThinkingLevel: 'minimal',
   liveGoogleSearch: true,
   liveProactiveVideo: false,
@@ -63,6 +81,7 @@ function normalizeSettings(raw: unknown): StandalonePhoneSettings {
     chatModel,
     liveModel,
     liveOnly: obj.liveOnly !== false,
+    freshSessionPerTask: obj.freshSessionPerTask !== false,
     liveThinkingLevel:
       obj.liveThinkingLevel === 'low' ||
       obj.liveThinkingLevel === 'medium' ||
@@ -274,4 +293,55 @@ export function saveStandaloneMessages(items: readonly ChatStreamItem[]): void {
 
 export function clearStandaloneMessages(): void {
   saveStandaloneMessages([]);
+}
+
+function loadStandaloneLiveQuotaState(): LiveVoiceQuotaState {
+  if (typeof window === 'undefined') return createDefaultLiveQuotaState(Date.now(), 'free');
+  try {
+    const raw = window.localStorage.getItem(STANDALONE_LIVE_QUOTA_STORAGE);
+    if (!raw || !raw.trim()) return createDefaultLiveQuotaState(Date.now(), 'free');
+    return normalizeLiveQuotaState(JSON.parse(raw));
+  } catch {
+    return createDefaultLiveQuotaState(Date.now(), 'free');
+  }
+}
+
+function saveStandaloneLiveQuotaState(state: LiveVoiceQuotaState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(STANDALONE_LIVE_QUOTA_STORAGE, JSON.stringify(state));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+export function getStandaloneLiveQuotaSnapshot(liveModel = 'gemini-4-live'): LiveVoiceQuotaSnapshot {
+  return getLiveQuotaSnapshot(loadStandaloneLiveQuotaState(), liveModel);
+}
+
+export function recordStandaloneLiveStart(liveModel: string): LiveVoiceQuotaSnapshot {
+  const next = recordLiveSessionStart(loadStandaloneLiveQuotaState(), liveModel);
+  saveStandaloneLiveQuotaState(next);
+  return getLiveQuotaSnapshot(next, liveModel);
+}
+
+export function recordStandaloneLiveUsage(liveModel: string, seconds: number): LiveVoiceQuotaSnapshot {
+  const next = recordLiveUsageSeconds(loadStandaloneLiveQuotaState(), seconds);
+  saveStandaloneLiveQuotaState(next);
+  return getLiveQuotaSnapshot(next, liveModel);
+}
+
+export function markStandaloneLiveExhausted(
+  liveModel: string,
+  rawError: string,
+): LiveVoiceQuotaSnapshot {
+  const next = markLiveModelQuotaExhausted(loadStandaloneLiveQuotaState(), liveModel, rawError);
+  saveStandaloneLiveQuotaState(next);
+  return getLiveQuotaSnapshot(next, liveModel);
+}
+
+export function resetStandaloneLiveQuota(liveModel = 'gemini-4-live'): LiveVoiceQuotaSnapshot {
+  const next = resetLiveQuotaState(loadStandaloneLiveQuotaState());
+  saveStandaloneLiveQuotaState(next);
+  return getLiveQuotaSnapshot(next, liveModel);
 }

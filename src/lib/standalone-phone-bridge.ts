@@ -127,6 +127,50 @@ export function stopLocalPhoneGesture(caller?: StandaloneBridgeCaller): { ok: bo
   return { ok: res.ok };
 }
 
+interface ExtendedNativePhoneBridge extends StandaloneBridgeCaller {
+  returnToApp?: () => boolean;
+  onTaskOverlayState?: (model: string, caption: string, running: boolean, targetName: string) => void;
+}
+
+export function returnToOmniPhoneApp(caller?: StandaloneBridgeCaller): boolean {
+  const target = (caller ?? defaultBridgeCaller()) as ExtendedNativePhoneBridge | undefined;
+  try {
+    if (target && typeof target.returnToApp === 'function') {
+      return Boolean(target.returnToApp());
+    }
+  } catch {
+    // Fall through to dispatcher call
+  }
+  const res = callLocalPhoneBridge<{ returned?: boolean }>('/return-to-app', 'POST', {}, caller);
+  return Boolean(res.ok && res.data?.returned);
+}
+
+export function syncNativeTaskOverlay(
+  params: { model?: string; caption: string; running: boolean; target?: 'pc' | 'phone' },
+  caller?: StandaloneBridgeCaller,
+): void {
+  const target = (caller ?? defaultBridgeCaller()) as ExtendedNativePhoneBridge | undefined;
+  const model = (params.model ?? '').trim();
+  const caption = params.caption.trim();
+  const targetName = params.target === 'pc' ? 'pc' : 'phone';
+  try {
+    if (target && typeof target.onTaskOverlayState === 'function') {
+      target.onTaskOverlayState(model, caption, params.running, targetName);
+      return;
+    }
+  } catch {
+    // Fall through
+  }
+  if (hasLocalPhoneBridge(caller)) {
+    callLocalPhoneBridge('/overlay-state', 'POST', {
+      model,
+      caption,
+      running: params.running,
+      target: targetName,
+    }, caller);
+  }
+}
+
 function defaultBridgeCaller(): StandaloneBridgeCaller | undefined {
   if (typeof window === 'undefined') return undefined;
   return (window as Window & { OmniPhoneBridge?: StandaloneBridgeCaller }).OmniPhoneBridge;

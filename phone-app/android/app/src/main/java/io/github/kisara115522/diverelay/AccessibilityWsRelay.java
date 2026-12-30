@@ -6,6 +6,7 @@ import android.util.Log;
 import org.json.JSONObject;
 
 import java.util.List;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -33,10 +34,12 @@ final class AccessibilityWsRelay {
     private static volatile boolean connected;
     private final Context appContext;
     private ScheduledExecutorService scheduler;
+    private ExecutorService dispatchExecutor;
     private OkHttpClient wsClient;
     private volatile WebSocket socket;
     private final AtomicBoolean connecting = new AtomicBoolean(false);
     private volatile boolean started;
+    private volatile boolean phoneActionRanInTask;
     private int retryCount = 0;
     private ScheduledFuture<?> reconnectTask;
     private ScheduledFuture<?> heartbeatTask;
@@ -55,6 +58,11 @@ final class AccessibilityWsRelay {
         try {
             scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "omni-a11y-relay");
+                t.setDaemon(true);
+                return t;
+            });
+            dispatchExecutor = Executors.newFixedThreadPool(3, r -> {
+                Thread t = new Thread(r, "omni-a11y-dispatch");
                 t.setDaemon(true);
                 return t;
             });
@@ -106,6 +114,11 @@ final class AccessibilityWsRelay {
         try {
             if (scheduler != null) scheduler.shutdownNow();
             scheduler = null;
+        } catch (Throwable ignored) {
+        }
+        try {
+            if (dispatchExecutor != null) dispatchExecutor.shutdownNow();
+            dispatchExecutor = null;
         } catch (Throwable ignored) {
         }
     }
@@ -204,36 +217,74 @@ final class AccessibilityWsRelay {
         public void onMessage(WebSocket webSocket, String text) {
             try {
                 JSONObject msg = new JSONObject(text);
-                if (!"phone_bridge_request".equals(msg.optString("type", ""))) return;
-                final String id = msg.optString("id", "");
-                final String path = msg.optString("path", "/status");
-                final String method = msg.optString("method", "GET");
-                final String body = msg.optString("body", "");
-                Thread worker = new Thread(() -> {
-                    try {
-                        JSONObject resp = LocalPhoneControlDispatcher.dispatch(
-                                appContext, method, path, body, true);
-                        int status = resp.optInt("status", 200);
-                        JSONObject reply = new JSONObject()
-                                .put("type", "phone_bridge_response")
-                                .put("id", id)
-                                .put("status", status)
-                                .put("body", resp.toString());
-                        webSocket.send(reply.toString());
-                    } catch (Throwable e) {
+                String type = msg.optString("type", "");
+                if ("phone_bridge_request".equals(type)) {
+                    final String id = msg.optString("id", "");
+                    final String path = msg.optString("path", "/status");
+                    final String method = msg.optString("method", "GET");
+                    final String body = msg.optString("body", "");
+                    if ("POST".equals(method) && !"/stop".equals(path) && !"/return-to-app".equals(path)) {
+                        phoneActionRanInTask = true;
+                    }
+                    ExecutorService exec = dispatchExecutor;
+                    if (exec == null || exec.isShutdown()) return;
+                    exec.execute(() -> {
                         try {
-                            JSONObject err = new JSONObject()
+                            JSONObject resp = LocalPhoneControlDispatcher.dispatch(
+                                    appContext, method, path, body, true);
+                            int status = resp.optInt("status", 200);
+                            JSONObject reply = new JSONObject()
                                     .put("type", "phone_bridge_response")
                                     .put("id", id)
-                                    .put("status", 500)
-                                    .put("body", new JSONObject().put("ok", false).put("error", String.valueOf(e.getMessage())).toString());
-                            webSocket.send(err.toString());
-                        } catch (Throwable ignored) {
+                                    .put("status", status)
+                                    .put("body", resp.toString());
+                            webSocket.send(reply.toString());
+                        } catch (Throwable e) {
+                            try {
+                                JSONObject err = new JSONObject()
+                                        .put("type", "phone_bridge_response")
+                                        .put("id", id)
+                                        .put("status", 500)
+                                        .put("body", new JSONObject().put("ok", false).put("error", String.valueOf(e.getMessage())).toString());
+                                webSocket.send(err.toString());
+                            } catch (Throwable ignored) {
+                            }
                         }
+                    });
+                } else if ("event".equals(type)) {
+                    String ev = msg.optString("event", "");
+                    JSONObject data = msg.optJSONObject("data");
+                    if ("action_event".equals(ev) && data != null) {
+                        String device = "phone".equalsIgnoreCase(data.optString("device", "pc")) ? "phone" : "pc";
+                        String label = data.optString("label", data.optString("toolName", "Working…"));
+                        String status = data.optString("status", "");
+                        String model = data.optString("model", "");
+                        boolean isRunning = "running".equals(status);
+                        if ("phone".equals(device)) phoneActionRanInTask = true;
+                        AutoControlService.updateExecutionOverlay(device, label, isRunning, OmniActivity.isActivityResumed(), model);
+                    } else if ("task_lifecycle".equals(ev) && data != null) {
+                        String phase = data.optString("phase", "");
+                        String model = data.optString("model", "");
+                        String summary = data.optString("summary", "");
+                        if ("completed".equals(phase) || "failed".equals(phase)) {
+                            boolean shouldReturn = phoneActionRanInTask || data.optBoolean("phoneTouched", false);
+                            phoneActionRanInTask = false;
+                            AutoControlService.updateExecutionOverlay(
+                                    "phone",
+                                    summary.isEmpty() ? ("completed".equals(phase) ? "Task finished" : "Task failed") : summary,
+                                    false,
+                                    OmniActivity.isActivityResumed(),
+                                    model);
+                            if (shouldReturn && !OmniActivity.isActivityResumed()) {
+                                AutoControlService.returnToOmniAppDelayed(appContext, 550L);
+                            }
+                        }
+                    } else if ("arbiter".equals(ev) && data != null && data.optBoolean("hardStopped", false)) {
+                        phoneActionRanInTask = false;
+                        AutoControlService.cancelActiveGesture();
+                        AutoControlService.hideVoiceOverlay();
                     }
-                }, "omni-a11y-dispatch");
-                worker.setDaemon(true);
-                worker.start();
+                }
             } catch (Throwable t) {
                 Log.w(TAG, "Relay message parse error", t);
             }

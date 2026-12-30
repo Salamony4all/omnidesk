@@ -1,5 +1,10 @@
 import path from 'node:path';
 import { BrowserWindow, ipcMain, screen } from 'electron';
+import {
+  chooseBestCapsulePosition,
+  snapDraggedPosition,
+  type CapsulePoint,
+} from '../shared/capsule-placement';
 
 export interface OverlayProviderItem {
   id: string;
@@ -64,6 +69,11 @@ export interface OverlaySyncState {
   phoneReady?: boolean;
   phoneBusy?: boolean;
   coSupportCursor?: boolean;
+  runningModel?: string;
+  liveModel?: string;
+  liveOnly?: boolean;
+  taskPhase?: 'idle' | 'running' | 'completed' | 'failed';
+  taskSummary?: string | null;
   lastAiCursor?: OverlayAiCursorEvent | null;
   recentMessages?: OverlayChatMessage[];
   recentActions?: OverlayActionStep[];
@@ -564,17 +574,23 @@ export function createDesktopOverlayController(
     }, 20_000);
   };
 
-  // 2) Frameless transparent always-on-top Floating Capsule (Light default + Dark toggle)
-  const pillWidth = Math.min(820, workArea.width - 32);
-  const compactWidth = 190;
-  const collapsedHeight = 62;
-  const actionsHeight = 286;
-  const promptHeight = 440;
-  const modelsHeight = 446;
+  // 2) Frameless transparent always-on-top ultra-compact Live Activity Micro-Capsule
+  const pillWidth = Math.min(312, workArea.width - 28);
+  const compactWidth = Math.min(264, workArea.width - 28);
+  const collapsedHeight = 48;
+  const actionsHeight = 258;
+  const promptHeight = 264;
+  const modelsHeight = 286;
+
+  const initialSpot = chooseBestCapsulePosition({
+    workArea,
+    capsuleSize: { width: compactWidth, height: collapsedHeight },
+    margin: { top: 14, right: 14, bottom: 14, left: 14 },
+  });
 
   const pillWindow = new BrowserWindow({
-    x: Math.round(workArea.x + (workArea.width - compactWidth) / 2),
-    y: workArea.y + 8,
+    x: initialSpot.x,
+    y: initialSpot.y,
     width: compactWidth,
     height: collapsedHeight,
     transparent: true,
@@ -590,8 +606,8 @@ export function createDesktopOverlayController(
     maximizable: false,
     fullscreenable: false,
     hasShadow: false,
-    show: true,
-    title: 'OmniDesk Capsule',
+    show: false,
+    title: 'OmniDesk Micro-Capsule',
     webPreferences: {
       preload: path.join(__dirname, 'pill-preload.js'),
       contextIsolation: true,
@@ -600,6 +616,92 @@ export function createDesktopOverlayController(
     },
   });
   let lastPillEscAt = 0;
+  let userPinnedPill = false;
+  let programmaticMoveUntil = 0;
+  let glideAnimTimer: ReturnType<typeof setInterval> | null = null;
+  let dragSnapTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const stopGlideAnimation = () => {
+    if (glideAnimTimer) {
+      clearInterval(glideAnimTimer);
+      glideAnimTimer = null;
+    }
+  };
+
+  const glidePillTo = (targetX: number, targetY: number) => {
+    if (pillWindow.isDestroyed()) return;
+    stopGlideAnimation();
+    const start = pillWindow.getBounds();
+    const dx = targetX - start.x;
+    const dy = targetY - start.y;
+    if (Math.hypot(dx, dy) <= 2) return;
+
+    const totalFrames = 16;
+    let frame = 0;
+    programmaticMoveUntil = Date.now() + 420;
+    glideAnimTimer = setInterval(() => {
+      if (pillWindow.isDestroyed()) {
+        stopGlideAnimation();
+        return;
+      }
+      frame += 1;
+      const t = Math.min(1, frame / totalFrames);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const cur = pillWindow.getBounds();
+      const nx = Math.round(start.x + dx * eased);
+      const ny = Math.round(start.y + dy * eased);
+      programmaticMoveUntil = Date.now() + 200;
+      pillWindow.setBounds({ x: nx, y: ny, width: cur.width, height: cur.height }, false);
+      if (t >= 1) {
+        stopGlideAnimation();
+      }
+    }, 16);
+  };
+
+  const floatPillToEmptyArea = (focusPoints: CapsulePoint[] = [], forceUnpin = false) => {
+    if (pillWindow.isDestroyed()) return;
+    const cur = pillWindow.getBounds();
+    // Do not jump while user has an expanded popover open
+    if (cur.height > collapsedHeight + 8 && !forceUnpin) return;
+    const activeWa = screen.getDisplayMatching(cur).workArea;
+    if (forceUnpin) userPinnedPill = false;
+
+    const next = chooseBestCapsulePosition({
+      workArea: activeWa,
+      capsuleSize: { width: cur.width, height: cur.height },
+      margin: { top: 14, right: 14, bottom: 14, left: 14 },
+      currentPos: { x: cur.x, y: cur.y },
+      userPinned: userPinnedPill,
+      focusPoints,
+      focusClearance: 148,
+    });
+    if (Math.abs(next.x - cur.x) > 4 || Math.abs(next.y - cur.y) > 4) {
+      glidePillTo(next.x, next.y);
+    }
+  };
+
+  pillWindow.on('moved', () => {
+    if (Date.now() < programmaticMoveUntil) return;
+    userPinnedPill = true;
+    if (dragSnapTimer) clearTimeout(dragSnapTimer);
+    dragSnapTimer = setTimeout(() => {
+      dragSnapTimer = null;
+      if (pillWindow.isDestroyed()) return;
+      const cur = pillWindow.getBounds();
+      const activeWa = screen.getDisplayMatching(cur).workArea;
+      const snapped = snapDraggedPosition(
+        { x: cur.x, y: cur.y },
+        activeWa,
+        { width: cur.width, height: cur.height },
+        { top: 12, right: 12, bottom: 12, left: 12 },
+        24,
+      );
+      if (snapped.x !== cur.x || snapped.y !== cur.y) {
+        glidePillTo(snapped.x, snapped.y);
+      }
+    }, 180);
+  });
+
   pillWindow.setMenu(null);
   pillWindow.setAlwaysOnTop(true, 'screen-saver');
   if (typeof pillWindow.setContentProtection === 'function') {
@@ -677,11 +779,11 @@ export function createDesktopOverlayController(
       }
     }
 
-    const nextWidth = normalized === 'none' ? bounds.width : Math.max(bounds.width, pillWidth);
+    const nextWidth = normalized === 'none' ? compactWidth : pillWidth;
     const centerX = bounds.x + bounds.width / 2;
     const nextX = Math.min(
-      Math.max(activeWorkArea.x, Math.round(centerX - nextWidth / 2)),
-      activeWorkArea.x + activeWorkArea.width - nextWidth,
+      Math.max(activeWorkArea.x + 8, Math.round(centerX - nextWidth / 2)),
+      activeWorkArea.x + activeWorkArea.width - nextWidth - 8,
     );
 
     currentExpandDirection = nextDirection;
@@ -691,6 +793,7 @@ export function createDesktopOverlayController(
       )
       .catch(() => {});
 
+    programmaticMoveUntil = Date.now() + 260;
     pillWindow.setBounds(
       {
         x: nextX,
@@ -762,11 +865,17 @@ export function createDesktopOverlayController(
     }, 14);
   };
 
+  const handleAutoFloatPill = (event: Electron.IpcMainEvent) => {
+    if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
+    floatPillToEmptyArea([], true);
+  };
+
   ipcMain.on('omnidesk:pill-compact', handlePillCompact);
   ipcMain.on('omnidesk:pill-resize', handlePillResize);
   ipcMain.on('omnidesk:open-provider-settings', handleOpenSettings);
   ipcMain.on('omnidesk:open-console', handleOpenConsole);
   ipcMain.on('omnidesk:hide-pill', handleHidePill);
+  ipcMain.on('omnidesk:pill-auto-float', handleAutoFloatPill);
 
   let lastState: OverlaySyncState = {
     overlayState: 'idle',
@@ -848,6 +957,8 @@ export function createDesktopOverlayController(
       typeof screen.screenToDipPoint === 'function'
         ? screen.screenToDipPoint({ x: event.x, y: event.y })
         : { x: event.x, y: event.y };
+    // Smoothly glide the micro-capsule away if AI is clicking/typing near it
+    floatPillToEmptyArea([{ x: dipPt.x, y: dipPt.y }], false);
     const edgeBounds = win.getBounds();
     const localX = Math.round(dipPt.x - edgeBounds.x);
     const localY = Math.round(dipPt.y - edgeBounds.y);
@@ -959,6 +1070,8 @@ export function createDesktopOverlayController(
     },
     destroy: () => {
       stopCompactAnimation();
+      stopGlideAnimation();
+      if (dragSnapTimer) clearTimeout(dragSnapTimer);
       if (edgeHideTimer) clearTimeout(edgeHideTimer);
       if (edgeDestroyTimer) clearTimeout(edgeDestroyTimer);
       ipcMain.removeListener('omnidesk:pill-compact', handlePillCompact);
@@ -966,6 +1079,7 @@ export function createDesktopOverlayController(
       ipcMain.removeListener('omnidesk:open-provider-settings', handleOpenSettings);
       ipcMain.removeListener('omnidesk:open-console', handleOpenConsole);
       ipcMain.removeListener('omnidesk:hide-pill', handleHidePill);
+      ipcMain.removeListener('omnidesk:pill-auto-float', handleAutoFloatPill);
       if (edgeWindow && !edgeWindow.isDestroyed()) edgeWindow.destroy();
       edgeWindow = null;
       if (!pillWindow.isDestroyed()) pillWindow.destroy();

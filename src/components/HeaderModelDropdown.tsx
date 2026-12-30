@@ -78,29 +78,20 @@ export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropd
         data-testid="header-model-dropdown-btn"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-xs text-zinc-600 hover:text-zinc-950 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:text-white dark:hover:bg-white/[0.06] transition-colors max-w-[260px]"
+        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/[0.06] transition-colors max-w-[220px]"
       >
-        <span className={`font-mono text-[11px] font-semibold shrink-0 ${BADGE_TEXT_TONES[activeProvider.id]}`}>
-          {activeProvider.badge}
-        </span>
-        <span className="font-mono text-[11px] truncate">
+        <span className="truncate font-medium">
           {isGoogle && liveOnly
             ? liveModel || state.activeModel || 'gemini-4-live'
             : state.activeModel || 'Model'}
         </span>
-        {isGoogle && liveOnly && (
-          <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-300 px-1.5 py-0.5 text-[10px] font-semibold shrink-0">
-            <Zap className="w-2.5 h-2.5" />
-            Live Only
-          </span>
-        )}
-        <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+        <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
       </button>
 
       {open && (
         <div
           data-testid="header-model-dropdown-menu"
-          className="absolute right-0 mt-2 w-[23rem] max-w-[calc(100vw-2rem)] rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#111114] shadow-xl z-50 overflow-hidden"
+          className="absolute left-0 mt-2 w-[23rem] max-w-[calc(100vw-2rem)] rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#111114] shadow-xl z-50 overflow-hidden"
         >
           <div className="px-3 py-2.5 border-b border-zinc-100 dark:border-white/[0.07] flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-zinc-900 dark:text-zinc-200 truncate">
