@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.35
+
+### Unified PC ↔ Phone Real-Time Sync, Stale-Context & Live-Session Isolation, and Phone React #310 Crash Fix (Android 0.5.35)
+
+- **Unified PC ↔ Phone real-time sync (WebSocket + SSE parity):** Consolidated forwarded real-time events (`sessions`, `messages_replaced`, `chat_cleared`, `live_quota`, `action_event`, `remote_endpoints`, `settings`, `model`, `arbiter`) and payload builders into `shared/remote-sync.ts` so WebSocket (`live-stream-hub.ts`) and SSE (`remote-router.ts`) sync Light/Dark theme, Safety Policy, `freshSessionPerTask`, `autoCompactSessions`, Live Voice settings, `hostMode`, `coSupportCursor`, and `activeTier` live with ping-pong-safe theme reconciliation.
+- **Zero stale-context / old-text conflicts with active models:** Active Gemini Live sessions now reset cleanly on Clear Chat, session switch/create/delete, or model/Live-model change (`resetActiveLiveSessions`); fresh independent tasks typed into an open Live session get an explicit fresh-task boundary (`formatFreshLiveTurnPrompt`) across both PC bridge and Standalone Phone; Live history seeding stays isolated when `freshSessionPerTask` is on; poisoned error filters and Arabic greeting/follow-up rules were expanded in `shared/task-context-utils.ts`; and standalone safety-block retries preserve attached images.
+- **Fixed Phone React error #310 (`Rendered more hooks than during the previous render`):** Hoisted hooks in `PhoneRemoteView.tsx` above the unpaired early return so switching between Unpaired, Standalone (`Use Phone Only`), Paired, and Disconnect transitions smoothly without triggering `"OmniDesk UI needs a quick refresh"`; also exits standalone mode and stops in-flight standalone requests/Live sessions cleanly on pairing, chat clear, or model switch.
+- **Android 0.5.35 / v2.0.35:** versionCode 46, versionName `0.5.35-omni`.
+
+### Included from v2.0.34
 ## OmniDesk MCP v2.0.34
 
 ### Live Model Header Badge & Failover Tracking, Capsule Close Button, Zero Mock Empty Text & Upgraded Quick Model Picker (Android 0.5.34)
