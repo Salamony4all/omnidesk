@@ -4,9 +4,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.media.AudioManager;
 import android.net.Uri;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.view.KeyEvent;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -73,14 +76,14 @@ final class LocalPhoneVoice {
         String lower = text.toLowerCase(Locale.US).replaceAll("[.!?]+$", "").trim();
 
         if (lower.matches("(?:go\\s+)?home")) return goHome(context);
-        if (lower.matches("(?:go\\s+)?back")) return goBack();
+        if (lower.matches("(?:go\\s+)?back")) return goBack(context);
         if (isEmailCommand(lower)) return draftEmail(context, text, lower);
         if (lower.startsWith("play ") || lower.equals("play") || lower.startsWith("play music")) {
             return playMusic(context, lower);
         }
         Matcher open = Pattern.compile("^(?:open|launch|start)\\s+(.+)$").matcher(lower);
         if (open.matches()) return openApp(context, open.group(1).trim());
-        if (lower.startsWith("type ")) return typeText(text.substring(5).trim());
+        if (lower.startsWith("type ")) return typeText(context, text.substring(5).trim());
 
         return new Result(
                 false,
@@ -110,24 +113,41 @@ final class LocalPhoneVoice {
         }
     }
 
-    private static Result goBack() {
-        AutoControlService service = AutoControlService.get();
-        if (service == null) {
+    private static Result goBack(Context context) {
+        if (!A11yIpcClient.isEnabled(context)) {
             return new Result(false, true, "Turn on OmniDesk Accessibility to press Back. Developer options are not required.");
         }
-        boolean ok = service.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
-        return new Result(ok, false, ok ? "Pressed Back." : "Back did not run.");
+        try {
+            org.json.JSONObject res = A11yIpcClient.dispatch(
+                    context,
+                    "POST",
+                    "/key",
+                    new org.json.JSONObject().put("key", "BACK").toString(),
+                    false);
+            boolean ok = res.optBoolean("ok", false);
+            return new Result(ok, false, ok ? "Pressed Back." : "Back did not run.");
+        } catch (Exception e) {
+            return new Result(false, false, "Back did not run.");
+        }
     }
 
-    private static Result typeText(String value) {
+    private static Result typeText(Context context, String value) {
         if (value.isEmpty()) return new Result(false, false, "Say the text to type.");
-        AutoControlService service = AutoControlService.get();
-        if (service == null) {
+        if (!A11yIpcClient.isEnabled(context)) {
             return new Result(false, true, "Turn on OmniDesk Accessibility to type inside apps. Developer options are not required.");
         }
-        String result = service.type(value);
-        boolean ok = "typed".equals(result);
-        return new Result(ok, false, ok ? "Typed on the phone." : "Could not type: " + safe(result));
+        try {
+            org.json.JSONObject res = A11yIpcClient.dispatch(
+                    context,
+                    "POST",
+                    "/type",
+                    new org.json.JSONObject().put("text", value).toString(),
+                    false);
+            boolean ok = res.optBoolean("ok", false);
+            return new Result(ok, false, ok ? "Typed on the phone." : "Could not type: " + safe(res.optString("error", res.optString("result", ""))));
+        } catch (Exception e) {
+            return new Result(false, false, "Could not type: " + safe(e.getMessage()));
+        }
     }
 
     private static Result openApp(Context context, String spokenName) {
@@ -160,6 +180,15 @@ final class LocalPhoneVoice {
         }
         if ("music".equals(query) || "a song".equals(query) || "some music".equals(query) || "songs".equals(query)) {
             query = "";
+        }
+        if (appName == null && query.isEmpty()) {
+            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                long now = SystemClock.uptimeMillis();
+                am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0));
+                am.dispatchMediaKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, 0));
+                return new Result(true, false, "Toggled media playback.");
+            }
         }
         if (appName != null) {
             appName = appName.replaceAll("\\b(the|app)\\b", " ").replaceAll("\\s+", " ").trim();

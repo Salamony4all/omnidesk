@@ -31,7 +31,22 @@ final class AccessibilityWsRelay {
     private static final String TAG = "OmniA11yRelay";
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
 
+    private static final class RelayConfig {
+        final boolean autoConnectPc;
+        final String base;
+        final String token;
+        final List<String> altBases;
+
+        RelayConfig(boolean autoConnectPc, String base, String token, List<String> altBases) {
+            this.autoConnectPc = autoConnectPc;
+            this.base = base == null ? "" : base;
+            this.token = token == null ? "" : token;
+            this.altBases = altBases == null ? java.util.Collections.emptyList() : altBases;
+        }
+    }
+
     private static volatile boolean connected;
+    private static volatile RelayConfig syncedConfig;
     private final Context appContext;
     private ScheduledExecutorService scheduler;
     private ExecutorService dispatchExecutor;
@@ -50,6 +65,78 @@ final class AccessibilityWsRelay {
 
     static boolean isConnected() {
         return connected;
+    }
+
+    static void updateSyncedConfig(boolean autoConnectPc, String base, String token, List<String> altBases) {
+        syncedConfig = new RelayConfig(autoConnectPc, base, token, altBases);
+    }
+
+    static void requestRemoteAbort(Context context, final boolean hardStop) {
+        if (context == null) return;
+        final Context appCtx = context.getApplicationContext();
+        Thread t = new Thread(() -> {
+            try {
+                RelayConfig cfg = syncedConfig;
+                String primaryBase = (cfg != null && !cfg.base.isEmpty()) ? cfg.base : OmniPairing.base(appCtx);
+                String desktopToken = (cfg != null && !cfg.token.isEmpty()) ? cfg.token : OmniPairing.token(appCtx);
+                if (primaryBase == null || primaryBase.isEmpty() || desktopToken == null || desktopToken.isEmpty()) {
+                    return;
+                }
+                List<String> bases;
+                if (cfg != null && !cfg.altBases.isEmpty()) {
+                    java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>();
+                    if (OmniPairing.isOnWifi(appCtx)) {
+                        for (String alt : cfg.altBases) {
+                            if (OmniPairing.isPrivateHostUrl(alt)) merged.add(alt);
+                        }
+                        merged.add(primaryBase);
+                        for (String alt : cfg.altBases) merged.add(alt);
+                    } else {
+                        for (String alt : cfg.altBases) {
+                            if (OmniPairing.isHttpsTunnelUrl(alt)) merged.add(alt);
+                        }
+                        merged.add(primaryBase);
+                        for (String alt : cfg.altBases) merged.add(alt);
+                    }
+                    bases = new java.util.ArrayList<>(merged);
+                } else {
+                    bases = OmniPairing.orderedSavedBases(appCtx, primaryBase);
+                }
+                OkHttpClient client = new OkHttpClient.Builder()
+                        .connectTimeout(3, TimeUnit.SECONDS)
+                        .readTimeout(5, TimeUnit.SECONDS)
+                        .build();
+                JSONObject body = new JSONObject().put("hardStop", hardStop);
+                for (String base : bases) {
+                    try {
+                        Request req = new Request.Builder()
+                                .url(base.replaceAll("/+$", "") + "/api/remote/abort")
+                                .header("Authorization", "Bearer " + desktopToken)
+                                .post(RequestBody.create(body.toString(), JSON))
+                                .build();
+                        try (Response resp = client.newCall(req).execute()) {
+                            if (resp.isSuccessful()) return;
+                        }
+                    } catch (Throwable inner) {
+                        Log.w(TAG, "abort via " + base + " failed", inner);
+                    }
+                }
+            } catch (Throwable err) {
+                Log.w(TAG, "requestRemoteAbort failed", err);
+            }
+        }, "omni-a11y-abort");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    void triggerReconnectIfNeeded() {
+        if (!started || scheduler == null || scheduler.isShutdown()) return;
+        if (!connected && !connecting.get()) {
+            try {
+                scheduler.execute(this::connectOnce);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     synchronized void startDelayed(long delayMs) {
@@ -74,10 +161,9 @@ final class AccessibilityWsRelay {
             heartbeatTask = scheduler.scheduleAtFixedRate(() -> {
                 try {
                     if (!started) return;
-                    if (PhoneBridgeService.isServiceRunning() && PhoneBridgeService.isRelayWsConnected()) {
-                        return;
-                    }
-                    if (!OmniPairing.shouldAutoConnectPc(appContext)) return;
+                    RelayConfig cfg = syncedConfig;
+                    boolean autoConnect = cfg != null ? cfg.autoConnectPc : OmniPairing.shouldAutoConnectPc(appContext);
+                    if (!autoConnect) return;
                     if (!connected && !connecting.get()) {
                         connectOnce();
                     }
@@ -127,17 +213,38 @@ final class AccessibilityWsRelay {
         if (!started || wsClient == null) return;
         if (!connecting.compareAndSet(false, true)) return;
         try {
-            if (!OmniPairing.shouldAutoConnectPc(appContext)) {
+            RelayConfig cfg = syncedConfig;
+            boolean autoConnect = cfg != null ? cfg.autoConnectPc : OmniPairing.shouldAutoConnectPc(appContext);
+            if (!autoConnect) {
                 connecting.set(false);
                 return;
             }
-            String primaryBase = OmniPairing.base(appContext);
-            String desktopToken = OmniPairing.token(appContext);
+            String primaryBase = (cfg != null && !cfg.base.isEmpty()) ? cfg.base : OmniPairing.base(appContext);
+            String desktopToken = (cfg != null && !cfg.token.isEmpty()) ? cfg.token : OmniPairing.token(appContext);
             if (primaryBase == null || primaryBase.isEmpty() || desktopToken == null || desktopToken.isEmpty()) {
                 connecting.set(false);
                 return;
             }
-            List<String> bases = OmniPairing.orderedSavedBases(appContext, primaryBase);
+            List<String> bases;
+            if (cfg != null && !cfg.altBases.isEmpty()) {
+                java.util.LinkedHashSet<String> merged = new java.util.LinkedHashSet<>();
+                if (OmniPairing.isOnWifi(appContext)) {
+                    for (String alt : cfg.altBases) {
+                        if (OmniPairing.isPrivateHostUrl(alt)) merged.add(alt);
+                    }
+                    merged.add(primaryBase);
+                    for (String alt : cfg.altBases) merged.add(alt);
+                } else {
+                    for (String alt : cfg.altBases) {
+                        if (OmniPairing.isHttpsTunnelUrl(alt)) merged.add(alt);
+                    }
+                    merged.add(primaryBase);
+                    for (String alt : cfg.altBases) merged.add(alt);
+                }
+                bases = new java.util.ArrayList<>(merged);
+            } else {
+                bases = OmniPairing.orderedSavedBases(appContext, primaryBase);
+            }
             for (String base : bases) {
                 if (!started) break;
                 try {
@@ -261,7 +368,7 @@ final class AccessibilityWsRelay {
                         String model = data.optString("model", "");
                         boolean isRunning = "running".equals(status);
                         if ("phone".equals(device)) phoneActionRanInTask = true;
-                        AutoControlService.updateExecutionOverlay(device, label, isRunning, OmniActivity.isActivityResumed(), model);
+                        AutoControlService.updateExecutionOverlay(device, label, isRunning, AutoControlService.isRemoteActivityResumed(), model);
                     } else if ("task_lifecycle".equals(ev) && data != null) {
                         String phase = data.optString("phase", "");
                         String model = data.optString("model", "");
@@ -273,9 +380,9 @@ final class AccessibilityWsRelay {
                                     "phone",
                                     summary.isEmpty() ? ("completed".equals(phase) ? "Task finished" : "Task failed") : summary,
                                     false,
-                                    OmniActivity.isActivityResumed(),
+                                    AutoControlService.isRemoteActivityResumed(),
                                     model);
-                            if (shouldReturn && !OmniActivity.isActivityResumed()) {
+                            if (shouldReturn && !AutoControlService.isRemoteActivityResumed()) {
                                 AutoControlService.returnToOmniAppDelayed(appContext, 550L);
                             }
                         }

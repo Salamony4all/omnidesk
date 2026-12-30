@@ -34,7 +34,7 @@ test('PhonePairingCard renders saved session recovery, refresh throbber, and sta
   assert.match(html, /ABCD-EFGH/);
   assert.match(html, /Revoke Saved Session/);
   assert.match(html, /Scan QR \/ Switch PC/);
-  assert.match(html, /Use Phone Standalone \(No PC\)/);
+  assert.match(html, /Use Phone Only \(No PC\)/);
   assert.doesNotMatch(html, /Install on Phone/);
 });
 
@@ -218,7 +218,7 @@ test('PhoneControlsDrawer renders paired Quick tab with Live Only switch and med
   assert.match(html, /phone-safety-section/);
   assert.match(html, /phone-safety-policy-select/);
   assert.match(html, /Live Only/);
-  assert.match(html, /Play or pause media/);
+  assert.match(html, /Play media/);
   assert.match(html, /Phone Keys/);
 });
 
@@ -416,4 +416,131 @@ test('RemoteScreenStage shows a signal-lost overlay instead of leaving a black f
   );
   assert.match(html, /PC screen is off or locked/);
   assert.match(html, /Reconnect/);
+});
+
+test('PhoneControlsDrawer toggles Play/Pause icon and renders Phone Only button when paired', () => {
+  const pausedHtml = renderToStaticMarkup(
+    <PhoneControlsDrawer
+      controlsTab="quick"
+      onSelectTab={() => {}}
+      activeControlTarget="phone"
+      activeModel="gemini-2.5-flash"
+      hasBoot={true}
+      activeLiveModel="gemini-4-live"
+      liveOnly={true}
+      onToggleLiveOnly={() => {}}
+      mediaBusy={false}
+      mediaPlaying={false}
+      hardStopped={false}
+      mediaFeedback={null}
+      onSendMediaAction={() => {}}
+      onQuickPhoneKey={() => {}}
+      onSwitchToPhoneOnly={() => {}}
+      savedAutomations={[]}
+      enabledAutomations={[]}
+      onSaveAutomations={async () => {}}
+      onRunAutomation={async () => ({ ok: true, message: 'ok' })}
+      onFetchBrowsers={async () => ({ phoneBrowsers: [], pcBrowsers: [] })}
+      modelMenuOpen={false}
+      onToggleModelMenu={() => {}}
+      onOpenModelsFromQuick={() => {}}
+      remoteModels={[]}
+      remoteLiveModels={[]}
+      modelLoading={false}
+      modelBusy={false}
+      modelError={null}
+      onSelectRemoteModel={() => {}}
+      onSelectRemoteLiveModel={() => {}}
+      activeSessionCode="ABCD-EFGH"
+      copiedSessionCode={false}
+      onCopySessionCode={() => {}}
+      transportLabel="WS"
+      isNativePhoneApp={true}
+      reviving={false}
+      reviveFeedback={null}
+      onRevive={() => {}}
+      theme="light"
+      onToggleTheme={() => {}}
+      onDisconnect={() => {}}
+    />,
+  );
+  assert.match(pausedHtml, /data-testid="phone-media-play-pause-btn"/);
+  assert.match(pausedHtml, /data-playing="false"/);
+  assert.match(pausedHtml, /aria-label="Play media"/);
+  assert.match(pausedHtml, /data-testid="phone-drawer-standalone-btn"/);
+  assert.match(pausedHtml, /Phone Only/);
+
+  const playingHtml = renderToStaticMarkup(
+    <PhoneControlsDrawer
+      controlsTab="quick"
+      onSelectTab={() => {}}
+      activeControlTarget="phone"
+      activeModel="gemini-2.5-flash"
+      hasBoot={true}
+      activeLiveModel="gemini-4-live"
+      liveOnly={true}
+      onToggleLiveOnly={() => {}}
+      mediaBusy={false}
+      mediaPlaying={true}
+      hardStopped={false}
+      mediaFeedback={null}
+      onSendMediaAction={() => {}}
+      onQuickPhoneKey={() => {}}
+      savedAutomations={[]}
+      enabledAutomations={[]}
+      onSaveAutomations={async () => {}}
+      onRunAutomation={async () => ({ ok: true, message: 'ok' })}
+      onFetchBrowsers={async () => ({ phoneBrowsers: [], pcBrowsers: [] })}
+      modelMenuOpen={false}
+      onToggleModelMenu={() => {}}
+      onOpenModelsFromQuick={() => {}}
+      remoteModels={[]}
+      remoteLiveModels={[]}
+      modelLoading={false}
+      modelBusy={false}
+      modelError={null}
+      onSelectRemoteModel={() => {}}
+      onSelectRemoteLiveModel={() => {}}
+      activeSessionCode="ABCD-EFGH"
+      copiedSessionCode={false}
+      onCopySessionCode={() => {}}
+      transportLabel="WS"
+      isNativePhoneApp={true}
+      reviving={false}
+      reviveFeedback={null}
+      onRevive={() => {}}
+      theme="light"
+      onToggleTheme={() => {}}
+      onDisconnect={() => {}}
+    />,
+  );
+  assert.match(playingHtml, /data-playing="true"/);
+  assert.match(playingHtml, /aria-label="Pause media"/);
+});
+
+test('PhonePairingCard displays Use Phone Only (No PC) fallback button', () => {
+  const html = renderToStaticMarkup(
+    <PhonePairingCard
+      theme="light"
+      onToggleTheme={() => {}}
+      remoteEnabledOnHost={true}
+      pairingError="Connection failed"
+      lastSessionCode="ABCD-EFGH"
+      pairingCodeInput=""
+      onPairingCodeChange={() => {}}
+      deviceLabelInput="My Phone"
+      onDeviceLabelChange={() => {}}
+      reviving={false}
+      pairingBusy={false}
+      refreshingConnection={false}
+      isNativePhoneApp={true}
+      onRefreshConnection={() => {}}
+      onForgetSavedSession={() => {}}
+      onUseStandalone={() => {}}
+      onSubmitCode={() => {}}
+    />,
+  );
+  assert.match(html, /data-testid="unpaired-use-standalone-btn"/);
+  assert.match(html, /Use Phone Only \(No PC\)/);
+  assert.match(html, /data-testid="unpaired-recovery-standalone-btn"/);
 });

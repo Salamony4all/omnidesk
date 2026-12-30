@@ -575,12 +575,13 @@ export function createDesktopOverlayController(
     }, 20_000);
   };
 
-  // 2) Frameless transparent always-on-top ultra-compact Live Activity Micro-Capsule
-  const pillWidth = Math.min(312, workArea.width - 28);
-  const compactWidth = Math.min(264, workArea.width - 28);
-  const collapsedHeight = 48;
+  // 2) Frameless transparent always-on-top ultra-compact Live Activity & Direct Chat Micro-Capsule
+  const pillWidth = Math.min(352, workArea.width - 28);
+  const compactWidth = Math.min(344, workArea.width - 28);
+  const collapsedHeight = 52;
+  const replyHeight = 140;
   const actionsHeight = 258;
-  const promptHeight = 264;
+  const promptHeight = 240;
   const modelsHeight = 286;
 
   const initialSpot = chooseBestCapsulePosition({
@@ -735,7 +736,7 @@ export function createDesktopOverlayController(
 
   const handlePillResize = (
     event: Electron.IpcMainEvent,
-    mode: 'none' | 'models' | 'prompt' | 'actions' | boolean,
+    mode: 'none' | 'reply' | 'models' | 'prompt' | 'actions' | boolean,
   ) => {
     if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
     stopCompactAnimation();
@@ -765,7 +766,9 @@ export function createDesktopOverlayController(
           ? modelsHeight
           : normalized === 'actions'
             ? actionsHeight
-            : promptHeight;
+            : normalized === 'reply'
+              ? replyHeight
+              : promptHeight;
       const upY = pillY + collapsedHeight - targetHeight;
       if (upY >= activeWorkArea.y + 8) {
         nextY = upY;

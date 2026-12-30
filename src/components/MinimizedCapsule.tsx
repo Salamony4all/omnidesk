@@ -68,8 +68,8 @@ const PROVIDER_ORDER: ProviderId[] = [
   'openai',
 ];
 
-const MICRO_WIDTH = 248;
-const MICRO_HEIGHT = 36;
+const MICRO_WIDTH = 336;
+const MICRO_HEIGHT = 40;
 const MARGIN = { top: 14, right: 14, bottom: 14, left: 14 };
 
 interface MinimizedCapsuleProps {
@@ -310,7 +310,7 @@ export function MinimizedCapsule({
     [messages],
   );
 
-  // Real-time ultra-concise live ticker caption
+  // Real-time ultra-concise live ticker caption (only while actively running, listening, confirming, or stopped)
   const liveTicker = useMemo(() => {
     if (arbiter.hardStopped) {
       return { key: 'stopped', text: 'Stopped', meta: '' };
@@ -318,15 +318,18 @@ export function MinimizedCapsule({
     if (arbiter.pendingConfirmation) {
       return { key: `confirm-${arbiter.pendingConfirmation.id}`, text: 'Confirm action…', meta: '' };
     }
-    if (activeStep && (isBusy || activeStep.status === 'running' || activeStep.status === 'error')) {
-      return {
-        key: `${activeStep.id}-${activeStep.status}`,
-        text: activeStep.label || activeStep.toolName,
-        meta:
-          typeof activeStep.durationMs === 'number'
-            ? formatDurationCompact(activeStep.durationMs)
-            : '',
-      };
+    if (isBusy) {
+      if (activeStep && activeStep.status === 'running' && activeStep.toolName !== 'model_fallback') {
+        return {
+          key: `${activeStep.id}-${activeStep.status}`,
+          text: activeStep.label || activeStep.toolName,
+          meta:
+            typeof activeStep.durationMs === 'number'
+              ? formatDurationCompact(activeStep.durationMs)
+              : '',
+        };
+      }
+      return { key: 'working', text: 'Working…', meta: '' };
     }
     if (live.voicePending) {
       return { key: 'voice-conn', text: 'Connecting…', meta: '' };
@@ -338,38 +341,15 @@ export function MinimizedCapsule({
         meta: '',
       };
     }
-    if (activeStep && activeStep.status === 'completed') {
-      return {
-        key: `done-${activeStep.id}`,
-        text: activeStep.label || activeStep.toolName,
-        meta:
-          typeof activeStep.durationMs === 'number'
-            ? formatDurationCompact(activeStep.durationMs)
-            : '',
-      };
-    }
-    if (lastAssistant) {
-      return {
-        key: `msg-${lastAssistant.id}`,
-        text: lastAssistant.text,
-        meta: '',
-      };
-    }
-    return {
-      key: `idle-${runningModel}`,
-      text: runningModel,
-      meta: '',
-    };
+    return null;
   }, [
     activeStep,
     arbiter.hardStopped,
     arbiter.pendingConfirmation,
     isBusy,
-    lastAssistant,
     live.voice,
     live.voicePending,
     liveStatus,
-    runningModel,
   ]);
 
   const handleSubmit = async () => {
@@ -483,7 +463,7 @@ export function MinimizedCapsule({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           title={`Drag to move · Click for voice/chat · ${runningModel}`}
-          className={`h-9 w-[248px] max-w-[calc(100vw-24px)] rounded-full border bg-white/95 dark:bg-[#111317]/95 backdrop-blur-xl shadow-[0_8px_24px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.48)] pl-2.5 pr-1.5 flex items-center gap-2 touch-none ${
+          className={`h-10 w-[336px] max-w-[calc(100vw-24px)] rounded-full border bg-white/95 dark:bg-[#111317]/95 backdrop-blur-xl shadow-[0_8px_24px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.48)] pl-2.5 pr-1.5 flex items-center gap-2 touch-none ${
             dragging ? 'cursor-grabbing scale-[1.02]' : 'cursor-grab'
           } ${
             arbiter.hardStopped
@@ -505,34 +485,47 @@ export function MinimizedCapsule({
                 <span className="w-[2px] h-3 rounded-full bg-emerald-500 origin-bottom animate-wave-bar-2" />
                 <span className="w-[2px] h-3 rounded-full bg-emerald-500 origin-bottom animate-wave-bar-3" />
               </span>
-            ) : activeStep?.status === 'error' ? (
-              <XCircle className="w-3.5 h-3.5 text-rose-500" />
-            ) : activeStep?.status === 'completed' ? (
-              <Check className="w-3.5 h-3.5 text-emerald-500" />
             ) : (
               <span className="w-2 h-2 rounded-full bg-zinc-400 dark:bg-zinc-500" />
             )}
           </div>
 
-          {/* Live Single-Line Activity Ticker */}
+          {/* Direct Inline Text Chat (no expand required) */}
           <div
             data-testid="voice-box-activity-stream"
             className="flex-1 min-w-0 flex items-center gap-1.5 overflow-hidden"
           >
-            <span
-              key={liveTicker.key}
-              className="text-[12px] font-medium text-zinc-900 dark:text-zinc-100 truncate animate-ticker-in"
-            >
-              {liveTicker.text}
-            </span>
-            {liveTicker.meta && (
-              <span className="text-[10px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500 shrink-0">
-                {liveTicker.meta}
+            {liveTicker && !composerValue.trim() ? (
+              <span
+                key={liveTicker.key}
+                className="text-[12px] font-medium text-zinc-900 dark:text-zinc-100 truncate animate-ticker-in flex-1"
+              >
+                {liveTicker.text}
+                {liveTicker.meta ? (
+                  <span className="ml-1.5 text-[10px] font-mono tabular-nums text-zinc-400 dark:text-zinc-500">
+                    {liveTicker.meta}
+                  </span>
+                ) : null}
               </span>
+            ) : (
+              <input
+                type="text"
+                value={composerValue}
+                onChange={(e) => onComposerChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSubmit();
+                  }
+                }}
+                placeholder="Ask OmniDesk…"
+                aria-label="Ask OmniDesk"
+                className="w-full min-w-0 bg-transparent border-0 outline-none text-[12px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500"
+              />
             )}
           </div>
 
-          {/* Contextual Micro Action Buttons (Mic / Stop + Expand Console) */}
+          {/* Contextual Micro Action Buttons (Stop / Send / Mic + Controls + Expand) */}
           <div className="flex items-center gap-0.5 shrink-0">
             {isBusy ? (
               <button
@@ -543,6 +536,16 @@ export function MinimizedCapsule({
                 className="w-6 h-6 rounded-full bg-rose-500 text-white flex items-center justify-center hover:bg-rose-600 transition-colors"
               >
                 <Square className="w-2.5 h-2.5 fill-current" />
+              </button>
+            ) : composerValue.trim() ? (
+              <button
+                type="button"
+                onClick={() => void handleSubmit()}
+                aria-label="Send message"
+                title="Send message"
+                className="w-6 h-6 rounded-full bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 flex items-center justify-center hover:opacity-90 transition-opacity"
+              >
+                <ArrowUp className="w-3 h-3" />
               </button>
             ) : (
               <button
@@ -559,6 +562,20 @@ export function MinimizedCapsule({
                 {live.voice ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
               </button>
             )}
+            <button
+              type="button"
+              onClick={() =>
+                setDrawerOpen((open) => {
+                  if (open) setOpenMenu('none');
+                  return !open;
+                })
+              }
+              aria-label="Capsule activity and controls"
+              title="Activity & Controls"
+              className="w-6 h-6 rounded-full flex items-center justify-center text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+            >
+              <ChevronDown className="w-3 h-3" />
+            </button>
             <button
               type="button"
               data-testid="expand-console-btn"

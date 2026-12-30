@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   SkipBack,
   SkipForward,
+  Smartphone,
   Sparkles,
   Sun,
   Trash2,
@@ -74,10 +75,12 @@ export interface PhoneControlsDrawerProps {
   liveOnly: boolean;
   onToggleLiveOnly: (nextAutoDelegate: boolean) => void;
   mediaBusy: boolean;
+  mediaPlaying?: boolean;
   hardStopped: boolean;
   mediaFeedback: string | null;
   onSendMediaAction: (action: MediaControlAction, label: string) => void;
   onQuickPhoneKey: (key: AndroidPhoneKey, label: string) => void;
+  onSwitchToPhoneOnly?: () => void;
   savedAutomations: CustomAutomation[];
   enabledAutomations: CustomAutomation[];
   onSaveAutomations: (next: CustomAutomation[]) => Promise<void>;
@@ -165,10 +168,12 @@ export function PhoneControlsDrawer({
   liveOnly,
   onToggleLiveOnly,
   mediaBusy,
+  mediaPlaying = false,
   hardStopped,
   mediaFeedback,
   onSendMediaAction,
   onQuickPhoneKey,
+  onSwitchToPhoneOnly,
   savedAutomations,
   enabledAutomations,
   onSaveAutomations,
@@ -838,12 +843,15 @@ export function PhoneControlsDrawer({
             </button>
             <button
               type="button"
+              data-testid="phone-media-play-pause-btn"
+              data-playing={mediaPlaying ? 'true' : 'false'}
+              aria-pressed={Boolean(mediaPlaying)}
               disabled={mediaBusy || hardStopped}
-              onClick={() => onSendMediaAction('play_pause', 'Play / Pause')}
-              aria-label="Play or pause media"
+              onClick={() => onSendMediaAction('play_pause', mediaPlaying ? 'Pause' : 'Play')}
+              aria-label={mediaPlaying ? 'Pause media' : 'Play media'}
               className="min-h-[40px] inline-flex items-center justify-center rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 active:scale-95 disabled:opacity-40 transition-all"
             >
-              <Play className="w-4 h-4" />
+              {mediaPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
             </button>
             <button
               type="button"
@@ -1035,6 +1043,18 @@ export function PhoneControlsDrawer({
                 >
                   <Monitor className="w-3 h-3" />
                   Native
+                </button>
+              )}
+
+              {!standaloneMode && onSwitchToPhoneOnly && (
+                <button
+                  type="button"
+                  data-testid="phone-drawer-standalone-btn"
+                  onClick={onSwitchToPhoneOnly}
+                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-teal-300/80 dark:border-teal-500/35 bg-teal-50/70 dark:bg-teal-500/10 text-[11px] font-medium text-teal-800 dark:text-teal-200"
+                >
+                  <Smartphone className="w-3 h-3" />
+                  Phone Only
                 </button>
               )}
 

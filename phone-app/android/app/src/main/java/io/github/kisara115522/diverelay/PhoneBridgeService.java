@@ -75,7 +75,11 @@ public class PhoneBridgeService extends Service {
     private static volatile boolean serviceRunning;
 
     public static boolean isRelayWsConnected() {
-        return relayWsConnected || AccessibilityWsRelay.isConnected();
+        return relayWsConnected;
+    }
+
+    public static boolean isRelayWsConnected(Context context) {
+        return relayWsConnected || A11yIpcClient.isRelayConnected(context);
     }
 
     public static boolean isServiceRunning() {
@@ -153,7 +157,7 @@ public class PhoneBridgeService extends Service {
             if (ACTION_STOP_LIVE_VOICE.equals(intent.getAction())) {
                 liveVoiceActive = false;
                 liveVoiceCaption = "";
-                AutoControlService.cancelActiveGesture();
+                A11yIpcClient.cancelActiveGesture(this);
                 OmniActivity.requestStopFromOverlay(false);
                 if (OmniPairing.shouldAutoConnectPc(this)) {
                     requestRemoteAbortStatic(this, false);
@@ -231,8 +235,8 @@ public class PhoneBridgeService extends Service {
         // Android never leaves a crashed/restarting FGS sharing AutoControlService's process.
         liveVoiceActive = false;
         liveVoiceCaption = "";
-        AutoControlService.cancelActiveGesture();
-        AutoControlService.hideVoiceOverlay();
+        A11yIpcClient.cancelActiveGesture(this);
+        A11yIpcClient.hideVoiceOverlay(this);
         releaseLocks();
         stopForegroundSafe();
         stopSelf();
@@ -648,7 +652,7 @@ public class PhoneBridgeService extends Service {
                         String model = data.optString("model", "");
                         boolean isRunning = "running".equals(status);
                         if ("phone".equals(device)) phoneActionRanInTask = true;
-                        AutoControlService.updateExecutionOverlay(device, label, isRunning, OmniActivity.isActivityResumed(), model);
+                        A11yIpcClient.updateExecutionOverlay(PhoneBridgeService.this, device, label, isRunning, OmniActivity.isActivityResumed(), model);
                     } else if ("task_lifecycle".equals(ev) && data != null) {
                         String phase = data.optString("phase", "");
                         String model = data.optString("model", "");
@@ -656,20 +660,21 @@ public class PhoneBridgeService extends Service {
                         if ("completed".equals(phase) || "failed".equals(phase)) {
                             boolean shouldReturn = phoneActionRanInTask || data.optBoolean("phoneTouched", false);
                             phoneActionRanInTask = false;
-                            AutoControlService.updateExecutionOverlay(
+                            A11yIpcClient.updateExecutionOverlay(
+                                    PhoneBridgeService.this,
                                     "phone",
                                     summary.isEmpty() ? ("completed".equals(phase) ? "Task finished" : "Task failed") : summary,
                                     false,
                                     OmniActivity.isActivityResumed(),
                                     model);
                             if (shouldReturn && !OmniActivity.isActivityResumed()) {
-                                AutoControlService.returnToOmniAppDelayed(PhoneBridgeService.this, 550L);
+                                A11yIpcClient.returnToAppDelayed(PhoneBridgeService.this, 550L);
                             }
                         }
                     } else if ("arbiter".equals(ev) && data != null && data.optBoolean("hardStopped", false)) {
                         phoneActionRanInTask = false;
-                        AutoControlService.cancelActiveGesture();
-                        AutoControlService.hideVoiceOverlay();
+                        A11yIpcClient.cancelActiveGesture(PhoneBridgeService.this);
+                        A11yIpcClient.hideVoiceOverlay(PhoneBridgeService.this);
                     }
                 }
             } catch (Exception e) {
@@ -718,7 +723,7 @@ public class PhoneBridgeService extends Service {
             response.put("error", "unauthorized");
             return response;
         }
-        return LocalPhoneControlDispatcher.dispatch(this, method, path, body, relayWsConnected);
+        return A11yIpcClient.dispatch(this, method, path, body, relayWsConnected);
     }
 
     private boolean authorized(String auth) {

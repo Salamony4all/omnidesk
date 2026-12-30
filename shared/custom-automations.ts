@@ -561,6 +561,74 @@ export function describeCustomAutomationStep(step: CustomAutomationStep): string
   }
 }
 
+/**
+ * Matches exact generic media-transport voice/chat commands ("play music", "pause music",
+ * "next song", "volume up", etc.) so they execute directly through Media Control without
+ * hijacking named song/app requests like "play jazz on Spotify" or "play Allem Alby on YouTube Music".
+ */
+export function matchQuickMediaCommand(utterance: string): {
+  action: MediaControlAction;
+  label: string;
+  explicitDevice: 'pc' | 'phone' | null;
+} | null {
+  if (!utterance || typeof utterance !== 'string') return null;
+  const explicitDevice = detectExplicitUtteranceDevice(utterance);
+  const norm = normalizeAutomationPhrase(utterance);
+  if (!norm) return null;
+  const cleaned = stripTrailingDeviceAndPolite(norm).replace(/\s+/g, ' ').trim();
+  if (!cleaned) return null;
+
+  const patterns: Array<[RegExp, MediaControlAction, string]> = [
+    [
+      /^(?:play\s+(?:the\s+)?(?:music|media|song|track|audio)|play\s+pause|toggle\s+(?:music|media|playback)|resume(?:\s+(?:the\s+)?(?:music|media))?|unpause(?:\s+(?:the\s+)?(?:music|media))?)$/,
+      'play_pause',
+      'Play / Pause',
+    ],
+    [
+      /^pause(?:\s+(?:the\s+)?(?:music|media|song|track|audio))?$/,
+      'pause',
+      'Pause',
+    ],
+    [
+      /^stop\s+(?:the\s+)?(?:music|media|audio)$/,
+      'stop',
+      'Stop Media',
+    ],
+    [
+      /^(?:next(?:\s+(?:song|track|music))?|skip(?:\s+(?:song|track))?)$/,
+      'next',
+      'Next Track',
+    ],
+    [
+      /^(?:previous(?:\s+(?:song|track))?|prev(?:\s+(?:song|track))?|last\s+song|back\s+track)$/,
+      'previous',
+      'Previous Track',
+    ],
+    [
+      /^(?:mute(?:\s+(?:audio|sound|volume))?|unmute(?:\s+(?:audio|sound|volume))?|toggle\s+mute)$/,
+      'volume_mute',
+      'Mute / Unmute',
+    ],
+    [
+      /^(?:volume\s+up|turn\s+up(?:\s+(?:the\s+)?volume)?|louder)$/,
+      'volume_up',
+      'Volume Up',
+    ],
+    [
+      /^(?:volume\s+down|turn\s+down(?:\s+(?:the\s+)?volume)?|quieter)$/,
+      'volume_down',
+      'Volume Down',
+    ],
+  ];
+
+  for (const [re, action, label] of patterns) {
+    if (re.test(cleaned)) {
+      return { action, label, explicitDevice };
+    }
+  }
+  return null;
+}
+
 export const CUSTOM_AUTOMATION_PRESETS: readonly Omit<CustomAutomation, 'id'>[] = [
   {
     name: 'Play YT Music (Phone Brave Shortcut)',
@@ -603,9 +671,9 @@ export const CUSTOM_AUTOMATION_PRESETS: readonly Omit<CustomAutomation, 'id'>[] 
     ],
   },
   {
-    name: 'Pause / Resume Music (Phone Media)',
+    name: 'Play / Pause Music (Phone Media)',
     enabled: true,
-    triggers: ['pause music', 'resume music', 'toggle music'],
+    triggers: ['play music', 'pause music', 'resume music', 'toggle music'],
     steps: [
       {
         id: 'step_phone_play_pause',

@@ -145,8 +145,8 @@ export function PhonePairingCard({
                     ? `Reconnect Session (${formatRemoteSessionCode(lastSessionCode)})`
                     : 'Refresh Connection'}
               </button>
-              {(lastSessionCode || (isNativePhoneApp && onOpenNativePairing)) && (
-                <div className="flex items-center justify-center gap-3 pt-0.5 text-[11px]">
+              {(lastSessionCode || (isNativePhoneApp && onOpenNativePairing) || onUseStandalone) && (
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-0.5 text-[11px]">
                   {lastSessionCode && (
                     <button
                       type="button"
@@ -166,6 +166,16 @@ export function PhonePairingCard({
                       className="text-teal-600 dark:text-teal-400 hover:underline transition-colors disabled:opacity-40"
                     >
                       Scan QR / Switch PC
+                    </button>
+                  )}
+                  {onUseStandalone && (
+                    <button
+                      type="button"
+                      data-testid="unpaired-recovery-standalone-btn"
+                      onClick={onUseStandalone}
+                      className="text-zinc-700 dark:text-zinc-200 font-medium hover:underline transition-colors"
+                    >
+                      Use Phone Only
                     </button>
                   )}
                 </div>
@@ -237,7 +247,7 @@ export function PhonePairingCard({
               className="w-full min-h-[44px] py-2 px-4 rounded-xl text-xs font-semibold border border-teal-300/80 dark:border-teal-500/35 bg-teal-50/70 dark:bg-teal-500/10 text-teal-800 dark:text-teal-200 hover:bg-teal-100/80 dark:hover:bg-teal-500/20 transition-colors inline-flex items-center justify-center gap-2"
             >
               <Smartphone className="w-4 h-4 shrink-0" />
-              Use Phone Standalone (No PC)
+              Use Phone Only (No PC)
             </button>
           )}
 

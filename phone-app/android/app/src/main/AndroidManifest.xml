@@ -98,9 +98,16 @@
                         </intent-filter>
                     </receiver>
 
+                    <provider
+                        android:name=".A11yControlProvider"
+                        android:authorities="${applicationId}.a11y"
+                        android:exported="false"
+                        android:process=":a11y" />
+
                     <service
                         android:name=".AutoControlService"
                         android:exported="true"
+                        android:process=":a11y"
                         android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
                         <intent-filter>
                             <action android:name="android.accessibilityservice.AccessibilityService" />

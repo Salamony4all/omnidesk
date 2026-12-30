@@ -7,6 +7,7 @@ import {
   tokenizeLaunchCommand,
 } from './desktop-helpers.ts';
 import { chooseBestCapsulePosition, snapDraggedPosition } from './capsule-placement.ts';
+import { buildFloatingPillHtml } from '../server/core/capsule-html.ts';
 
 test('tokenizeLaunchCommand splits quoted and unquoted arguments safely', () => {
   assert.deepEqual(
@@ -138,4 +139,10 @@ test('desktop capsule-placement chooses empty corner and snaps dragged edges', (
   );
   assert.equal(snapped.x, 14);
   assert.equal(snapped.y, 300);
+});
+
+test('buildFloatingPillHtml renders direct inline text chat without hardcoded Switching to caption', () => {
+  const html = buildFloatingPillHtml();
+  assert.match(html, /id="voiceBox"[\s\S]*id="promptInput"[\s\S]*class="inline-input"/);
+  assert.doesNotMatch(html, /Switching to/i);
 });

@@ -11,6 +11,7 @@ import {
   mapMediaActionToAndroidKey,
   mapMediaActionToWindowsHotkey,
   matchCustomAutomation,
+  matchQuickMediaCommand,
   migrateLegacyCustomAutomations,
   normalizeMediaControlAction,
   sanitizeCustomAutomations,
@@ -166,4 +167,31 @@ test('media action helpers normalize, map to Android/Windows keys, and sanitize 
   assert.equal(sanitized[0].steps.length, 2);
   assert.match(describeCustomAutomationStep(sanitized[0].steps[0]), /Phone: media Next Track/);
   assert.match(describeCustomAutomationStep(sanitized[0].steps[1]), /PC: media Play \/ Pause/);
+});
+
+test('matchQuickMediaCommand integrates "play music" into media control without hijacking named songs or apps', () => {
+  assert.deepEqual(matchQuickMediaCommand('play music'), {
+    action: 'play_pause',
+    label: 'Play / Pause',
+    explicitDevice: null,
+  });
+  assert.deepEqual(matchQuickMediaCommand('Hey Omni, play music on my PC!'), {
+    action: 'play_pause',
+    label: 'Play / Pause',
+    explicitDevice: 'pc',
+  });
+  assert.deepEqual(matchQuickMediaCommand('play music on my phone please'), {
+    action: 'play_pause',
+    label: 'Play / Pause',
+    explicitDevice: 'phone',
+  });
+  assert.equal(matchQuickMediaCommand('pause music')?.action, 'pause');
+  assert.equal(matchQuickMediaCommand('resume music')?.action, 'play_pause');
+  assert.equal(matchQuickMediaCommand('next song')?.action, 'next');
+  assert.equal(matchQuickMediaCommand('volume up')?.action, 'volume_up');
+
+  // Named song/app requests must NOT be hijacked by generic media control
+  assert.equal(matchQuickMediaCommand('play jazz on Spotify'), null);
+  assert.equal(matchQuickMediaCommand('play Allem Alby on YouTube Music'), null);
+  assert.equal(matchQuickMediaCommand('what music app is installed'), null);
 });

@@ -463,6 +463,54 @@ test(
     });
     assert.equal(revokedCodeRevive.status, 401);
 
+    // 14b. Re-pair check: bootstrap includes endpoints and /api/remote/media toggles mediaPlaying
+    const challengeRes = await fetch(`${base}/api/remote-admin/generate-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const challengeJson = await challengeRes.json();
+    const pair2Res = await fetch(`${bridgeBase}/api/remote/pair/exchange`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: challengeJson.remote.pairingCode, deviceLabel: 'Media Phone' }),
+    });
+    const pair2 = await pair2Res.json();
+    assert.equal(pair2Res.status, 200);
+    assert.ok(pair2.endpoints && typeof pair2.endpoints === 'object');
+
+    const boot2Res = await fetch(`${bridgeBase}/api/remote/bootstrap`, {
+      headers: { Authorization: `Bearer ${pair2.token}` },
+    });
+    const boot2 = await boot2Res.json();
+    assert.equal(boot2Res.status, 200);
+    assert.ok(boot2.endpoints && typeof boot2.endpoints === 'object');
+    assert.equal(typeof boot2.mediaPlayingByTarget?.pc, 'boolean');
+
+    const media1Res = await fetch(`${bridgeBase}/api/remote/media`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${pair2.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'play_pause', target: 'pc' }),
+    });
+    const media1 = await media1Res.json();
+    assert.equal(media1Res.status, 200);
+    assert.equal(media1.mediaPlaying, true);
+
+    const media2Res = await fetch(`${bridgeBase}/api/remote/media`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${pair2.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'play_pause', target: 'pc' }),
+    });
+    const media2 = await media2Res.json();
+    assert.equal(media2Res.status, 200);
+    assert.equal(media2.mediaPlaying, false);
+
     // 15. Disabling Phone Remote shuts down LAN bridge cleanly
     await fetch(`${base}/api/remote-admin/disable`, { method: 'POST' });
     let bridgeDown = false;

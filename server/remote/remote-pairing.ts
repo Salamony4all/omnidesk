@@ -213,6 +213,7 @@ export class RemotePairingManager extends EventEmitter {
   private bridgeListening = false;
   private bridgeError: string | null = null;
   private selectedHost = '';
+  private activeTunnelUrl: string | null = null;
   private challenge: PendingPairingChallenge | null = null;
   private qrSvgCache: { url: string; svg: string } | null = null;
   private sessions = new Map<string, StoredRemoteSession>();
@@ -304,6 +305,36 @@ export class RemotePairingManager extends EventEmitter {
 
   isEnabled(): boolean {
     return this.enabled;
+  }
+
+  setActiveTunnelUrl(url: string | null): void {
+    const clean =
+      typeof url === 'string' && /^https:\/\//i.test(url.trim())
+        ? url.trim().replace(/\/+$/, '')
+        : null;
+    if (this.activeTunnelUrl !== clean) {
+      this.activeTunnelUrl = clean;
+      this.qrSvgCache = null;
+    }
+  }
+
+  getEndpointUrls(): { lan: string | null; extraLans: string[]; tunnel: string | null } {
+    const interfaces = detectLanInterfaces(this.bridgePort).filter(
+      (item) => item.kind !== 'tunnel',
+    );
+    const selectedLan = this.selectedHost
+      ? interfaces.find((item) => item.address === this.selectedHost)
+      : undefined;
+    const lanInterface = selectedLan ?? interfaces[0] ?? null;
+    const extraLans = interfaces
+      .filter((item) => item.url !== lanInterface?.url && !isLikelyVirtualAdapter(item.name))
+      .map((item) => item.url)
+      .slice(0, 3);
+    return {
+      lan: lanInterface?.url ?? null,
+      extraLans,
+      tunnel: this.activeTunnelUrl,
+    };
   }
 
   setBridgeStatus(listening: boolean, error: string | null = null): void {

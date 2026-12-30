@@ -2,6 +2,7 @@ package io.github.kisara115522.diverelay;
 
 import android.app.KeyguardManager;
 import android.content.Context;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.PowerManager;
 
@@ -39,6 +40,8 @@ final class LocalPhoneControlDispatcher {
                 response.put("height", realSize[1]);
                 PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
                 response.put("screenOn", pm != null && pm.isInteractive());
+                AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                response.put("mediaPlaying", am != null && am.isMusicActive());
                 KeyguardManager km = (KeyguardManager) appCtx.getSystemService(Context.KEYGUARD_SERVICE);
                 response.put("locked", km != null && km.isKeyguardLocked());
                 if (pm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -83,7 +86,7 @@ final class LocalPhoneControlDispatcher {
                     AutoControlService.updateOverlayModel(model);
                 }
                 if (!caption.isEmpty()) {
-                    AutoControlService.updateExecutionOverlay(target, caption, running, OmniActivity.isActivityResumed(), model);
+                    AutoControlService.updateExecutionOverlay(target, caption, running, AutoControlService.isRemoteActivityResumed(), model);
                 }
                 response.put("ok", true);
                 return response;
@@ -276,6 +279,13 @@ final class LocalPhoneControlDispatcher {
                 notifyExecOverlay("Pressing " + key, true);
                 String result = service.globalKey(key);
                 boolean ok = "key_sent".equals(result);
+                if (ok && isMediaPlaybackKey(key)) {
+                    try { Thread.sleep(120L); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                    AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                    if (am != null) {
+                        response.put("mediaPlaying", am.isMusicActive());
+                    }
+                }
                 notifyExecOverlay(ok ? "Pressed " + key : result, false);
                 response.put("ok", ok);
                 response.put("result", result);
@@ -325,8 +335,21 @@ final class LocalPhoneControlDispatcher {
         }
     }
 
+    private static boolean isMediaPlaybackKey(String key) {
+        if (key == null) return false;
+        String upper = key.trim().toUpperCase(java.util.Locale.US);
+        return upper.startsWith("MEDIA_")
+                || "PLAY_PAUSE".equals(upper)
+                || "PLAY".equals(upper)
+                || "PAUSE".equals(upper)
+                || "NEXT".equals(upper)
+                || "PREVIOUS".equals(upper)
+                || "PREV".equals(upper)
+                || "STOP_MEDIA".equals(upper);
+    }
+
     private static void notifyExecOverlay(String caption, boolean isRunning) {
-        AutoControlService.updateExecutionOverlay("phone", caption, isRunning, OmniActivity.isActivityResumed());
+        AutoControlService.updateExecutionOverlay("phone", caption, isRunning, AutoControlService.isRemoteActivityResumed());
     }
 
     private static JSONObject unavailable(JSONObject response) throws JSONException {

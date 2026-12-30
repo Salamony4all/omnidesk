@@ -37,7 +37,10 @@ import {
   findCustomAutomationByNameOrId,
   getAutomationTargetDevice,
   isPhoneOnlyAutomation,
+  mapMediaActionToAndroidKey,
+  mapMediaActionToWindowsHotkey,
   matchCustomAutomation,
+  matchQuickMediaCommand,
   normalizeMediaControlAction,
 } from '../../shared/custom-automations.ts';
 import { OMNIDESK_APP_DEFAULT_VERSION } from '../../shared/version.ts';
@@ -3972,6 +3975,43 @@ export class OmniDeskRuntime extends EventEmitter {
           text: autoRes.summary,
         });
       }
+
+      if (!mentionsBothDevices) {
+        const quickMedia =
+          matchQuickMediaCommand(rawTrimmed) ?? matchQuickMediaCommand(prompt);
+        if (quickMedia) {
+          const mediaTarget: 'pc' | 'phone' = quickMedia.explicitDevice ?? turnTarget;
+          if (mediaTarget === 'phone') {
+            const phoneReady =
+              this.getPhoneControlStatus().ready || this.getControlTargetState().androidConnected;
+            if (!phoneReady) {
+              return this.pushMessage({
+                role: 'assistant',
+                text: 'Phone control is not connected right now. Turn on Accessibility on your phone or reconnect first.',
+              });
+            }
+            const phoneRes = await this.executeAndroidPhoneAction(
+              { action: 'key', key: mapMediaActionToAndroidKey(quickMedia.action) },
+              'Media Control',
+            );
+            return this.pushMessage({
+              role: 'assistant',
+              text: phoneRes.ok
+                ? `Phone media: ${quickMedia.label}`
+                : phoneRes.error || phoneRes.summary,
+            });
+          }
+          await this.executeTool(
+            'desktop_action',
+            { action: 'hotkey', keys: mapMediaActionToWindowsHotkey(quickMedia.action) },
+            { source: 'text_chat', hostName: 'Media Control' },
+          );
+          return this.pushMessage({
+            role: 'assistant',
+            text: `PC media: ${quickMedia.label}`,
+          });
+        }
+      }
     }
     const chatLane: 'pc' | 'phone' = turnTarget === 'phone' ? 'phone' : 'pc';
     if (chatLane === 'pc' && arbiterState.activeController === 'mcp_host') {
@@ -4256,7 +4296,7 @@ export class OmniDeskRuntime extends EventEmitter {
           this.recordLiveAction({
             id: `fallback_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             toolName: 'model_fallback',
-            label: `Switching to ${toModel}`,
+            label: `Using ${toModel}`,
             status: 'completed',
             startedAt: new Date().toISOString(),
             durationMs: 0,

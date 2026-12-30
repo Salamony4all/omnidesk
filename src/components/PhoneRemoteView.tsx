@@ -176,6 +176,8 @@ interface RemoteBootstrapPayload {
   liveProactiveVideo?: boolean;
   freshSessionPerTask?: boolean;
   liveQuota?: import('../../shared/types.ts').LiveVoiceQuotaSnapshot;
+  mediaPlayingByTarget?: { pc: boolean; phone: boolean };
+  endpoints?: { lan: string | null; extraLans: string[]; tunnel: string | null };
 }
 
 type RemoteTheme = 'light' | 'dark';
@@ -276,6 +278,17 @@ function syncNativeSession(nextToken: string | null, nextCode?: string | null): 
     }
   } else {
     delete host.__omnideskNativeSession;
+  }
+}
+
+function syncNativeEndpoints(
+  endpoints?: { lan?: string | null; extraLans?: string[]; tunnel?: string | null } | null,
+): void {
+  if (!endpoints || typeof window === 'undefined') return;
+  try {
+    getNativePhoneHost()?.updateEndpoints?.(JSON.stringify(endpoints));
+  } catch {
+    // Ignore older APKs without updateEndpoints
   }
 }
 
@@ -411,6 +424,10 @@ export function PhoneRemoteView() {
   const [controlsTab, setControlsTab] = useState<'quick' | 'automations' | 'session'>('quick');
   const [mediaFeedback, setMediaFeedback] = useState<string | null>(null);
   const [mediaBusy, setMediaBusy] = useState(false);
+  const [mediaPlayingByTarget, setMediaPlayingByTarget] = useState<{ pc: boolean; phone: boolean }>({
+    pc: false,
+    phone: false,
+  });
   const [remoteModels, setRemoteModels] = useState<
     Array<{ id: string; label: string; tags: string[] }>
   >([]);
@@ -629,6 +646,15 @@ export function PhoneRemoteView() {
   useEffect(() => {
     if (controlsOpen && !controlsMounted) {
       setControlsMounted(true);
+    }
+    if (controlsOpen && getNativePhoneHost()) {
+      void getLocalPhoneStatus()
+        .then((st) => {
+          if (st.ok && typeof st.mediaPlaying === 'boolean') {
+            setMediaPlayingByTarget((prev) => ({ ...prev, phone: Boolean(st.mediaPlaying) }));
+          }
+        })
+        .catch(() => {});
     }
   }, [controlsOpen, controlsMounted]);
 
@@ -850,6 +876,9 @@ export function PhoneRemoteView() {
             sessionCodeRef.current = formatted;
           }
           syncNativeSession(freshToken, nextCode);
+          if (data.endpoints) {
+            syncNativeEndpoints(data.endpoints);
+          }
           setBoot((prev) =>
             prev
               ? {
@@ -880,6 +909,14 @@ export function PhoneRemoteView() {
           if (!options?.silent) {
             if (bearer && tokenRef.current) setActionError(verdict.message);
             else setPairingError(verdict.message);
+          }
+          const nativeHost = getNativePhoneHost();
+          if (nativeHost?.reconnectSession) {
+            try {
+              nativeHost.reconnectSession();
+            } catch {
+              // Ignore
+            }
           }
           return null;
         } finally {
@@ -1013,6 +1050,15 @@ export function PhoneRemoteView() {
         }
         if (typeof data.liveModel === 'string' && data.liveModel) {
           setActiveLiveModel(data.liveModel);
+        }
+        if (data.mediaPlayingByTarget) {
+          setMediaPlayingByTarget({
+            pc: Boolean(data.mediaPlayingByTarget.pc),
+            phone: Boolean(data.mediaPlayingByTarget.phone),
+          });
+        }
+        if (data.endpoints) {
+          syncNativeEndpoints(data.endpoints);
         }
         setBoot(data);
         if (data.device) {
@@ -1369,6 +1415,10 @@ export function PhoneRemoteView() {
     } else if (eventName === 'live_quota' && data && typeof data === 'object') {
       const liveQuota = data as import('../../shared/types.ts').LiveVoiceQuotaSnapshot;
       setBoot((prev) => (prev ? { ...prev, liveQuota } : prev));
+    } else if (eventName === 'remote_endpoints' && data && typeof data === 'object') {
+      syncNativeEndpoints(
+        data as { lan?: string | null; extraLans?: string[]; tunnel?: string | null },
+      );
     } else if (eventName === 'remote_settings' && data && typeof data === 'object') {
       const next = data as {
         noVision?: boolean;
@@ -3153,22 +3203,57 @@ export function PhoneRemoteView() {
     [remoteFetch, showQuickFeedback, standaloneSettings.customAutomations],
   );
 
+  const handleSwitchToPhoneOnly = useCallback(() => {
+    setControlsOpen(false);
+    setActionError(null);
+    setPairingError(null);
+    teardownRtc(false);
+    setStandaloneMode(true);
+    setScreenStreaming(false);
+    setPortraitPane('chat');
+    setFullscreenScreen(false);
+    const nativeHost = getNativePhoneHost();
+    if (nativeHost?.openStandaloneMode) {
+      nativeHost.openStandaloneMode();
+    }
+  }, [teardownRtc]);
+
   const handleSendMediaAction = useCallback(
     async (action: MediaControlAction, label: string) => {
       if (mediaBusy) return;
+      const computeNext = (prev: boolean) => {
+        if (action === 'play' || action === 'next' || action === 'previous') return true;
+        if (action === 'pause' || action === 'stop') return false;
+        if (action === 'play_pause') return !prev;
+        return prev;
+      };
       if (standaloneModeRef.current && !tokenRef.current) {
         setMediaBusy(true);
         setActionError(null);
+        const optimistic = computeNext(mediaPlayingByTarget.phone);
+        if (action === 'play_pause' || action === 'play' || action === 'pause' || action === 'stop' || action === 'next' || action === 'previous') {
+          setMediaPlayingByTarget((prev) => ({ ...prev, phone: optimistic }));
+        }
         try {
           const res = await executeLocalPhoneAction({
             action: 'key',
             key: mapMediaActionToAndroidKey(action),
           });
           if (!res.ok) {
+            setMediaPlayingByTarget((prev) => ({ ...prev, phone: !optimistic }));
             setActionError(res.error || `Could not send ${label}.`);
             return;
           }
-          showQuickFeedback(`Phone: ${label}`);
+          const finalPlaying =
+            res.data && typeof res.data.mediaPlaying === 'boolean'
+              ? res.data.mediaPlaying
+              : optimistic;
+          if (action === 'play_pause' || action === 'play' || action === 'pause' || action === 'stop' || action === 'next' || action === 'previous') {
+            setMediaPlayingByTarget((prev) => ({ ...prev, phone: finalPlaying }));
+          }
+          const feedbackLabel =
+            action === 'play_pause' ? (finalPlaying ? 'Playing' : 'Paused') : label;
+          showQuickFeedback(`Phone: ${feedbackLabel}`);
         } finally {
           setMediaBusy(false);
         }
@@ -3177,6 +3262,12 @@ export function PhoneRemoteView() {
       if (!tokenRef.current) return;
       setMediaBusy(true);
       setActionError(null);
+      const targetKey = activeControlTarget === 'phone' ? 'phone' : 'pc';
+      const prevPlaying = mediaPlayingByTarget[targetKey];
+      const optimistic = computeNext(prevPlaying);
+      if (action === 'play_pause' || action === 'play' || action === 'pause' || action === 'stop' || action === 'next' || action === 'previous') {
+        setMediaPlayingByTarget((prev) => ({ ...prev, [targetKey]: optimistic }));
+      }
       try {
         const res = await remoteFetch('/api/remote/media', {
           method: 'POST',
@@ -3184,17 +3275,26 @@ export function PhoneRemoteView() {
         });
         const data = await res.json();
         if (!res.ok || !data.ok) {
+          setMediaPlayingByTarget((prev) => ({ ...prev, [targetKey]: prevPlaying }));
           setActionError(data.error || `Could not send ${label}.`);
           return;
         }
-        showQuickFeedback(`${activeControlTarget === 'phone' ? 'Phone' : 'PC'}: ${label}`);
+        const finalPlaying =
+          typeof data.mediaPlaying === 'boolean' ? data.mediaPlaying : optimistic;
+        if (action === 'play_pause' || action === 'play' || action === 'pause' || action === 'stop' || action === 'next' || action === 'previous') {
+          setMediaPlayingByTarget((prev) => ({ ...prev, [targetKey]: finalPlaying }));
+        }
+        const feedbackLabel =
+          action === 'play_pause' ? (finalPlaying ? 'Playing' : 'Paused') : label;
+        showQuickFeedback(`${activeControlTarget === 'phone' ? 'Phone' : 'PC'}: ${feedbackLabel}`);
       } catch {
+        setMediaPlayingByTarget((prev) => ({ ...prev, [targetKey]: prevPlaying }));
         setActionError(`Unable to send ${label}.`);
       } finally {
         setMediaBusy(false);
       }
     },
-    [activeControlTarget, mediaBusy, remoteFetch, showQuickFeedback],
+    [activeControlTarget, mediaBusy, mediaPlayingByTarget, remoteFetch, showQuickFeedback],
   );
 
   const handleQuickPhoneKey = useCallback(
@@ -3882,7 +3982,17 @@ export function PhoneRemoteView() {
 
       {actionError && (
         <div className="rounded-xl bg-red-50 dark:bg-red-500/10 border border-red-200/80 dark:border-red-500/25 px-3 py-2 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
-          <span className="min-w-0 break-words">{actionError}</span>
+          <span className="min-w-0 break-words flex-1">{actionError}</span>
+          {!isStandalone && (!wsConnected || !connectedSse) && (
+            <button
+              type="button"
+              data-testid="phone-error-standalone-btn"
+              onClick={handleSwitchToPhoneOnly}
+              className="shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-red-300 dark:border-red-500/40 bg-white/85 dark:bg-red-500/15 hover:bg-white dark:hover:bg-red-500/25"
+            >
+              Phone Only
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActionError(null)}
@@ -4427,14 +4537,24 @@ export function PhoneRemoteView() {
               {reviving ? 'Reviving session…' : 'Reconnecting to PC…'}
             </span>
           </span>
-          <button
-            type="button"
-            disabled={reviving}
-            onClick={() => void reviveConnection({ silent: false })}
-            className="shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border border-amber-300 dark:border-amber-500/40 bg-white/80 dark:bg-amber-500/15 hover:bg-white dark:hover:bg-amber-500/25 disabled:opacity-50"
-          >
-            Refresh
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="phone-reconnecting-standalone-btn"
+              onClick={handleSwitchToPhoneOnly}
+              className="shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border border-teal-300 dark:border-teal-500/40 bg-teal-50/90 dark:bg-teal-500/15 text-teal-800 dark:text-teal-200 hover:bg-teal-100 dark:hover:bg-teal-500/25"
+            >
+              Phone Only
+            </button>
+            <button
+              type="button"
+              disabled={reviving}
+              onClick={() => void reviveConnection({ silent: false })}
+              className="shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border border-amber-300 dark:border-amber-500/40 bg-white/80 dark:bg-amber-500/15 hover:bg-white dark:hover:bg-amber-500/25 disabled:opacity-50"
+            >
+              Refresh
+            </button>
+          </div>
         </div>
       )}
 
@@ -4469,10 +4589,16 @@ export function PhoneRemoteView() {
                 liveOnly={liveOnly}
                 onToggleLiveOnly={(nextAutoDelegate) => void handleToggleRemoteAutoDelegate(nextAutoDelegate)}
                 mediaBusy={mediaBusy}
+                mediaPlaying={
+                  isStandalone || activeControlTarget === 'phone'
+                    ? mediaPlayingByTarget.phone
+                    : mediaPlayingByTarget.pc
+                }
                 hardStopped={!isStandalone && hardStopped}
                 mediaFeedback={mediaFeedback}
                 onSendMediaAction={(action, label) => void handleSendMediaAction(action, label)}
                 onQuickPhoneKey={(key, label) => void handleQuickPhoneKey(key, label)}
+                onSwitchToPhoneOnly={!isStandalone ? handleSwitchToPhoneOnly : undefined}
                 savedAutomations={savedAutomations}
                 enabledAutomations={enabledAutomations}
                 onSaveAutomations={handleSaveRemoteAutomations}

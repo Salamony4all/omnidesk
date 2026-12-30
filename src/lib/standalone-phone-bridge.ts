@@ -8,6 +8,7 @@ import {
   findCustomAutomationByNameOrId,
   mapMediaActionToAndroidKey,
   matchCustomAutomation,
+  matchQuickMediaCommand,
   normalizeMediaControlAction,
 } from '../../shared/custom-automations.ts';
 import {
@@ -40,6 +41,7 @@ export interface LocalPhoneStatus {
   launcherApp: string | null;
   screenOn: boolean;
   locked: boolean;
+  mediaPlaying?: boolean;
   error?: string;
 }
 
@@ -131,6 +133,7 @@ interface ExtendedNativePhoneBridge extends StandaloneBridgeCaller {
   returnToApp?: () => boolean;
   onTaskOverlayState?: (model: string, caption: string, running: boolean, targetName: string) => void;
   setTheme?: (theme: 'light' | 'dark') => void;
+  updateEndpoints?: (endpointsJson: string) => void;
 }
 
 function defaultLiveNativeHost(): ExtendedNativePhoneBridge | undefined {
@@ -272,6 +275,7 @@ export async function getLocalPhoneStatus(
     launcherApp?: string | null;
     screenOn?: boolean;
     locked?: boolean;
+    mediaPlaying?: boolean;
     error?: string;
   }>('/status', 'GET', undefined, caller);
   if (!res.ok || !res.data) {
@@ -284,6 +288,7 @@ export async function getLocalPhoneStatus(
       launcherApp: null,
       screenOn: true,
       locked: false,
+      mediaPlaying: false,
       error: res.error || 'Phone bridge unavailable',
     };
   }
@@ -296,6 +301,7 @@ export async function getLocalPhoneStatus(
     launcherApp: res.data.launcherApp ?? null,
     screenOn: res.data.screenOn !== false,
     locked: res.data.locked === true,
+    mediaPlaying: res.data.mediaPlaying === true,
   };
 }
 
@@ -726,11 +732,18 @@ export async function executeLocalPhoneAction(
           error: `Supported keys: ${Array.from(ALLOWED_KEYS).join(', ')}`,
         };
       }
-      const res = callLocalPhoneBridge('/key', 'POST', { key: keyName }, caller);
+      const res = callLocalPhoneBridge<{ mediaPlaying?: boolean }>('/key', 'POST', { key: keyName }, caller);
       if (!res.ok) {
         return { ok: false, action: 'key', summary: `Key ${keyName} failed`, error: res.error };
       }
-      return { ok: true, action: 'key', summary: `Pressed ${keyName}` };
+      return {
+        ok: true,
+        action: 'key',
+        summary: `Pressed ${keyName}`,
+        ...(typeof res.data?.mediaPlaying === 'boolean'
+          ? { data: { mediaPlaying: res.data.mediaPlaying } }
+          : {}),
+      };
     }
 
     default:
@@ -1301,28 +1314,29 @@ export async function tryInstantLocalPhoneCommand(
     return { matched: true, ok: res.ok, summary: res.summary, kind: 'automation' };
   }
 
+  const mediaHit = matchQuickMediaCommand(clean);
+  if (mediaHit && mediaHit.explicitDevice !== 'pc') {
+    const key = mapMediaActionToAndroidKey(mediaHit.action);
+    const res = await executeLocalPhoneAction({ action: 'key', key }, options);
+    const statusLabel =
+      res.ok && res.data && typeof res.data.mediaPlaying === 'boolean'
+        ? res.data.mediaPlaying
+          ? 'Playing media'
+          : 'Paused media'
+        : mediaHit.label;
+    return {
+      matched: true,
+      ok: res.ok,
+      summary: res.ok ? statusLabel : res.error || res.summary,
+      kind: 'media',
+    };
+  }
+
   const lower = clean
     .toLowerCase()
     .replace(/^(?:(?:hey|ok|okay)\s+(?:omni|omnidesk|gemini)\s+|please\s+)/i, '')
     .replace(/[.!?]+$/g, '')
     .trim();
-
-  const mediaMap: Array<[RegExp, AndroidPhoneKey, string]> = [
-    [/^(?:play|resume)\s+(?:the\s+)?(?:music|media|song|track|audio)$/i, 'MEDIA_PLAY_PAUSE', 'Toggled media playback'],
-    [/^(?:pause|stop)\s+(?:the\s+)?(?:music|media|song|track|audio)$/i, 'MEDIA_PAUSE', 'Paused media'],
-    [/^(?:play\s*\/?\s*pause|toggle\s+music|pause|resume)$/i, 'MEDIA_PLAY_PAUSE', 'Toggled media playback'],
-    [/^(?:next|skip)(?:\s+(?:song|track|music|video))?$/i, 'MEDIA_NEXT', 'Skipped to next track'],
-    [/^(?:previous|prev|back\s+track|last\s+song)(?:\s+(?:song|track|music|video))?$/i, 'MEDIA_PREVIOUS', 'Went to previous track'],
-    [/^(?:mute|unmute)(?:\s+(?:volume|sound|audio|phone))?$/i, 'VOLUME_MUTE', 'Toggled mute'],
-    [/^(?:volume\s+up|turn\s+up(?:\s+(?:the\s+)?volume)?|louder)$/i, 'VOLUME_UP', 'Volume up'],
-    [/^(?:volume\s+down|turn\s+down(?:\s+(?:the\s+)?volume)?|quieter)$/i, 'VOLUME_DOWN', 'Volume down'],
-  ];
-  for (const [re, key, label] of mediaMap) {
-    if (re.test(lower)) {
-      const res = await executeLocalPhoneAction({ action: 'key', key }, options);
-      return { matched: true, ok: res.ok, summary: res.ok ? label : res.error || res.summary, kind: 'media' };
-    }
-  }
 
   const navMap: Array<[RegExp, AndroidPhoneKey, string]> = [
     [/^(?:go\s+)?home(?:\s+screen)?$/i, 'HOME', 'Went to Home screen'],

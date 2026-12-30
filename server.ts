@@ -117,6 +117,14 @@ export async function startOmniDeskServer(options?: {
   });
 
   const emitRemotePairingChanged = () => {
+    const tunnelStatus = cloudflareTunnel.getStatus();
+    remotePairing.setActiveTunnelUrl(
+      tunnelStatus.status === 'connected' ? tunnelStatus.publicUrl : null,
+    );
+    runtime.emit('sse', {
+      type: 'remote_endpoints',
+      data: remotePairing.getEndpointUrls(),
+    });
     runtime.emit('sse', {
       type: 'remote_pairing',
       data: { updatedAt: new Date().toISOString() },

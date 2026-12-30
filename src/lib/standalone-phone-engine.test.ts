@@ -159,6 +159,19 @@ test('tryInstantLocalPhoneCommand handles offline media and navigation with zero
   assert.equal(hit.matched, true);
   assert.equal(hit.ok, true);
   assert.deepEqual(calls.find((c) => c.path === '/key')?.body, { key: 'MEDIA_NEXT' });
+
+  calls.length = 0;
+  const playHit = await tryInstantLocalPhoneCommand('play music', [], { caller });
+  assert.equal(playHit.matched, true);
+  assert.equal(playHit.ok, true);
+  assert.equal(playHit.kind, 'media');
+  assert.deepEqual(calls.find((c) => c.path === '/key')?.body, { key: 'MEDIA_PLAY_PAUSE' });
+
+  // Explicit PC command must NOT be hijacked by local phone media control
+  calls.length = 0;
+  const pcSkip = await tryInstantLocalPhoneCommand('play music on my PC', [], { caller });
+  assert.equal(pcSkip.matched, false);
+  assert.equal(calls.length, 0);
 });
 
 test('runStandaloneGeminiChat guides setup when API key is empty and executes functionCall loop when keyed', async () => {

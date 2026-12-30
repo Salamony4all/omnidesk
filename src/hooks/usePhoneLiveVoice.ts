@@ -87,6 +87,7 @@ export interface NativePhoneHost {
   isPcPaired?: () => boolean;
   openStandaloneMode?: () => void;
   onSessionUpdated?: (token: string, sessionCode: string) => void;
+  updateEndpoints?: (endpointsJson: string) => void;
   reconnectSession?: () => void;
   clearSavedSession?: () => void;
   onLevels?: (user: number, ai: number, active: boolean, muted: boolean) => void;

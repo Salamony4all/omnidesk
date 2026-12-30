@@ -714,7 +714,12 @@ export class AndroidBridgeDriver {
             };
           }
           try {
-            const sent = await this.call<{ ok?: boolean; result?: string; error?: string }>('/key', {
+            const sent = await this.call<{
+              ok?: boolean;
+              result?: string;
+              error?: string;
+              mediaPlaying?: boolean;
+            }>('/key', {
               method: 'POST',
               body: JSON.stringify({ key: keyName }),
               signal,
@@ -728,7 +733,14 @@ export class AndroidBridgeDriver {
                 error: sent.error || sent.result,
               };
             }
-            return { ok: true, action: 'key', summary: `Pressed ${keyName} on phone` };
+            return {
+              ok: true,
+              action: 'key',
+              summary: `Pressed ${keyName} on phone`,
+              ...(typeof sent.mediaPlaying === 'boolean'
+                ? { data: { mediaPlaying: sent.mediaPlaying } }
+                : {}),
+            };
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             const oldApp = /unknown endpoint|Unsupported phone bridge path|HTTP 404/i.test(message);

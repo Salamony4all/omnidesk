@@ -58,6 +58,7 @@ public class AutoControlService extends AccessibilityService {
     private static final int MAX_UI_DEPTH = 28;
 
     private static volatile AutoControlService instance;
+    private static volatile boolean remoteActivityResumed;
     private static final Handler mainHandler = new Handler(Looper.getMainLooper());
     private static Runnable pendingReturnRunnable;
     private FloatingVoiceOrbOverlay voiceOverlay;
@@ -68,6 +69,27 @@ public class AutoControlService extends AccessibilityService {
     private volatile long lastOverlayFloatScanAtMs;
     private volatile CountDownLatch activeGestureLatch;
     private volatile boolean activeGestureCancelled;
+
+    static void setRemoteActivityResumed(boolean resumed) {
+        remoteActivityResumed = resumed;
+    }
+
+    static boolean isRemoteActivityResumed() {
+        return remoteActivityResumed;
+    }
+
+    private void sendInternalEvent(String action, String extraKey, boolean extraValue) {
+        try {
+            Intent intent = new Intent(action);
+            intent.setPackage(getPackageName());
+            if (extraKey != null) {
+                intent.putExtra(extraKey, extraValue);
+            }
+            sendBroadcast(intent);
+        } catch (Throwable t) {
+            Log.w(TAG, "Internal broadcast failed: " + action, t);
+        }
+    }
 
     private final FloatingVoiceOrbOverlay.Callbacks fallbackOverlayCallbacks =
             new FloatingVoiceOrbOverlay.Callbacks() {
@@ -87,15 +109,18 @@ public class AutoControlService extends AccessibilityService {
 
                 @Override
                 public void onToggleAiMute() {
-                    OmniActivity.requestToggleAiMuteFromOverlay();
+                    sendInternalEvent(A11yControlProvider.ACTION_OVERLAY_TOGGLE_AI_MUTE, null, false);
                 }
 
                 @Override
                 public void onStopSession(boolean hardStop) {
                     cancelActiveGesture();
-                    boolean handled = OmniActivity.requestStopFromOverlay(hardStop);
-                    if (!handled) {
-                        PhoneBridgeService.requestRemoteAbortStatic(getApplicationContext(), hardStop);
+                    sendInternalEvent(
+                            A11yControlProvider.ACTION_OVERLAY_STOP,
+                            A11yControlProvider.EXTRA_HARD_STOP,
+                            hardStop);
+                    if (!isRemoteActivityResumed()) {
+                        AccessibilityWsRelay.requestRemoteAbort(getApplicationContext(), hardStop);
                     }
                 }
             };
@@ -115,6 +140,29 @@ public class AutoControlService extends AccessibilityService {
         CountDownLatch latch = service.activeGestureLatch;
         if (latch != null) {
             latch.countDown();
+        }
+    }
+
+    public static boolean showVoiceOverlayWithDefaultCallbacks(
+            String target,
+            String caption,
+            boolean connecting,
+            boolean aiMuted) {
+        AutoControlService service = instance;
+        if (service == null) return false;
+        service.ensureVoiceOverlay().show(service.fallbackOverlayCallbacks, target, caption, connecting, aiMuted);
+        return true;
+    }
+
+    public static void syncRelayConfig(
+            boolean autoConnectPc,
+            String base,
+            String token,
+            List<String> altBases) {
+        AccessibilityWsRelay.updateSyncedConfig(autoConnectPc, base, token, altBases);
+        AutoControlService service = instance;
+        if (service != null && service.wsRelay != null && autoConnectPc) {
+            service.wsRelay.triggerReconnectIfNeeded();
         }
     }
 
@@ -200,7 +248,7 @@ public class AutoControlService extends AccessibilityService {
         if (ctx == null) return false;
         try {
             cancelPendingReturn();
-            if (OmniActivity.isActivityResumed()) {
+            if (isRemoteActivityResumed()) {
                 return false;
             }
             String active = activePackage();
@@ -379,7 +427,10 @@ public class AutoControlService extends AccessibilityService {
         try {
             super.onServiceConnected();
             instance = this;
-            OmniActivity.notifyAccessibilityStateChanged(true);
+            sendInternalEvent(
+                    A11yControlProvider.ACTION_A11Y_STATE_CHANGED,
+                    A11yControlProvider.EXTRA_CONNECTED,
+                    true);
             // Zero-FGS background relay: never call startForegroundService() from an
             // accessibility bind. AccessibilityWsRelay connects off-main-thread after 1.5s.
             if (wsRelay == null) {
@@ -406,7 +457,10 @@ public class AutoControlService extends AccessibilityService {
                 overlay.hideImmediateSafe();
             }
             instance = null;
-            OmniActivity.notifyAccessibilityStateChanged(false);
+            sendInternalEvent(
+                    A11yControlProvider.ACTION_A11Y_STATE_CHANGED,
+                    A11yControlProvider.EXTRA_CONNECTED,
+                    false);
         } catch (Throwable t) {
             Log.e(TAG, "onUnbind error safely absorbed", t);
         }
@@ -418,7 +472,10 @@ public class AutoControlService extends AccessibilityService {
         try {
             super.onRebind(intent);
             instance = this;
-            OmniActivity.notifyAccessibilityStateChanged(true);
+            sendInternalEvent(
+                    A11yControlProvider.ACTION_A11Y_STATE_CHANGED,
+                    A11yControlProvider.EXTRA_CONNECTED,
+                    true);
             if (wsRelay == null) {
                 wsRelay = new AccessibilityWsRelay(this);
             }
@@ -465,7 +522,10 @@ public class AutoControlService extends AccessibilityService {
                 overlay.hideImmediateSafe();
             }
             instance = null;
-            OmniActivity.notifyAccessibilityStateChanged(false);
+            sendInternalEvent(
+                    A11yControlProvider.ACTION_A11Y_STATE_CHANGED,
+                    A11yControlProvider.EXTRA_CONNECTED,
+                    false);
         } catch (Throwable t) {
             Log.e(TAG, "onDestroy cleanup error safely absorbed", t);
         }
@@ -667,6 +727,10 @@ public class AutoControlService extends AccessibilityService {
                                 }
                                 ByteArrayOutputStream baos = new ByteArrayOutputStream(64 * 1024);
                                 target.compress(Bitmap.CompressFormat.JPEG, 72, baos);
+                                if (baos.size() > 260_000) {
+                                    baos.reset();
+                                    target.compress(Bitmap.CompressFormat.JPEG, 50, baos);
+                                }
                                 String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
                                 holder.put("ok", true);
                                 holder.put("mimeType", "image/jpeg");

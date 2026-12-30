@@ -556,6 +556,57 @@ public final class OmniPairing {
         }
     }
 
+    /**
+     * Merges fresh LAN, Tailscale, and HTTPS tunnel endpoints into saved alternate bases.
+     * When a new trycloudflare.com tunnel URL arrives, stale trycloudflare.com entries
+     * are replaced so failover always targets the current live tunnel.
+     */
+    public static void mergeAlternateBases(Context context, List<String> incomingBases) {
+        if (context == null || incomingBases == null || incomingBases.isEmpty()) return;
+        String newTunnel = null;
+        for (String raw : incomingBases) {
+            String normalized = normalizeBase(raw);
+            if (normalized != null && normalized.toLowerCase(Locale.US).contains(".trycloudflare.com")) {
+                newTunnel = normalized;
+            }
+        }
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        for (String raw : incomingBases) {
+            String normalized = normalizeBase(raw);
+            if (normalized != null) merged.add(normalized);
+        }
+        for (String existing : alternateBases(context)) {
+            if (newTunnel != null
+                    && existing.toLowerCase(Locale.US).contains(".trycloudflare.com")
+                    && !existing.equalsIgnoreCase(newTunnel)) {
+                continue;
+            }
+            merged.add(existing);
+        }
+        saveAlternateBases(context, new ArrayList<>(merged));
+    }
+
+    private static void mergeEndpointsObject(Context context, JSONObject json) {
+        if (json == null) return;
+        JSONObject endpoints = json.optJSONObject("endpoints");
+        if (endpoints == null) return;
+        List<String> incoming = new ArrayList<>();
+        String tunnel = endpoints.optString("tunnel", "");
+        if (!tunnel.isEmpty() && !"null".equals(tunnel)) incoming.add(tunnel);
+        String lan = endpoints.optString("lan", "");
+        if (!lan.isEmpty() && !"null".equals(lan)) incoming.add(lan);
+        org.json.JSONArray extraLans = endpoints.optJSONArray("extraLans");
+        if (extraLans != null) {
+            for (int i = 0; i < extraLans.length(); i++) {
+                String item = extraLans.optString(i, "");
+                if (!item.isEmpty() && !"null".equals(item)) incoming.add(item);
+            }
+        }
+        if (!incoming.isEmpty()) {
+            mergeAlternateBases(context, incoming);
+        }
+    }
+
     /** Parses a full pairing link (origin + ?pair=...) or returns a code-only input. */
     public static Input parse(String raw) {
         if (raw == null) return null;
@@ -683,6 +734,7 @@ public final class OmniPairing {
                 if (device != null) sessionCode = device.optString("sessionCode", "");
             }
             save(context, base, token, sessionCode, label);
+            mergeEndpointsObject(context, json);
             return new PairResult(token, base, sessionCode, json.optBoolean("revived", false));
         } catch (IOException e) {
             throw e;
@@ -744,6 +796,7 @@ public final class OmniPairing {
                     if (!devCode.isEmpty()) resolvedCode = devCode;
                 }
                 save(context, base, freshToken, resolvedCode, label);
+                mergeEndpointsObject(context, json);
                 return new PairResult(freshToken, base, resolvedCode, true);
             }
         } catch (IOException e) {

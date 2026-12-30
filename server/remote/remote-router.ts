@@ -8,6 +8,7 @@ import {
   mapMediaActionToAndroidKey,
   mapMediaActionToWindowsHotkey,
   matchCustomAutomation,
+  matchQuickMediaCommand,
   normalizeMediaControlAction,
 } from '../../shared/custom-automations.ts';
 import { resolveAndroidAppPackage } from '../drivers/android-adb-driver.ts';
@@ -72,6 +73,29 @@ export function createRemoteControlRouter(
   pairing: RemotePairingManager,
 ): express.Router {
   const router = express.Router();
+  const mediaPlayingByTarget: Record<'pc' | 'phone', boolean> = {
+    pc: false,
+    phone: false,
+  };
+
+  const nextMediaPlaying = (
+    prev: boolean,
+    action: ReturnType<typeof normalizeMediaControlAction>,
+  ): boolean => {
+    switch (action) {
+      case 'play':
+      case 'next':
+      case 'previous':
+        return true;
+      case 'pause':
+      case 'stop':
+        return false;
+      case 'play_pause':
+        return !prev;
+      default:
+        return prev;
+    }
+  };
 
   // Security headers for all remote endpoints (never wildcard CORS)
   router.use((_req, res, next) => {
@@ -124,6 +148,7 @@ export function createRemoteControlRouter(
       sessionCode: outcome.device.sessionCode,
       device: outcome.device,
       revived: Boolean(outcome.revived),
+      endpoints: pairing.getEndpointUrls(),
     });
   });
 
@@ -181,6 +206,7 @@ export function createRemoteControlRouter(
       wsTicket: outcome.wsTicket,
       pcScreenLocked: activity.screenLocked,
       pcSuspended: activity.systemSuspended,
+      endpoints: pairing.getEndpointUrls(),
     });
   });
 
@@ -239,6 +265,7 @@ export function createRemoteControlRouter(
       'android_bridge',
       'phone_control',
       'task_lifecycle',
+      'remote_endpoints',
     ]);
 
     const onRuntimeEvent = ({ type, data }: { type: string; data: unknown }) => {
@@ -376,6 +403,8 @@ export function createRemoteControlRouter(
       liveProactiveVideo: Boolean(boot.settings.voice.liveProactiveVideo),
       freshSessionPerTask: boot.settings.freshSessionPerTask !== false,
       liveQuota: boot.liveQuota ?? runtime.getLiveQuotaSnapshot(),
+      mediaPlayingByTarget: { ...mediaPlayingByTarget },
+      endpoints: pairing.getEndpointUrls(),
     });
   });
 
@@ -593,10 +622,18 @@ export function createRemoteControlRouter(
         { action: 'key', key: mapMediaActionToAndroidKey(mediaAction) },
         `Phone Media (${req.remoteDevice!.label})`,
       );
+      if (phoneRes.ok) {
+        const rawPlaying =
+          phoneRes.data && typeof phoneRes.data.mediaPlaying === 'boolean'
+            ? phoneRes.data.mediaPlaying
+            : nextMediaPlaying(mediaPlayingByTarget.phone, mediaAction);
+        mediaPlayingByTarget.phone = rawPlaying;
+      }
       res.status(phoneRes.ok ? 200 : 409).json({
         ok: phoneRes.ok,
         target: 'phone',
         action: mediaAction,
+        mediaPlaying: mediaPlayingByTarget.phone,
         summary: phoneRes.summary,
         error: phoneRes.error,
       });
@@ -608,10 +645,12 @@ export function createRemoteControlRouter(
         { action: 'hotkey', keys: mapMediaActionToWindowsHotkey(mediaAction) },
         { source: 'text_chat', hostName: `Phone Media (${req.remoteDevice!.label})` },
       );
+      mediaPlayingByTarget.pc = nextMediaPlaying(mediaPlayingByTarget.pc, mediaAction);
       res.json({
         ok: true,
         target: 'pc',
         action: mediaAction,
+        mediaPlaying: mediaPlayingByTarget.pc,
         summary: `PC media: ${mediaAction.replace(/_/g, ' ')}`,
       });
     } catch (err) {
@@ -1158,35 +1197,45 @@ export function createRemoteControlRouter(
     const targetState = runtime.getControlTargetState();
     const lower = spoken.toLowerCase();
 
-    // Instant spoken media controls on active target (Phone or PC)
-    let quickMedia: ReturnType<typeof normalizeMediaControlAction> = null;
-    if (/^(?:pause|pause\s+music)$/.test(lower)) quickMedia = 'pause';
-    else if (/^(?:resume|resume\s+music|play\s+pause|toggle\s+music)$/.test(lower)) quickMedia = 'play_pause';
-    else if (/^(?:next|next\s+(?:song|track)|skip(?:\s+(?:song|track))?)$/.test(lower)) quickMedia = 'next';
-    else if (/^(?:previous|prev|previous\s+(?:song|track))$/.test(lower)) quickMedia = 'previous';
-    else if (/^(?:mute|unmute|toggle\s+mute)$/.test(lower)) quickMedia = 'volume_mute';
-    else if (/^volume\s+up$/.test(lower)) quickMedia = 'volume_up';
-    else if (/^volume\s+down$/.test(lower)) quickMedia = 'volume_down';
+    // Instant spoken media controls on active target (Phone or PC), including "play music"
+    const quickMediaMatch =
+      matchQuickMediaCommand(transcript) ?? matchQuickMediaCommand(spoken);
+    const quickMedia = quickMediaMatch?.action ?? null;
 
     if (quickMedia) {
-      if (targetState.activeTarget === 'phone' && targetState.androidConnected) {
+      const mediaTarget = quickMediaMatch?.explicitDevice ?? targetState.activeTarget;
+      if (mediaTarget === 'phone' && targetState.androidConnected) {
         const mediaRes = await runtime.executeAndroidPhoneAction(
           { action: 'key', key: mapMediaActionToAndroidKey(quickMedia) },
           `Phone Voice (${req.remoteDevice!.label})`,
         );
-        res.json({ ok: mediaRes.ok, handledLocally: true, summary: mediaRes.summary, error: mediaRes.error });
+        if (mediaRes.ok) {
+          mediaPlayingByTarget.phone =
+            mediaRes.data && typeof mediaRes.data.mediaPlaying === 'boolean'
+              ? mediaRes.data.mediaPlaying
+              : nextMediaPlaying(mediaPlayingByTarget.phone, quickMedia);
+        }
+        res.json({
+          ok: mediaRes.ok,
+          handledLocally: true,
+          mediaPlaying: mediaPlayingByTarget.phone,
+          summary: mediaRes.summary,
+          error: mediaRes.error,
+        });
         return;
       }
-      if (targetState.activeTarget === 'pc') {
+      if (mediaTarget === 'pc') {
         try {
           await runtime.executeTool(
             'desktop_action',
             { action: 'hotkey', keys: mapMediaActionToWindowsHotkey(quickMedia) },
             { source: 'text_chat', hostName: `Phone Voice (${req.remoteDevice!.label})` },
           );
+          mediaPlayingByTarget.pc = nextMediaPlaying(mediaPlayingByTarget.pc, quickMedia);
           res.json({
             ok: true,
             handledLocally: true,
+            mediaPlaying: mediaPlayingByTarget.pc,
             summary: `PC media: ${quickMedia.replace(/_/g, ' ')}`,
           });
           return;

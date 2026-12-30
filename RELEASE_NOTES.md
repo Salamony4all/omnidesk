@@ -1,3 +1,14 @@
+## OmniDesk MCP v2.0.32
+
+### 1-Tap Phone Only & Network Failover, `:a11y` Process Isolation, Direct-Chat Capsule & Media Play/Pause Toggle (Android 0.5.32)
+
+- **1-tap `Phone Only` mode & automatic network-switch failover:** Live PC endpoint sync (`endpoints` on `/pair/exchange`, `/revive`, `/bootstrap`, and `remote_endpoints` SSE) replacing stale `*.trycloudflare.com` URLs in `OmniPairing`; `ConnectivityManager.NetworkCallback` auto-failover inside `OmniActivity` when switching Wi-Fi ↔ 5G/other networks; and 1-tap `Phone Only` buttons on the reconnecting strip, disconnect error banner, Controls drawer, pairing card, and native retry screen (preserving saved PC pairing).
+- **Dedicated `:a11y` Accessibility process isolation (permanent malfunctioning fix):** Moves `AutoControlService` and non-exported `A11yControlProvider` into `android:process=":a11y"` with Binder IPC (`A11yIpcClient`), package-scoped `RECEIVER_NOT_EXPORTED` broadcasts, background `requestRemoteAbort`, and JPEG `<= 260 KB` screenshot guards so repeatedly terminating or crashing the main UI/WebView process never kills Accessibility or triggers Android's malfunctioning flag.
+- **Direct small text-chat capsule & no stuck `"Switching to..."`:** Collapsed single-row Desktop (`capsule-html.ts` / `overlay.ts`) and Web (`MinimizedCapsule.tsx`) capsules embed the text chat input directly with zero expand required, a left drag grip, compact inline reply bubble, and live status only while actively running/listening/stopped (replacing `"Switching to..."` fallback captions with `"Using ..."`).
+- **Integrated `"play music"` Media Control & real Play/Pause icon toggle:** Unified `matchQuickMediaCommand()` integrates `"play music"` (and other generic media controls with strict PC/Phone isolation, never hijacking named song/app prompts) into native Media Control across PC, paired Phone, standalone Phone, and Android `LocalPhoneVoice`; returns real Android `AudioManager.isMusicActive()` playback state and toggles the Play ↔ Pause icon dynamically.
+- **Android 0.5.32 / v2.0.32:** versionCode 43, versionName `0.5.32-omni`.
+
+### Included from v2.0.31
 ## OmniDesk MCP v2.0.31
 
 ### Full PC Feature Parity & Synced Theme on Phone, Clean Chat Context Isolation & Live-Activity Floating Capsule (Android 0.5.31)

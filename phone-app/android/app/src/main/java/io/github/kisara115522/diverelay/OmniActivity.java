@@ -45,6 +45,7 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -107,8 +108,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             act.runOnUiThread(() -> act.stopLiveVoiceFromOverlay(hardStop));
             return true;
         } else {
-            AutoControlService.cancelActiveGesture();
-            AutoControlService.hideVoiceOverlay();
+            A11yIpcClient.cancelActiveGesture(null);
             return false;
         }
     }
@@ -121,8 +121,6 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         OmniActivity act = activeInstance.get();
         if (act != null) {
             act.runOnUiThread(act::stopLiveVoiceFromOverlay);
-        } else {
-            AutoControlService.hideVoiceOverlay();
         }
     }
 
@@ -275,6 +273,34 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
     private volatile String webLiveCaption = "";
     private boolean resumeHandsFreeMic = false;
     private boolean bridgeLiveVoiceActive = false;
+    private android.net.ConnectivityManager.NetworkCallback uiNetworkCallback;
+    private volatile boolean networkCallbackPrimed = false;
+    private final Runnable networkReconnectRunnable = () -> {
+        if (isFinishing() || isDestroyed() || standaloneMode || !chatMode || token == null || token.isEmpty()) {
+            return;
+        }
+        Log.i(TAG, "Network changed while paired; re-probing saved PC endpoints");
+        attemptNativeReconnectFromWeb(false);
+    };
+    private final android.content.BroadcastReceiver a11yEventReceiver = new android.content.BroadcastReceiver() {
+        @Override
+        public void onReceive(android.content.Context context, Intent intent) {
+            if (intent == null || intent.getAction() == null) return;
+            String action = intent.getAction();
+            if (A11yControlProvider.ACTION_A11Y_STATE_CHANGED.equals(action)) {
+                boolean connected = intent.getBooleanExtra(A11yControlProvider.EXTRA_CONNECTED, false);
+                notifyAccessibilityStateChanged(connected);
+                if (connected) {
+                    syncRelayConfigToA11y();
+                }
+            } else if (A11yControlProvider.ACTION_OVERLAY_TOGGLE_AI_MUTE.equals(action)) {
+                requestToggleAiMuteFromOverlay();
+            } else if (A11yControlProvider.ACTION_OVERLAY_STOP.equals(action)) {
+                boolean hardStop = intent.getBooleanExtra(A11yControlProvider.EXTRA_HARD_STOP, false);
+                stopLiveVoiceFromOverlay(hardStop);
+            }
+        }
+    };
 
     private final FloatingVoiceOrbOverlay.Callbacks voiceOverlayCallbacks = new FloatingVoiceOrbOverlay.Callbacks() {
         @Override
@@ -309,6 +335,11 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         super.onCreate(savedInstanceState);
         cleanOlderInstallStateIfNeeded();
         activeInstance = new java.lang.ref.WeakReference<>(this);
+        android.content.IntentFilter a11yFilter = new android.content.IntentFilter();
+        a11yFilter.addAction(A11yControlProvider.ACTION_A11Y_STATE_CHANGED);
+        a11yFilter.addAction(A11yControlProvider.ACTION_OVERLAY_TOGGLE_AI_MUTE);
+        a11yFilter.addAction(A11yControlProvider.ACTION_OVERLAY_STOP);
+        ContextCompat.registerReceiver(this, a11yEventReceiver, a11yFilter, ContextCompat.RECEIVER_NOT_EXPORTED);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         setContentView(R.layout.activity_omni);
         bindViews();
@@ -688,6 +719,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                         baseUrl = b;
                         token = t;
                         sessionCode = result.sessionCode;
+                        syncRelayConfigToA11y();
                         chatWebLoaded = false;
                         showChatMode();
                         ensurePhoneControl();
@@ -791,6 +823,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         baseUrl = null;
         token = null;
         sessionCode = "";
+        syncRelayConfigToA11y();
         showPairingBar();
         statusText.setText("Pair required.");
         showPairError(reason);
@@ -1152,6 +1185,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         }
         // Zero-FGS standalone operation: phone commands execute in-process directly on AutoControlService.
         stopPhoneBridgeIfIdle();
+        syncRelayConfigToA11y();
         pairingBar.setVisibility(View.GONE);
         videoContainer.setVisibility(View.GONE);
         controls.setVisibility(View.GONE);
@@ -1497,7 +1531,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
         @android.webkit.JavascriptInterface
         public boolean isAccessibilityRunning() {
-            return AutoControlService.isEnabled();
+            return A11yIpcClient.isEnabled(OmniActivity.this);
         }
 
         @android.webkit.JavascriptInterface
@@ -1588,8 +1622,44 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                 if (baseUrl != null && !baseUrl.isEmpty()) {
                     OmniPairing.save(OmniActivity.this, baseUrl, cleanToken, cleanCode, "Android phone");
                 }
+                syncRelayConfigToA11y();
                 startPhoneBridge();
             });
+        }
+
+        @android.webkit.JavascriptInterface
+        public void updateEndpoints(final String endpointsJson) {
+            if (endpointsJson == null || endpointsJson.trim().isEmpty()) return;
+            try {
+                java.util.List<String> incoming = new java.util.ArrayList<>();
+                String trimmed = endpointsJson.trim();
+                if (trimmed.startsWith("[")) {
+                    org.json.JSONArray arr = new org.json.JSONArray(trimmed);
+                    for (int i = 0; i < arr.length(); i++) {
+                        String u = arr.optString(i, "");
+                        if (!u.isEmpty() && !"null".equals(u)) incoming.add(u);
+                    }
+                } else {
+                    JSONObject obj = new JSONObject(trimmed);
+                    String tunnel = obj.optString("tunnel", "");
+                    if (!tunnel.isEmpty() && !"null".equals(tunnel)) incoming.add(tunnel);
+                    String lan = obj.optString("lan", "");
+                    if (!lan.isEmpty() && !"null".equals(lan)) incoming.add(lan);
+                    org.json.JSONArray extraLans = obj.optJSONArray("extraLans");
+                    if (extraLans != null) {
+                        for (int i = 0; i < extraLans.length(); i++) {
+                            String u = extraLans.optString(i, "");
+                            if (!u.isEmpty() && !"null".equals(u)) incoming.add(u);
+                        }
+                    }
+                }
+                if (!incoming.isEmpty()) {
+                    OmniPairing.mergeAlternateBases(OmniActivity.this, incoming);
+                    syncRelayConfigToA11y();
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "updateEndpoints parse failed", t);
+            }
         }
 
         @android.webkit.JavascriptInterface
@@ -1622,9 +1692,9 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                     updatePhoneBridgeLiveVoice(false, "");
                 }
                 if (!activityResumed && (active || webLiveConnecting)) {
-                    AutoControlService.updateVoiceOverlayLevels((float) userLevel, (float) aiLevel, muted);
+                    A11yIpcClient.updateVoiceOverlayLevels(OmniActivity.this, (float) userLevel, (float) aiLevel, muted);
                 } else if (!active && !webLiveConnecting) {
-                    AutoControlService.hideVoiceOverlay();
+                    A11yIpcClient.hideVoiceOverlay(OmniActivity.this);
                 }
                 updateVoiceOrb((float) userLevel, (float) aiLevel, active, muted);
             });
@@ -1649,15 +1719,15 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                         updatePhoneBridgeLiveVoice(true, webLiveCaption);
                     }
                     if (!activityResumed) {
-                        AutoControlService.showVoiceOverlay(
-                                voiceOverlayCallbacks,
+                        A11yIpcClient.showVoiceOverlay(
+                                OmniActivity.this,
                                 webLiveTarget,
                                 webLiveCaption,
                                 connecting && !active,
                                 aiMuted);
                     }
                 } else {
-                    AutoControlService.hideVoiceOverlay();
+                    A11yIpcClient.hideVoiceOverlay(OmniActivity.this);
                     if (bridgeLiveVoiceActive) {
                         updatePhoneBridgeLiveVoice(false, "");
                     }
@@ -1674,10 +1744,11 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             runOnUiThread(() -> {
                 String cleanTarget = "pc".equalsIgnoreCase(targetName) ? "pc" : "phone";
                 if (model != null && !model.trim().isEmpty()) {
-                    AutoControlService.updateOverlayModel(model.trim());
+                    A11yIpcClient.updateOverlayModel(OmniActivity.this, model.trim());
                 }
                 if (caption != null && !caption.trim().isEmpty()) {
-                    AutoControlService.updateExecutionOverlay(
+                    A11yIpcClient.updateExecutionOverlay(
+                            OmniActivity.this,
                             cleanTarget,
                             caption.trim(),
                             running,
@@ -1689,7 +1760,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
         @android.webkit.JavascriptInterface
         public boolean returnToApp() {
-            return AutoControlService.returnToOmniApp(OmniActivity.this);
+            return A11yIpcClient.returnToApp(OmniActivity.this);
         }
 
         @android.webkit.JavascriptInterface
@@ -1914,13 +1985,13 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             }
             String safeMethod = method == null || method.isEmpty() ? "GET" : method.toUpperCase(java.util.Locale.US);
             try {
-                // Execute directly in-process against AutoControlService — zero HTTP port or FGS needed.
-                JSONObject resp = LocalPhoneControlDispatcher.dispatch(
+                // Execute against dedicated :a11y process over Binder IPC.
+                JSONObject resp = A11yIpcClient.dispatch(
                         getApplicationContext(),
                         safeMethod,
                         safePath,
                         body,
-                        PhoneBridgeService.isRelayWsConnected());
+                        PhoneBridgeService.isRelayWsConnected(getApplicationContext()));
                 int status = resp.optInt("status", resp.optBoolean("ok", true) ? 200 : 400);
                 JSONObject envelope = new JSONObject();
                 envelope.put("status", status);
@@ -1963,7 +2034,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
                 + "<button class='primary' onclick='window.OmniPhoneLiveNative&&window.OmniPhoneLiveNative.reconnectSession()'>"
                 + (busy ? "Refreshing…" : "Retry Connection") + "</button>"
                 + (hasBundledStandaloneWeb()
-                    ? "<button class='sec' onclick='window.OmniPhoneLiveNative&&window.OmniPhoneLiveNative.openStandaloneMode()'>Use Phone Without PC</button>"
+                    ? "<button class='sec' onclick='window.OmniPhoneLiveNative&&window.OmniPhoneLiveNative.openStandaloneMode()'>Use Phone Only</button>"
                     : "")
                 + "<button class='sec' onclick='window.OmniPhoneLiveNative&&window.OmniPhoneLiveNative.openPairing()'>"
                 + "Pair / Scan QR</button></div></body></html>";
@@ -2561,7 +2632,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         stopListening();
         stopNativeMicCapture();
         evalWebLive("window.OmniPhoneLive && window.OmniPhoneLive.stop()");
-        AutoControlService.hideVoiceOverlay();
+        A11yIpcClient.hideVoiceOverlay(this);
         if (bridgeLiveVoiceActive) {
             updatePhoneBridgeLiveVoice(false, "");
         }
@@ -2579,8 +2650,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         webLiveSessionActive = false;
         webLiveConnecting = false;
         resumeHandsFreeMic = false;
-        AutoControlService.cancelActiveGesture();
-        AutoControlService.hideVoiceOverlay();
+        A11yIpcClient.cancelActiveGesture(this);
+        A11yIpcClient.hideVoiceOverlay(this);
         stopNativeMicCapture();
         evalWebLive("window.OmniPhoneLive && window.OmniPhoneLive.stop()");
         PhoneBridgeService.requestRemoteAbortStatic(getApplicationContext(), hardStop);
@@ -3113,7 +3184,10 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             activityResumed = true;
         sActivityResumed = true;
-        AutoControlService.hideVoiceOverlay();
+        A11yIpcClient.setActivityResumed(this, true);
+        A11yIpcClient.hideVoiceOverlay(this);
+        syncRelayConfigToA11y();
+        registerUiNetworkCallback();
         ensurePhoneControl();
         maybeRequestBatteryOptimizationExemption();
         if (webLiveSessionActive || webLiveConnecting) {
@@ -3160,6 +3234,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             activityResumed = false;
         sActivityResumed = false;
+        A11yIpcClient.setActivityResumed(this, false);
+        unregisterUiNetworkCallback();
         onceListenStartedForSession = false;
         skipOnceListen = false;
         explicitListenLaunch = false;
@@ -3178,8 +3254,8 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             if (voiceOrb != null) {
                 voiceOrb.setVisibility(View.GONE);
             }
-            AutoControlService.showVoiceOverlay(
-                    voiceOverlayCallbacks,
+            A11yIpcClient.showVoiceOverlay(
+                    this,
                     webLiveTarget,
                     webLiveCaption,
                     webLiveConnecting && !webLiveSessionActive,
@@ -3188,7 +3264,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             // Idle standby: pause hands-free mic while backgrounded so no mic stays hot when unused
             resumeHandsFreeMic = nativeMicRunning;
             stopNativeMicCapture();
-            AutoControlService.hideVoiceOverlay();
+            A11yIpcClient.hideVoiceOverlay(this);
             if (voiceOrb != null) {
                 voiceOrb.setVisibility(View.GONE);
             }
@@ -3308,7 +3384,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             phoneControlBar.setVisibility(View.GONE);
             return;
         }
-        boolean running = AutoControlService.isEnabled();
+        boolean running = A11yIpcClient.isEnabled(this);
         boolean listed = BridgePrefs.accessibilityEnabled(this);
         if (phoneControlText != null) {
             phoneControlText.setText(listed && !running
@@ -3339,14 +3415,71 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         }
     }
 
+    private void syncRelayConfigToA11y() {
+        try {
+            boolean autoConnect = OmniPairing.shouldAutoConnectPc(this) && !standaloneMode;
+            String curBase = baseUrl != null ? baseUrl : OmniPairing.base(this);
+            String curToken = token != null ? token : OmniPairing.token(this);
+            java.util.List<String> alts = OmniPairing.orderedSavedBases(this, curBase);
+            A11yIpcClient.syncRelayConfig(this, autoConnect, curBase, curToken, alts);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void registerUiNetworkCallback() {
+        if (uiNetworkCallback != null) return;
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            networkCallbackPrimed = false;
+            uiNetworkCallback = new android.net.ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(android.net.Network network) {
+                    if (!networkCallbackPrimed) {
+                        networkCallbackPrimed = true;
+                        return;
+                    }
+                    handler.removeCallbacks(networkReconnectRunnable);
+                    handler.postDelayed(networkReconnectRunnable, 900L);
+                }
+
+                @Override
+                public void onLost(android.net.Network network) {
+                    if (!networkCallbackPrimed) return;
+                    handler.removeCallbacks(networkReconnectRunnable);
+                    handler.postDelayed(networkReconnectRunnable, 900L);
+                }
+            };
+            cm.registerDefaultNetworkCallback(uiNetworkCallback);
+        } catch (Throwable t) {
+            Log.w(TAG, "UI NetworkCallback registration failed", t);
+        }
+    }
+
+    private void unregisterUiNetworkCallback() {
+        handler.removeCallbacks(networkReconnectRunnable);
+        if (uiNetworkCallback == null) return;
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm != null) cm.unregisterNetworkCallback(uiNetworkCallback);
+        } catch (Throwable ignored) {
+        }
+        uiNetworkCallback = null;
+        networkCallbackPrimed = false;
+    }
+
     @Override
     protected void onDestroy() {
         cancelMountWatchdogs();
+        unregisterUiNetworkCallback();
+        try { unregisterReceiver(a11yEventReceiver); } catch (Throwable ignored) { }
         if (activeInstance.get() == this) {
             activeInstance = new java.lang.ref.WeakReference<>(null);
         }
-        AutoControlService.detachActivityCallbacks();
-        AutoControlService.hideVoiceOverlay();
+        A11yIpcClient.setActivityResumed(this, false);
+        A11yIpcClient.hideVoiceOverlay(this);
         if (bridgeLiveVoiceActive || standaloneMode) {
             updatePhoneBridgeLiveVoice(false, "");
         }

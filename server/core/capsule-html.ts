@@ -65,10 +65,10 @@ export function buildFloatingPillHtml(): string {
     flex-direction: column-reverse;
     justify-content: flex-start;
   }
-  /* Ultra-small 36px-tall single-row micro-capsule */
+  /* Ultra-small 40px-tall single-row direct-chat micro-capsule */
   .micro-bar {
     width: 100%;
-    height: 36px;
+    height: 40px;
     border-radius: 9999px;
     background: var(--surface);
     border: 1px solid var(--border);
@@ -76,9 +76,8 @@ export function buildFloatingPillHtml(): string {
     backdrop-filter: blur(18px);
     display: flex;
     align-items: center;
-    gap: 7px;
-    padding: 0 6px 0 10px;
-    -webkit-app-region: drag;
+    gap: 6px;
+    padding: 0 6px 0 9px;
     transition: border-color 160ms ease, box-shadow 180ms ease;
   }
   .micro-bar.busy {
@@ -87,6 +86,22 @@ export function buildFloatingPillHtml(): string {
   }
   .micro-bar.error {
     border-color: rgba(225, 29, 72, 0.48);
+  }
+  .drag-zone {
+    -webkit-app-region: drag;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 100%;
+    padding-right: 2px;
+    cursor: grab;
+    flex-shrink: 0;
+  }
+  .grip {
+    color: var(--text-muted);
+    opacity: 0.5;
+    display: inline-flex;
+    align-items: center;
   }
   .kinetic {
     width: 14px;
@@ -139,14 +154,42 @@ export function buildFloatingPillHtml(): string {
     from { opacity: 0; transform: translateY(3px); }
     to { opacity: 1; transform: translateY(0); }
   }
-  .ticker-wrap {
+  .inline-chat {
+    position: relative;
     flex: 1;
     min-width: 0;
+    height: 100%;
     display: flex;
+    align-items: center;
+    -webkit-app-region: no-drag;
+  }
+  .inline-input {
+    width: 100%;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 450;
+    font-family: inherit;
+    padding: 4px 2px;
+    user-select: text;
+    -webkit-app-region: no-drag;
+  }
+  .inline-input::placeholder { color: var(--text-muted); }
+  .inline-input.masked { opacity: 0; position: absolute; inset: 0; }
+  .live-overlay {
+    flex: 1;
+    min-width: 0;
+    display: none;
     align-items: center;
     gap: 5px;
     overflow: hidden;
+    cursor: text;
+    padding: 4px 2px;
   }
+  .live-overlay.show { display: flex; }
   .ticker {
     flex: 1;
     min-width: 0;
@@ -163,6 +206,32 @@ export function buildFloatingPillHtml(): string {
     font-variant-numeric: tabular-nums;
     color: var(--text-muted);
     flex-shrink: 0;
+  }
+  .micro-btn.send { background: var(--accent-bg); color: var(--accent-text); }
+  .micro-btn.send:hover { opacity: 0.9; background: var(--accent-bg); color: var(--accent-text); }
+  .reply-bar {
+    display: none;
+    width: 100%;
+    border-radius: 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(18px);
+    padding: 8px 10px;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .reply-bar.open { display: flex; }
+  .reply-text {
+    flex: 1;
+    min-width: 0;
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--text);
+    max-height: 62px;
+    overflow-y: auto;
+    user-select: text;
+    word-break: break-word;
   }
   .micro-actions {
     -webkit-app-region: no-drag;
@@ -344,24 +413,39 @@ export function buildFloatingPillHtml(): string {
 <body>
 <div id="wrap">
   <div class="micro-bar" id="voiceBox" data-testid="electron-voice-chat-box">
-    <div class="kinetic" id="kineticIcon">
-      <span class="dot" id="statusDot"></span>
+    <div class="drag-zone" title="Drag capsule">
+      <span class="grip" aria-hidden="true">
+        <svg width="8" height="12" viewBox="0 0 8 12" fill="currentColor"><circle cx="2" cy="2" r="1"/><circle cx="6" cy="2" r="1"/><circle cx="2" cy="6" r="1"/><circle cx="6" cy="6" r="1"/><circle cx="2" cy="10" r="1"/><circle cx="6" cy="10" r="1"/></svg>
+      </span>
+      <div class="kinetic" id="kineticIcon">
+        <span class="dot" id="statusDot"></span>
+      </div>
     </div>
-    <div class="ticker-wrap" id="activityStream" data-testid="voice-box-activity-stream">
-      <span class="ticker" id="tickerText">Ready</span>
-      <span class="dur" id="tickerDur"></span>
+    <div class="inline-chat" id="activityStream" data-testid="voice-box-activity-stream">
+      <div class="live-overlay" id="liveOverlay" title="Click to type a message">
+        <span class="ticker" id="tickerText"></span>
+        <span class="dur" id="tickerDur"></span>
+      </div>
+      <input id="promptInput" class="inline-input" type="text" placeholder="Ask OmniDesk…" autocomplete="off" />
     </div>
     <div class="micro-actions">
-      <button class="micro-btn" id="primaryBtn" title="Voice / Stop">
+      <button class="micro-btn" id="primaryBtn" title="Voice / Send / Stop">
         <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
       </button>
-      <button class="micro-btn" id="drawerBtn" title="Chat & Controls">
+      <button class="micro-btn" id="drawerBtn" title="Activity & Controls">
         <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="m6 9 6 6 6-6"/></svg>
       </button>
       <button class="micro-btn" id="expandBtn" title="Open full console">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
       </button>
     </div>
+  </div>
+
+  <div class="reply-bar" id="replyBar">
+    <div class="reply-text" id="replyText"></div>
+    <button class="micro-btn" id="replyCloseBtn" title="Dismiss reply">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </button>
   </div>
 
   <div class="popover" id="mainPopover">
@@ -387,13 +471,6 @@ export function buildFloatingPillHtml(): string {
     </div>
 
     <div class="pop-body" id="popBody"></div>
-
-    <div class="composer">
-      <input id="promptInput" class="prompt-input" type="text" placeholder="Ask OmniDesk…" autocomplete="off" />
-      <button class="send-btn" id="sendBtn" title="Send" disabled>
-        <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
-      </button>
-    </div>
   </div>
 </div>
 
@@ -415,7 +492,10 @@ export function buildFloatingPillHtml(): string {
     recentMessages: [],
     providers: null
   };
-  var openMode = 'none'; // 'none' | 'prompt' | 'models' | 'actions'
+  var openMode = 'none'; // 'none' | 'reply' | 'prompt' | 'models' | 'actions'
+  var awaitingReplyFromCapsule = false;
+  var lastAssistantMsgId = '';
+  var inputFocused = false;
   var liveVoiceState = { voice: false, voicePending: false, outputMuted: false, screen: false, setup: null };
   var controlChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('omni-desktop-controls') : null;
   var theme = localStorage.getItem('omnidesk_theme') === 'dark' ? 'dark' : 'light';
@@ -442,16 +522,19 @@ export function buildFloatingPillHtml(): string {
   var wrapEl = document.getElementById('wrap');
   var voiceBox = document.getElementById('voiceBox');
   var kineticIcon = document.getElementById('kineticIcon');
+  var liveOverlay = document.getElementById('liveOverlay');
   var tickerText = document.getElementById('tickerText');
   var tickerDur = document.getElementById('tickerDur');
   var primaryBtn = document.getElementById('primaryBtn');
   var drawerBtn = document.getElementById('drawerBtn');
   var mainPopover = document.getElementById('mainPopover');
+  var replyBar = document.getElementById('replyBar');
+  var replyText = document.getElementById('replyText');
+  var replyCloseBtn = document.getElementById('replyCloseBtn');
   var popBody = document.getElementById('popBody');
   var modelLabel = document.getElementById('modelLabel');
   var targetBtn = document.getElementById('targetBtn');
   var promptInput = document.getElementById('promptInput');
-  var sendBtn = document.getElementById('sendBtn');
 
   function applyTheme() {
     document.documentElement.setAttribute('data-theme', theme);
@@ -464,15 +547,15 @@ export function buildFloatingPillHtml(): string {
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
-  function setPanel(next) {
-    openMode = openMode === next ? 'none' : next;
-    mainPopover.classList.toggle('open', openMode !== 'none');
+  function setPanel(next, force) {
+    openMode = (!force && openMode === next) ? 'none' : next;
+    mainPopover.classList.toggle('open', openMode === 'prompt' || openMode === 'models' || openMode === 'actions');
+    replyBar.classList.toggle('open', openMode === 'reply');
     if (window.omnideskPill && typeof window.omnideskPill.setExpanded === 'function') {
       window.omnideskPill.setExpanded(openMode);
     }
-    renderBody();
-    if (openMode === 'prompt') {
-      setTimeout(function() { promptInput.focus(); }, 30);
+    if (openMode === 'prompt' || openMode === 'models' || openMode === 'actions') {
+      renderBody();
     }
   }
 
@@ -641,52 +724,89 @@ export function buildFloatingPillHtml(): string {
       kineticIcon.innerHTML = '<span class="dot"></span>';
     }
 
-    // Real-time ticker caption
-    var caption = runningModel;
+    // Real-time ticker caption only while actively busy, listening, or stopped
+    var caption = '';
     var dur = '';
     if (state.hardStopped) {
       caption = 'Stopped';
     } else if (voicePending) {
       caption = 'Connecting…';
     } else if (voiceActive) {
-      caption = latestStep && latestStep.status === 'running' ? (latestStep.label || latestStep.toolName) : 'Listening…';
-    } else if (latestStep && (busy || latestStep.status === 'running' || latestStep.status === 'error' || latestStep.status === 'completed')) {
-      caption = latestStep.label || latestStep.toolName;
-      dur = formatDur(latestStep.durationMs);
-    } else if (state.taskSummary) {
-      caption = state.taskSummary;
+      caption = (runningStep && runningStep.toolName !== 'model_fallback')
+        ? (runningStep.label || runningStep.toolName)
+        : 'Listening…';
+    } else if (busy) {
+      caption = (runningStep && runningStep.toolName !== 'model_fallback')
+        ? (runningStep.label || runningStep.toolName)
+        : 'Working…';
+      dur = runningStep ? formatDur(runningStep.durationMs) : '';
     }
-    if (tickerText.textContent !== caption) {
+
+    var hasDraft = Boolean(promptInput.value.trim());
+    var showOverlay = Boolean(caption) && !inputFocused && !hasDraft;
+    liveOverlay.classList.toggle('show', showOverlay);
+    promptInput.classList.toggle('masked', showOverlay);
+    if (showOverlay && tickerText.textContent !== caption) {
       tickerText.textContent = caption;
     }
-    tickerDur.textContent = dur;
+    tickerDur.textContent = showOverlay ? dur : '';
 
-    // Primary button: Stop when busy, Live Voice toggle otherwise
+    // Check for a fresh assistant reply after a direct capsule chat send
+    var msgs = Array.isArray(state.recentMessages) ? state.recentMessages : [];
+    var latestAsst = null;
+    for (var j = msgs.length - 1; j >= 0; j--) {
+      if (msgs[j] && msgs[j].role === 'assistant' && msgs[j].text) {
+        latestAsst = msgs[j];
+        break;
+      }
+    }
+    if (latestAsst && latestAsst.id && latestAsst.id !== lastAssistantMsgId) {
+      lastAssistantMsgId = latestAsst.id;
+      if (awaitingReplyFromCapsule && !busy) {
+        awaitingReplyFromCapsule = false;
+        replyText.textContent = latestAsst.text;
+        if (openMode === 'none') {
+          setPanel('reply', true);
+        }
+      }
+    } else if (awaitingReplyFromCapsule && !busy && latestAsst && latestAsst.text && openMode === 'none') {
+      awaitingReplyFromCapsule = false;
+      replyText.textContent = latestAsst.text;
+      setPanel('reply', true);
+    }
+
+    // Primary button: Stop when busy, Send when typing, Live Voice otherwise
     if (busy) {
       primaryBtn.className = 'micro-btn stop';
       primaryBtn.title = 'Stop active task';
       primaryBtn.innerHTML = '<svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>';
+    } else if (hasDraft) {
+      primaryBtn.className = 'micro-btn send';
+      primaryBtn.title = 'Send message';
+      primaryBtn.innerHTML = '<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>';
     } else {
       primaryBtn.className = 'micro-btn' + (voiceActive || voicePending ? ' listening' : '');
       primaryBtn.title = voiceActive ? 'Stop Live Voice' : 'Toggle Live Voice';
       primaryBtn.innerHTML = '<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
     }
 
-    sendBtn.disabled = !promptInput.value.trim();
-    if (openMode !== 'none') renderBody();
+    if (openMode === 'prompt' || openMode === 'models' || openMode === 'actions') renderBody();
   }
 
   function sendPrompt() {
     var text = promptInput.value.trim();
     if (!text) return;
     promptInput.value = '';
-    setPanel('none');
+    awaitingReplyFromCapsule = true;
+    if (openMode === 'reply') setPanel('none', true);
     render({ chatBusy: true, taskPhase: 'running' });
     fetch(API + '/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ prompt: text })
-    }).catch(function() {});
+    }).catch(function() {
+      awaitingReplyFromCapsule = false;
+    });
   }
 
   function toggleLiveVoice() {
@@ -703,15 +823,26 @@ export function buildFloatingPillHtml(): string {
     var busy = Boolean(state.isInAction || state.chatBusy || state.overlayState !== 'idle');
     if (busy) {
       fetch(API + '/api/arbiter/abort', { method: 'POST' }).catch(function() {});
+    } else if (promptInput.value.trim()) {
+      sendPrompt();
     } else {
       toggleLiveVoice();
     }
+  });
+  liveOverlay.addEventListener('click', function() {
+    inputFocused = true;
+    render(state);
+    setTimeout(function() { promptInput.focus(); }, 10);
+  });
+  replyCloseBtn.addEventListener('click', function() {
+    awaitingReplyFromCapsule = false;
+    setPanel('none', true);
   });
   drawerBtn.addEventListener('click', function() { setPanel('prompt'); });
   document.getElementById('modelBtn').addEventListener('click', function() { setPanel('models'); });
   document.getElementById('controlsBtn').addEventListener('click', function() { setPanel('actions'); });
   document.getElementById('floatEmptyBtn').addEventListener('click', function() {
-    setPanel('none');
+    setPanel('none', true);
     if (window.omnideskPill && window.omnideskPill.autoFloat) window.omnideskPill.autoFloat();
   });
   document.getElementById('expandBtn').addEventListener('click', function() {
@@ -730,14 +861,26 @@ export function buildFloatingPillHtml(): string {
     }).catch(function() {});
     render({ targetDevice: next });
   });
-  promptInput.addEventListener('input', function() { sendBtn.disabled = !promptInput.value.trim(); });
+  promptInput.addEventListener('focus', function() {
+    inputFocused = true;
+    render(state);
+  });
+  promptInput.addEventListener('blur', function() {
+    inputFocused = false;
+    render(state);
+  });
+  promptInput.addEventListener('input', function() {
+    if (openMode === 'reply' && promptInput.value.trim()) {
+      setPanel('none', true);
+    }
+    render(state);
+  });
   promptInput.addEventListener('keydown', function(e) {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       sendPrompt();
     }
   });
-  sendBtn.addEventListener('click', sendPrompt);
 
   window.__setPillState = render;
   window.__setExpandDirection = function(dir) {
