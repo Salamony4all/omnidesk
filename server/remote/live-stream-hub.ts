@@ -29,6 +29,11 @@ import {
   normalizeControlTarget,
 } from '../../shared/phone-control-guard.ts';
 import { setPhoneBridgeRelay } from './phone-bridge-registry.ts';
+import {
+  buildRemoteModelSyncPayload,
+  buildRemoteSettingsSyncPayload,
+  REMOTE_REALTIME_FORWARDED_EVENT_SET,
+} from '../../shared/remote-sync.ts';
 
 interface LiveRemoteClient {
   ws: WebSocket;
@@ -152,28 +157,10 @@ export class RemoteLiveStreamHub {
       this.syncLoopState();
     };
 
-    const forwardedEvents = new Set([
-      'arbiter',
-      'message',
-      'actions',
-      'action_event',
-      'vision_stats',
-      'screen_annotations',
-      'ai_cursor',
-      'control_target',
-      'android_bridge',
-      'phone_control',
-      'task_lifecycle',
-    ]);
-
     this.onRuntimeSse = ({ type, data }) => {
       if (type === 'settings' && data && typeof data === 'object') {
-        const s = data as {
-          noVision?: boolean;
-          customAutomations?: unknown;
-          voice?: { liveAutoDelegate?: unknown };
-        };
-        if (s.noVision) {
+        const synced = buildRemoteSettingsSyncPayload(data);
+        if (synced.noVision) {
           for (const client of Array.from(this.clients)) {
             if (client.rtcPeerId) {
               this.stopClientRtcPeer(client, 'no_vision');
@@ -188,11 +175,7 @@ export class RemoteLiveStreamHub {
           const payload = JSON.stringify({
             type: 'event',
             event: 'remote_settings',
-            data: {
-              noVision: Boolean(s.noVision),
-              customAutomations: Array.isArray(s.customAutomations) ? s.customAutomations : [],
-              liveAutoDelegate: Boolean(s.voice?.liveAutoDelegate),
-            },
+            data: synced,
           });
           for (const client of this.clients) {
             if (client.ws.readyState === WebSocket.OPEN) {
@@ -207,14 +190,10 @@ export class RemoteLiveStreamHub {
         return;
       }
       if (type === 'providers' && data && typeof data === 'object' && this.clients.size > 0) {
-        const pub = data as { activeModel?: unknown; activeProvider?: unknown };
         const payload = JSON.stringify({
           type: 'event',
           event: 'model',
-          data: {
-            activeModel: typeof pub.activeModel === 'string' ? pub.activeModel : '',
-            activeProvider: typeof pub.activeProvider === 'string' ? pub.activeProvider : '',
-          },
+          data: buildRemoteModelSyncPayload(data),
         });
         for (const client of this.clients) {
           if (client.ws.readyState === WebSocket.OPEN) {
@@ -227,7 +206,7 @@ export class RemoteLiveStreamHub {
         }
         return;
       }
-      if (!forwardedEvents.has(type) || this.clients.size === 0) return;
+      if (!REMOTE_REALTIME_FORWARDED_EVENT_SET.has(type) || this.clients.size === 0) return;
       if (type === 'ai_cursor' || type === 'actions' || type === 'screen_annotations') {
         this.boostImpulse();
       }

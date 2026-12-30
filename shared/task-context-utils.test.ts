@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   detectRequestedNonChromeBrowser,
+  formatFreshLiveTurnPrompt,
   isFollowUpPrompt,
   isPoisonedErrorMessage,
   isPureConversationalPrompt,
   isSafetyBlockError,
   sanitizeHistoryForModel,
   selectTaskHistory,
+  shouldSeedLiveHistory,
 } from './task-context-utils.ts';
 
 test('isPureConversationalPrompt matches greetings and meta-questions without triggering on PC/Phone actions', () => {
@@ -179,5 +181,51 @@ test('sanitizeHistoryForModel scrubs BROWSER_MISMATCH, HTTP 429, and timeout err
   assert.deepEqual(cleaned, [
     { role: 'user', text: 'Open Brave' },
     { role: 'assistant', text: 'Opened Brave.' },
+  ]);
+});
+
+test('shouldSeedLiveHistory isolates by default and when freshSessionPerTask is true', () => {
+  assert.equal(shouldSeedLiveHistory({}), false);
+  assert.equal(shouldSeedLiveHistory({ liveHistorySeeding: true, freshSessionPerTask: true }), false);
+  assert.equal(shouldSeedLiveHistory({ liveHistorySeeding: false, freshSessionPerTask: false }), false);
+  assert.equal(shouldSeedLiveHistory({ liveHistorySeeding: true, freshSessionPerTask: false }), true);
+  assert.equal(shouldSeedLiveHistory({ freshSessionPerTask: false }), true);
+  assert.equal(shouldSeedLiveHistory({ liveHistorySeeding: true }), true);
+});
+
+test('formatFreshLiveTurnPrompt isolates fresh independent turns while preserving follow-ups verbatim', () => {
+  const fresh = formatFreshLiveTurnPrompt('Open Calculator', true);
+  assert.match(fresh, /NEW INDEPENDENT REQUEST/i);
+  assert.match(fresh, /Open Calculator$/);
+  assert.equal(formatFreshLiveTurnPrompt('Play it on my phone', false), 'Play it on my phone');
+});
+
+test('Arabic greetings stay isolated and Arabic follow-ups keep concise context', () => {
+  const history = [
+    { role: 'user' as const, text: 'افتح يوتيوب' },
+    { role: 'assistant' as const, text: 'تم فتح يوتيوب.' },
+    { role: 'user' as const, text: 'شغل موسيقى' },
+    { role: 'assistant' as const, text: 'Stopped' },
+  ];
+
+  const greeting = selectTaskHistory({
+    history,
+    memoryBlock: '',
+    prompt: 'مرحبا',
+    freshSessionPerTask: true,
+  });
+  assert.equal(greeting.isolated, true);
+  assert.deepEqual(greeting.history, []);
+
+  const followUp = selectTaskHistory({
+    history,
+    memoryBlock: '',
+    prompt: 'حاول مجددا',
+    freshSessionPerTask: true,
+  });
+  assert.equal(followUp.isolated, false);
+  assert.deepEqual(followUp.history, [
+    { role: 'user', text: 'افتح يوتيوب' },
+    { role: 'assistant', text: 'تم فتح يوتيوب.' },
   ]);
 });

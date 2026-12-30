@@ -38,6 +38,11 @@ import { OMNIDESK_APP_DEFAULT_VERSION } from '../../shared/version.ts';
 import { isVisionDisabled } from '../core/safety.ts';
 import { AdaptiveFrameGate } from './frame-diff-gate.ts';
 import { formatLiveQuotaErrorMessage, isLiveQuotaError } from '../../shared/live-quota.ts';
+import {
+  formatFreshLiveTurnPrompt,
+  sanitizeHistoryForModel,
+  shouldSeedLiveHistory,
+} from '../../shared/task-context-utils.ts';
 
 const SILENT_KEEPALIVE_PCM16 = createSilentPcm16Base64(1600);
 const MEDIA_KEEPALIVE_CHECK_MS = 25_000;
@@ -52,12 +57,14 @@ export interface LiveTextTurnParams {
   snapshotDataUrl?: string;
   screenContextText?: string;
   lockedTarget?: 'pc' | 'phone';
+  freshTaskBoundary?: boolean;
   signal?: AbortSignal;
 }
 
 export interface ActiveLiveSessionHandle {
   isScreenStreaming: () => boolean;
   runTextTurn: (params: LiveTextTurnParams) => Promise<{ text: string; toolsExecuted: number }>;
+  resetForFreshContext?: (reason: string) => void;
 }
 
 const activeLiveSessions = new WeakMap<OmniDeskRuntime, Set<ActiveLiveSessionHandle>>();
@@ -65,6 +72,21 @@ const activeLiveSessions = new WeakMap<OmniDeskRuntime, Set<ActiveLiveSessionHan
 export function hasActiveLiveSession(runtime: OmniDeskRuntime): boolean {
   const set = activeLiveSessions.get(runtime);
   return Boolean(set && set.size > 0);
+}
+
+export function resetActiveLiveSessions(runtime: OmniDeskRuntime, reason: string): number {
+  const set = activeLiveSessions.get(runtime);
+  if (!set || set.size === 0) return 0;
+  let count = 0;
+  for (const handle of Array.from(set)) {
+    try {
+      handle.resetForFreshContext?.(reason);
+      count += 1;
+    } catch {
+      // Ignore cleanup errors on closing sockets
+    }
+  }
+  return count;
 }
 
 export async function runActiveLiveTextTurn(
@@ -1253,8 +1275,18 @@ export async function attachLiveVoiceSession(
   const historySeedingEnabled = curBridgeSettings?.voice?.liveHistorySeeding !== false;
   let seededSessionCtx: { history: Array<{ role: 'user' | 'assistant'; text: string }>; memoryBlock: string } | undefined;
   if (options?.silentChatTurn) {
-    seededSessionCtx = options.silentChatTurn.seededContext;
-  } else if (historySeedingEnabled && curBridgeSettings?.freshSessionPerTask !== true) {
+    seededSessionCtx = options.silentChatTurn.seededContext
+      ? {
+          history: sanitizeHistoryForModel(options.silentChatTurn.seededContext.history ?? []),
+          memoryBlock: options.silentChatTurn.seededContext.memoryBlock ?? '',
+        }
+      : undefined;
+  } else if (
+    shouldSeedLiveHistory({
+      liveHistorySeeding: curBridgeSettings?.voice?.liveHistorySeeding,
+      freshSessionPerTask: curBridgeSettings?.freshSessionPerTask,
+    })
+  ) {
     try {
       const ctx = runtime.sessionStore?.prepareModelContext?.({
         autoCompact: false,
@@ -1262,7 +1294,7 @@ export async function attachLiveVoiceSession(
       });
       if (ctx) {
         seededSessionCtx = {
-          history: (ctx.history ?? []).slice(-4),
+          history: sanitizeHistoryForModel(ctx.history ?? []).slice(-4),
           memoryBlock: ctx.memoryBlock ?? '',
         };
       }
@@ -2870,6 +2902,13 @@ export async function attachLiveVoiceSession(
     if (!isSilentChat) {
       activeHandle = {
         isScreenStreaming: () => screenStreaming,
+        resetForFreshContext: (reason: string) => {
+          lastUserTranscript = '';
+          transcript = '';
+          speaker = null;
+          resetEscalationState();
+          cleanup(reason);
+        },
         runTextTurn: (params: LiveTextTurnParams) => {
           if (closed || !geminiSession) {
             return Promise.reject(new Error('Live session is no longer connected.'));
@@ -2912,9 +2951,13 @@ export async function attachLiveVoiceSession(
             }
           }
 
+          const isolatedPrompt = formatFreshLiveTurnPrompt(
+            cleanPrompt,
+            Boolean(params.freshTaskBoundary),
+          );
           const effectivePrompt = params.screenContextText
-            ? `${params.screenContextText}\n\nUser request: ${cleanPrompt}`
-            : cleanPrompt;
+            ? `${params.screenContextText}\n\nUser request: ${isolatedPrompt}`
+            : isolatedPrompt;
 
           const activeSession = geminiSession;
           return new Promise<{ text: string; toolsExecuted: number }>((resolve, reject) => {

@@ -1,5 +1,50 @@
 {
-  "enabled": false,
+  "enabled": true,
   "selectedHost": "",
-  "sessions": []
+  "sessions": [
+    {
+      "id": "dev_3d4dac6005a6",
+      "tokenHash": "d72a689c229577f3d3f9c234575f14b4b1975fbd815bef63d8649dd6abf399e9",
+      "sessionCode": "8AZU-S6QE",
+      "sessionCodeHash": "0cc0c7fe8eb96a752d08839e424c85471eb67fba39f1c31b7faf49c8b467ba95",
+      "label": "Linux Browser",
+      "userAgentSummary": "Linux Browser",
+      "pairedAt": "2026-12-30T15:01:22.145Z",
+      "lastSeenAt": "2026-12-30T15:01:22.145Z",
+      "remoteIp": "127.0.0.1"
+    },
+    {
+      "id": "dev_48cdd5e9cb9f",
+      "tokenHash": "fe0396be9a6c78a8aa28c932898386173b510dfc1b5c7766f06abd543878e04d",
+      "sessionCode": "WVS7-62JM",
+      "sessionCodeHash": "d83938b0418f1e4395a8ed966e22d19d6c475cdee0bed6143d365f2a8fe5a872",
+      "label": "Linux Browser",
+      "userAgentSummary": "Linux Browser",
+      "pairedAt": "2026-12-30T15:01:58.920Z",
+      "lastSeenAt": "2026-12-30T15:01:58.920Z",
+      "remoteIp": "127.0.0.1"
+    },
+    {
+      "id": "dev_13398fdd8ea9",
+      "tokenHash": "e444c0d5ed1142efe7760086498e552363ed33cc250d0f4ff9fc38e15f889ca1",
+      "sessionCode": "JCLD-BU2K",
+      "sessionCodeHash": "4a04694f70f5f309f2925539ff2446e257549045910680ebf1d45054fb981c99",
+      "label": "Linux Browser",
+      "userAgentSummary": "Linux Browser",
+      "pairedAt": "2026-12-30T15:03:35.288Z",
+      "lastSeenAt": "2026-12-30T15:03:36.988Z",
+      "remoteIp": "127.0.0.1"
+    },
+    {
+      "id": "dev_508587a51237",
+      "tokenHash": "8720a3fa3c7ad944e59751441465a706dfe23d051c1b7e25d5da8c6c27b40fba",
+      "sessionCode": "447K-VLJM",
+      "sessionCodeHash": "5f0019b4b660c8a23732ba9c5d9e7b3db80b457db551c98b7151b209cee530d6",
+      "label": "Linux Browser",
+      "userAgentSummary": "Linux Browser",
+      "pairedAt": "2026-12-30T15:04:24.075Z",
+      "lastSeenAt": "2026-12-30T15:04:24.075Z",
+      "remoteIp": "127.0.0.1"
+    }
+  ]
 }

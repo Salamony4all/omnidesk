@@ -21,6 +21,11 @@ import {
   selectRemoteLiveModel,
   selectRemoteProvider,
 } from './remote-models.ts';
+import {
+  buildRemoteModelSyncPayload,
+  buildRemoteSettingsSyncPayload,
+  REMOTE_REALTIME_FORWARDED_EVENT_SET,
+} from '../../shared/remote-sync.ts';
 
 interface AuthenticatedRemoteRequest extends Request {
   remoteDevice?: PairedRemoteDevice;
@@ -250,81 +255,16 @@ export function createRemoteControlRouter(
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
-    const allowedEvents = new Set([
-      'arbiter',
-      'message',
-      'messages_replaced',
-      'chat_cleared',
-      'live_quota',
-      'actions',
-      'action_event',
-      'vision_stats',
-      'sessions',
-      'screen_annotations',
-      'ai_cursor',
-      'control_target',
-      'android_bridge',
-      'phone_control',
-      'task_lifecycle',
-      'remote_endpoints',
-    ]);
-
     const onRuntimeEvent = ({ type, data }: { type: string; data: unknown }) => {
       if (type === 'settings' && data && typeof data === 'object') {
-        const s = data as {
-          noVision?: unknown;
-          safetyPolicy?: unknown;
-          hostMode?: unknown;
-          autoCompactSessions?: unknown;
-          freshSessionPerTask?: unknown;
-          coSupportCursor?: unknown;
-          uiTheme?: unknown;
-          customAutomations?: unknown;
-          voice?: {
-            liveAutoDelegate?: unknown;
-            liveModel?: unknown;
-            liveOutputMuted?: unknown;
-            liveThinkingLevel?: unknown;
-            liveGoogleSearch?: unknown;
-            liveProactiveVideo?: unknown;
-          };
-        };
-        sendEvent('remote_settings', {
-          noVision: Boolean(s.noVision),
-          ...(typeof s.safetyPolicy === 'string' ? { safetyPolicy: s.safetyPolicy } : {}),
-          ...(s.hostMode === 'direct' || s.hostMode === 'delegate' ? { hostMode: s.hostMode } : {}),
-          autoCompactSessions: s.autoCompactSessions !== false,
-          freshSessionPerTask: s.freshSessionPerTask !== false,
-          coSupportCursor: s.coSupportCursor !== false,
-          ...(s.uiTheme === 'light' || s.uiTheme === 'dark' ? { uiTheme: s.uiTheme } : {}),
-          customAutomations: Array.isArray(s.customAutomations) ? s.customAutomations : [],
-          liveAutoDelegate: Boolean(s.voice?.liveAutoDelegate),
-          ...(typeof s.voice?.liveModel === 'string' ? { liveModel: s.voice.liveModel } : {}),
-          ...(typeof s.voice?.liveOutputMuted === 'boolean'
-            ? { liveOutputMuted: s.voice.liveOutputMuted }
-            : {}),
-          ...(typeof s.voice?.liveThinkingLevel === 'string'
-            ? { liveThinkingLevel: s.voice.liveThinkingLevel }
-            : {}),
-          ...(typeof s.voice?.liveGoogleSearch === 'boolean'
-            ? { liveGoogleSearch: s.voice.liveGoogleSearch }
-            : {}),
-          ...(typeof s.voice?.liveProactiveVideo === 'boolean'
-            ? { liveProactiveVideo: s.voice.liveProactiveVideo }
-            : {}),
-        });
+        sendEvent('remote_settings', buildRemoteSettingsSyncPayload(data));
         return;
       }
       if (type === 'providers' && data && typeof data === 'object') {
-        const pub = data as { activeModel?: unknown; activeProvider?: unknown; activeTier?: unknown };
-        sendEvent('model', {
-          activeModel: typeof pub.activeModel === 'string' ? pub.activeModel : '',
-          activeProvider: typeof pub.activeProvider === 'string' ? pub.activeProvider : '',
-          activeTier: typeof pub.activeTier === 'string' ? pub.activeTier : 'free',
-        });
+        sendEvent('model', buildRemoteModelSyncPayload(data));
         return;
       }
-      if (!allowedEvents.has(type)) return;
+      if (!REMOTE_REALTIME_FORWARDED_EVENT_SET.has(type)) return;
       sendEvent(type, data);
     };
 

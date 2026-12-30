@@ -102,6 +102,10 @@ import {
   removeOptimisticMessage,
   resolveRestoredDraft,
 } from '../../shared/seamless-prompt.ts';
+import {
+  reconcileSyncedTheme,
+  REMOTE_REALTIME_FORWARDED_EVENTS,
+} from '../../shared/remote-sync.ts';
 
 const loadRemoteScreenStage = () =>
   import('./RemoteScreenStage.tsx').then((m) => ({ default: m.RemoteScreenStage }));
@@ -448,6 +452,7 @@ export function PhoneRemoteView() {
   const composerFileInputRef = useRef<HTMLInputElement | null>(null);
   const lastSyncedThemeRef = useRef<RemoteTheme | null>(null);
   const standaloneContextBoundaryRef = useRef<number>(0);
+  const phoneLiveStopRef = useRef<(() => void) | null>(null);
   const [modelProviderName, setModelProviderName] = useState('');
   const [modelBusy, setModelBusy] = useState(false);
   const [modelLoading, setModelLoading] = useState(false);
@@ -723,6 +728,7 @@ export function PhoneRemoteView() {
     (reason?: string, keepSessionCode = false) => {
       teardownRtc(false);
       pendingWsTicketRef.current = null;
+      lastSyncedThemeRef.current = null;
       if (!keepSessionCode) {
         persistSessionCode(null);
         setLastSessionCode(null);
@@ -771,6 +777,10 @@ export function PhoneRemoteView() {
         : data.sessionCode
           ? String(data.sessionCode)
           : null;
+      standaloneAbortRef.current?.abort();
+      standaloneAbortRef.current = null;
+      phoneLiveStopRef.current?.();
+      setStandaloneMode(false);
       tokenRef.current = tokenStr;
       setAuthToken(tokenStr);
       setDevice(data.device);
@@ -949,6 +959,10 @@ export function PhoneRemoteView() {
     const formattedCode = isValidRemoteSessionCode(rawCode)
       ? formatRemoteSessionCode(rawCode)
       : null;
+    standaloneAbortRef.current?.abort();
+    standaloneAbortRef.current = null;
+    phoneLiveStopRef.current?.();
+    setStandaloneMode(false);
     tokenRef.current = token;
     setAuthToken(token);
     if (formattedCode) {
@@ -1055,9 +1069,14 @@ export function PhoneRemoteView() {
       const res = await remoteFetch('/api/remote/bootstrap');
       const data = (await res.json()) as RemoteBootstrapPayload;
       if (data.ok) {
-        if (data.uiTheme === 'light' || data.uiTheme === 'dark') {
-          lastSyncedThemeRef.current = data.uiTheme;
-          setTheme(data.uiTheme);
+        const bootTheme = reconcileSyncedTheme({
+          incoming: data.uiTheme,
+          lastSynced: lastSyncedThemeRef.current,
+          forceOnBootstrap: true,
+        });
+        lastSyncedThemeRef.current = bootTheme.nextLastSynced;
+        if (bootTheme.shouldApply && bootTheme.nextTheme) {
+          setTheme(bootTheme.nextTheme);
         }
         if (typeof data.liveModel === 'string' && data.liveModel) {
           setActiveLiveModel(data.liveModel);
@@ -1150,9 +1169,13 @@ export function PhoneRemoteView() {
   }, [standaloneSettings.liveModel, standaloneSettings.googleTier]);
 
   const handleClearStandaloneChat = useCallback(() => {
+    standaloneAbortRef.current?.abort();
+    standaloneAbortRef.current = null;
+    phoneLiveStopRef.current?.();
     clearStandaloneMessages();
     standaloneContextBoundaryRef.current = 0;
     setStandaloneMessages([]);
+    setActionError(null);
   }, []);
 
   const handleClearChat = useCallback(async () => {
@@ -1265,20 +1288,9 @@ export function PhoneRemoteView() {
         );
         return;
       }
-      try {
-        const res = await remoteFetch('/api/remote/automations', {
-          method: 'PUT',
-          body: JSON.stringify({ freshSessionPerTask: nextVal }),
-        });
-        const data = await res.json();
-        if (res.ok && data?.ok) {
-          setBoot((prev) => (prev ? { ...prev, freshSessionPerTask: nextVal } : prev));
-        }
-      } catch {
-        setActionError('Unable to reach PC to update session setting.');
-      }
+      await handlePatchRemoteSettings({ freshSessionPerTask: nextVal });
     },
-    [remoteFetch],
+    [handlePatchRemoteSettings],
   );
 
   useEffect(() => {
@@ -1366,7 +1378,17 @@ export function PhoneRemoteView() {
   const applyRuntimeEvent = useCallback((eventName: string, data: unknown) => {
     if (eventName === 'arbiter') {
       const arbiter = data as ArbiterState;
-      setBoot((prev) => (prev ? { ...prev, arbiter } : prev));
+      setBoot((prev) =>
+        prev
+          ? {
+              ...prev,
+              arbiter,
+              ...(typeof arbiter?.safetyPolicy === 'string'
+                ? { safetyPolicy: arbiter.safetyPolicy }
+                : {}),
+            }
+          : prev,
+      );
     } else if (eventName === 'message') {
       const msg = data as ChatStreamItem;
       setBoot((prev) => {
@@ -1447,12 +1469,13 @@ export function PhoneRemoteView() {
         liveGoogleSearch?: boolean;
         liveProactiveVideo?: boolean;
       };
-      if (
-        (next.uiTheme === 'light' || next.uiTheme === 'dark') &&
-        next.uiTheme !== lastSyncedThemeRef.current
-      ) {
-        lastSyncedThemeRef.current = next.uiTheme;
-        setTheme(next.uiTheme);
+      const syncedTheme = reconcileSyncedTheme({
+        incoming: next.uiTheme,
+        lastSynced: lastSyncedThemeRef.current,
+      });
+      lastSyncedThemeRef.current = syncedTheme.nextLastSynced;
+      if (syncedTheme.shouldApply && syncedTheme.nextTheme) {
+        setTheme(syncedTheme.nextTheme);
       }
       if (typeof next.liveModel === 'string' && next.liveModel) {
         setActiveLiveModel(next.liveModel);
@@ -2094,19 +2117,7 @@ export function PhoneRemoteView() {
         };
 
         for (const evName of [
-          'arbiter',
-          'message',
-          'messages_replaced',
-          'chat_cleared',
-          'sessions',
-          'live_quota',
-          'actions',
-          'vision_stats',
-          'screen_annotations',
-          'ai_cursor',
-          'control_target',
-          'android_bridge',
-          'phone_control',
+          ...REMOTE_REALTIME_FORWARDED_EVENTS,
           'remote_settings',
           'model',
         ]) {
@@ -2486,6 +2497,9 @@ export function PhoneRemoteView() {
   const handleSelectRemoteModel = async (modelId: string) => {
     if (!modelId || modelBusy) return;
     if (isStandalone) {
+      standaloneAbortRef.current?.abort();
+      standaloneAbortRef.current = null;
+      phoneLiveStopRef.current?.();
       standaloneContextBoundaryRef.current = standaloneMessages.length;
       const saved = saveStandaloneSettings({ ...standaloneSettings, chatModel: modelId });
       setStandaloneSettings(saved);
@@ -2532,6 +2546,9 @@ export function PhoneRemoteView() {
   const handleSelectRemoteLiveModel = async (modelId: string) => {
     if (!modelId || modelBusy) return;
     if (isStandalone) {
+      standaloneAbortRef.current?.abort();
+      standaloneAbortRef.current = null;
+      phoneLiveStopRef.current?.();
       standaloneContextBoundaryRef.current = standaloneMessages.length;
       const saved = saveStandaloneSettings({ ...standaloneSettings, liveModel: modelId });
       setStandaloneSettings(saved);
@@ -3505,6 +3522,7 @@ export function PhoneRemoteView() {
     phoneLive.stop();
     setPttTranscript('');
   }, [phoneLive.stop]);
+  phoneLiveStopRef.current = stopLiveMic;
 
   const stopPttAndDispatch = useCallback(
     async (_dispatchTranscript: boolean) => {
@@ -3714,6 +3732,40 @@ export function PhoneRemoteView() {
       ? formatRemoteSessionCode(lastSessionCode)
       : null;
 
+  const [mobileWorkingSec, setMobileWorkingSec] = useState(0);
+  const standaloneBusy = isStandalone && (sendingPrompt || Boolean(standaloneRunningLabel));
+  const anyTaskActive = taskRunning || runningSteps.length > 0 || standaloneBusy;
+  const activeTaskLabel = isStandalone
+    ? standaloneRunningLabel || (sendingPrompt ? 'Working…' : null)
+    : runningSteps.length > 0
+      ? runningSteps[runningSteps.length - 1].label
+      : taskRunning
+        ? 'Working…'
+        : null;
+
+  useEffect(() => {
+    if (!anyTaskActive) {
+      setMobileWorkingSec(0);
+      return;
+    }
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setMobileWorkingSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [anyTaskActive]);
+
+  const standaloneLiveChain = useMemo(
+    () =>
+      isStandalone
+        ? buildLiveModelFallbackChain(
+            standaloneSettings.liveModel,
+            remoteLiveModels.map((m) => m.id),
+          )
+        : [],
+    [isStandalone, standaloneSettings.liveModel, remoteLiveModels],
+  );
+
   // Unpaired state (when user explicitly chooses PC pairing): render extracted PhonePairingCard
   if (!authToken && !standaloneMode) {
     const nativeHost = getNativePhoneHost();
@@ -3817,29 +3869,6 @@ export function PhoneRemoteView() {
     </Suspense>
   ) : null;
 
-  const [mobileWorkingSec, setMobileWorkingSec] = useState(0);
-  const standaloneBusy = isStandalone && (sendingPrompt || Boolean(standaloneRunningLabel));
-  const anyTaskActive = taskRunning || runningSteps.length > 0 || standaloneBusy;
-  const activeTaskLabel = isStandalone
-    ? standaloneRunningLabel || (sendingPrompt ? 'Working…' : null)
-    : runningSteps.length > 0
-      ? runningSteps[runningSteps.length - 1].label
-      : taskRunning
-        ? 'Working…'
-        : null;
-
-  useEffect(() => {
-    if (!anyTaskActive) {
-      setMobileWorkingSec(0);
-      return;
-    }
-    const startedAt = Date.now();
-    const timer = window.setInterval(() => {
-      setMobileWorkingSec(Math.floor((Date.now() - startedAt) / 1000));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [anyTaskActive]);
-
   const activeLiveQuota = isStandalone ? standaloneLiveQuota : (boot?.liveQuota ?? null);
   const isGoogleRemote = isStandalone || boot?.activeProvider === 'google';
   const fallbackPhoneQuota = {
@@ -3863,16 +3892,6 @@ export function PhoneRemoteView() {
     lastError: null,
     updatedAt: new Date().toISOString(),
   };
-  const standaloneLiveChain = useMemo(
-    () =>
-      isStandalone
-        ? buildLiveModelFallbackChain(
-            standaloneSettings.liveModel,
-            remoteLiveModels.map((m) => m.id),
-          )
-        : [],
-    [isStandalone, standaloneSettings.liveModel, remoteLiveModels],
-  );
   const standaloneHasLiveFallback = isStandalone
     ? getAvailableStandaloneLiveModels(standaloneLiveChain, standaloneSettings.googleTier).available
         .length > 0
@@ -4815,7 +4834,9 @@ export function PhoneRemoteView() {
                 onToggleAutoCompactSessions={(next) =>
                   void handlePatchRemoteSettings({ autoCompactSessions: next })
                 }
-                safetyPolicy={(boot?.arbiter?.safetyPolicy ?? 'confirm_risky') as SafetyPolicy}
+                safetyPolicy={
+                  (boot?.safetyPolicy ?? boot?.arbiter?.safetyPolicy ?? 'confirm_risky') as SafetyPolicy
+                }
                 onChangeSafetyPolicy={(policy) =>
                   void handlePatchRemoteSettings({ safetyPolicy: policy })
                 }

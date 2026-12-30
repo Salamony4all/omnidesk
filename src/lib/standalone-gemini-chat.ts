@@ -516,7 +516,7 @@ export async function runStandaloneGeminiChat(options: {
         const errMsg = data?.error?.message || `Gemini API returned HTTP ${res.status}.`;
         if (!retriedCleanSafety && turn === 0 && contents.length > 1 && isSafetyBlockError(errMsg)) {
           retriedCleanSafety = true;
-          contents = [{ role: 'user', parts: [{ text: prompt }] }];
+          contents = [{ role: 'user', parts: currentParts }];
           turn -= 1;
           continue;
         }

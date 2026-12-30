@@ -35,6 +35,7 @@ import {
   removeOptimisticMessage,
   resolveRestoredDraft,
 } from '../shared/seamless-prompt.ts';
+import { reconcileSyncedTheme } from '../shared/remote-sync.ts';
 import { TopBar, type ConsoleTab, type ThemeMode } from './components/TopBar.tsx';
 import { ConsoleView } from './components/ConsoleView.tsx';
 import { ControlStrip, type LiveControls } from './components/ControlStrip.tsx';
@@ -327,8 +328,14 @@ export default function DesktopConsoleApp() {
     bootstrapPromise
       .then((data: ConsoleBootstrapState) => {
         if (!active) return;
-        if (data.settings?.uiTheme === 'light' || data.settings?.uiTheme === 'dark') {
-          lastRemoteUiThemeRef.current = data.settings.uiTheme;
+        const bootTheme = reconcileSyncedTheme({
+          incoming: data.settings?.uiTheme,
+          lastSynced: lastRemoteUiThemeRef.current,
+          forceOnBootstrap: true,
+        });
+        lastRemoteUiThemeRef.current = bootTheme.nextLastSynced;
+        if (bootTheme.shouldApply && bootTheme.nextTheme) {
+          setTheme(bootTheme.nextTheme);
         }
         setBootstrap(data);
       })
@@ -399,12 +406,13 @@ export default function DesktopConsoleApp() {
 
     sse.addEventListener('settings', (ev) => {
       const settings = JSON.parse((ev as MessageEvent).data) as WorkerSettings;
-      if (
-        (settings.uiTheme === 'light' || settings.uiTheme === 'dark') &&
-        settings.uiTheme !== lastRemoteUiThemeRef.current
-      ) {
-        lastRemoteUiThemeRef.current = settings.uiTheme;
-        setTheme(settings.uiTheme);
+      const syncedTheme = reconcileSyncedTheme({
+        incoming: settings.uiTheme,
+        lastSynced: lastRemoteUiThemeRef.current,
+      });
+      lastRemoteUiThemeRef.current = syncedTheme.nextLastSynced;
+      if (syncedTheme.shouldApply && syncedTheme.nextTheme) {
+        setTheme(syncedTheme.nextTheme);
       }
       setBootstrap((prev) => (prev ? { ...prev, settings } : prev));
     });
@@ -466,10 +474,20 @@ export default function DesktopConsoleApp() {
 
     sse.addEventListener('messages_replaced', (ev) => {
       const messages = JSON.parse((ev as MessageEvent).data) as ChatStreamItem[];
+      if (chatAbortRef.current) {
+        chatAbortRef.current.abort();
+        chatAbortRef.current = null;
+        setSending(false);
+      }
       setBootstrap((prev) => (prev ? { ...prev, messages } : prev));
     });
 
     sse.addEventListener('chat_cleared', () => {
+      if (chatAbortRef.current) {
+        chatAbortRef.current.abort();
+        chatAbortRef.current = null;
+        setSending(false);
+      }
       setBootstrap((prev) => (prev ? { ...prev, messages: [], recentActions: [] } : prev));
     });
 

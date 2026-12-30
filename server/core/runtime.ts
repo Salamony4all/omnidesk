@@ -132,6 +132,7 @@ import { LocalAsrManager } from '../voice/local-asr.ts';
 import {
   hasActiveLiveSession,
   isLiveAiAvailable,
+  resetActiveLiveSessions,
   runActiveLiveTextTurn,
   runSilentLiveChatTurn,
 } from '../voice/live-voice-bridge.ts';
@@ -883,6 +884,7 @@ export class OmniDeskRuntime extends EventEmitter {
     const nextLiveModel = updated.voice?.liveModel || '';
     if (prevLiveModel && nextLiveModel && prevLiveModel !== nextLiveModel) {
       this.sessionStore.markModelContextBoundary();
+      resetActiveLiveSessions(this, 'Switched Live model');
     }
     this.arbiter.setSafetyPolicy(updated.safetyPolicy);
     this.arbiter.setHostMode(updated.hostMode);
@@ -915,6 +917,7 @@ export class OmniDeskRuntime extends EventEmitter {
     const nextModelKey = `${pub.activeProvider}:${pub.activeModel}`;
     if (this.lastProviderModelKey && this.lastProviderModelKey !== nextModelKey) {
       this.sessionStore.markModelContextBoundary();
+      resetActiveLiveSessions(this, 'Switched model');
     }
     this.lastProviderModelKey = nextModelKey;
     this.broadcast('providers', pub);
@@ -975,6 +978,7 @@ export class OmniDeskRuntime extends EventEmitter {
     if (this.arbiter.getState().activeController === 'text_chat') {
       this.arbiter.abortActive('Switched session');
     }
+    resetActiveLiveSessions(this, 'Started new session');
     const session = this.sessionStore.createSession(title);
     this.liveActions = [];
     this.broadcast('actions', []);
@@ -994,6 +998,7 @@ export class OmniDeskRuntime extends EventEmitter {
     if (this.arbiter.getState().activeController === 'text_chat') {
       this.arbiter.abortActive('Switched session');
     }
+    resetActiveLiveSessions(this, 'Switched session');
     const target = this.sessionStore.switchSession(sessionId);
     if (!target) return null;
     this.liveActions = [];
@@ -1045,8 +1050,11 @@ export class OmniDeskRuntime extends EventEmitter {
     messages: ChatStreamItem[];
   } {
     const deletingActive = this.sessionStore.getActiveSessionId() === sessionId;
-    if (deletingActive && this.arbiter.getState().activeController === 'text_chat') {
-      this.arbiter.abortActive('Switched session');
+    if (deletingActive) {
+      if (this.arbiter.getState().activeController === 'text_chat') {
+        this.arbiter.abortActive('Switched session');
+      }
+      resetActiveLiveSessions(this, 'Deleted active session');
     }
     const res = this.sessionStore.deleteSession(sessionId);
     this.broadcastSessionsState(deletingActive);
@@ -1066,6 +1074,7 @@ export class OmniDeskRuntime extends EventEmitter {
     if (this.arbiter.getState().activeController === 'text_chat') {
       this.arbiter.abortActive('Chat cleared');
     }
+    resetActiveLiveSessions(this, 'Chat cleared');
     const { summary } = this.sessionStore.clearActiveSession();
     this.liveActions = [];
     this.lastVerification = null;
@@ -4049,6 +4058,7 @@ export class OmniDeskRuntime extends EventEmitter {
           snapshotDataUrl: liveSnap?.screenshotDataUrl,
           screenContextText: liveScreenCtx,
           lockedTarget: lockedTurnTarget,
+          freshTaskBoundary: freshPerTask && isolated.isolated,
         });
         const wasMinimizedLive = this.minimizedForActiveTask;
         this.minimizedForActiveTask = false;

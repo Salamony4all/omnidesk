@@ -21,7 +21,11 @@ import {
   type StandaloneBridgeCaller,
 } from './standalone-phone-bridge.ts';
 import { formatLiveQuotaErrorMessage, isLiveQuotaError } from '../../shared/live-quota.ts';
-import { selectTaskHistory } from '../../shared/task-context-utils.ts';
+import {
+  formatFreshLiveTurnPrompt,
+  sanitizeHistoryForModel,
+  selectTaskHistory,
+} from '../../shared/task-context-utils.ts';
 import {
   buildLiveModelFallbackChain,
   DEFAULT_GOOGLE_LIVE_MODEL,
@@ -418,7 +422,7 @@ export class StandaloneGeminiLiveSession {
     this.googleSearch = options.googleSearch !== false;
     this.proactiveVideo = Boolean(options.proactiveVideo);
     this.minimalFallback = Boolean(options.minimalFallback);
-    this.history = options.history ?? [];
+    this.history = sanitizeHistoryForModel(options.history ?? []);
     this.fetchImpl = options.fetchImpl;
     this.callbacks = options.callbacks;
     this.customAutomations = options.customAutomations;
@@ -882,6 +886,7 @@ export class StandaloneGeminiLiveSession {
     prompt: string,
     options?: {
       attachments?: readonly ChatImageAttachment[];
+      freshTaskBoundary?: boolean;
       signal?: AbortSignal;
       onToolEvent?: (ev: StandaloneToolEvent) => void;
     },
@@ -960,10 +965,14 @@ export class StandaloneGeminiLiveSession {
             );
           }
         }
+        const outboundText = formatFreshLiveTurnPrompt(
+          cleanPrompt || 'Analyze the attached image.',
+          Boolean(options?.freshTaskBoundary),
+        );
         this.ws!.send(
           JSON.stringify(
             buildStandaloneLiveTextTurnMessage(
-              cleanPrompt || 'Analyze the attached image.',
+              outboundText,
               useClientContent,
             ),
           ),
@@ -1074,17 +1083,7 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
     };
   }
 
-  // 2. Reuse active interactive Live Voice session with AI voice muted for this text turn
-  if (options.activeSession?.isReady()) {
-    return options.activeSession.executeSilentTextTurn(prompt, {
-      attachments,
-      signal: options.signal,
-      onToolEvent: options.onToolEvent,
-    });
-  }
-
-  // 4. Open a silent ephemeral Gemini Live session (retrying gemini-live-1 if primary setup fails,
-  // unless quota is exhausted — in which case we fall back cleanly to REST chat immediately)
+  // 2. Compute fresh-task isolation once for both active and ephemeral Live turns
   const rawHistory = options.history
     .filter((m) => (m.role === 'user' || m.role === 'assistant') && !m.toolCall && m.text?.trim())
     .slice(-12)
@@ -1092,12 +1091,27 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
       role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
       text: m.text.trim(),
     }));
-  const mappedHistory = selectTaskHistory({
+  const freshPerTask = options.freshSessionPerTask !== false;
+  const isolatedTask = selectTaskHistory({
     history: rawHistory,
     memoryBlock: '',
     prompt,
-    freshSessionPerTask: options.freshSessionPerTask !== false,
-  }).history;
+    freshSessionPerTask: freshPerTask,
+  });
+  const mappedHistory = isolatedTask.history;
+
+  // 3. Reuse active interactive Live Voice session with AI voice muted for this text turn
+  if (options.activeSession?.isReady()) {
+    return options.activeSession.executeSilentTextTurn(prompt, {
+      attachments,
+      freshTaskBoundary: freshPerTask && isolatedTask.isolated,
+      signal: options.signal,
+      onToolEvent: options.onToolEvent,
+    });
+  }
+
+  // 4. Open a silent ephemeral Gemini Live session (retrying gemini-live-1 if primary setup fails,
+  // unless quota is exhausted — in which case we fall back cleanly to REST chat immediately)
 
   const tryEphemeralLiveTurn = async (
     candidateModel: string,
