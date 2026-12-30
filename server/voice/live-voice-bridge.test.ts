@@ -359,9 +359,9 @@ test('multi-tool turns execute sequentially without colliding and propagate spok
   ]);
 });
 
-test('resolveLiveSessionModel migrates legacy gemini-3.8-live and connects in fast default mode (no thinkingConfig) for reliable tool calling', async (t) => {
-  assert.equal(resolveLiveSessionModel(''), 'gemini-4-live');
-  assert.equal(resolveLiveSessionModel('gemini-3.8-live'), 'gemini-4-live');
+test('resolveLiveSessionModel migrates legacy gemini-3.8-live to gemini-live-1 and connects in fast default mode (no thinkingConfig) for reliable tool calling', async (t) => {
+  assert.equal(resolveLiveSessionModel(''), 'gemini-live-1');
+  assert.equal(resolveLiveSessionModel('gemini-3.8-live'), 'gemini-live-1');
   assert.equal(resolveLiveSessionModel('gemini-4-live'), 'gemini-4-live');
   assert.equal(resolveLiveSessionModel('gemini-live-1'), 'gemini-live-1');
 
@@ -582,10 +582,10 @@ test('Live session config uses breathing-room VAD (LOW sensitivity + 1100ms sile
 
   await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai);
   const vad = capturedConfig?.realtimeInputConfig?.automaticActivityDetection;
-  assert.equal(vad?.startOfSpeechSensitivity, 'START_SENSITIVITY_LOW');
+  assert.equal(vad?.startOfSpeechSensitivity, 'START_SENSITIVITY_HIGH');
   assert.equal(vad?.endOfSpeechSensitivity, 'END_SENSITIVITY_LOW');
   assert.equal(vad?.prefixPaddingMs, 300);
-  assert.equal(vad?.silenceDurationMs, 1100);
+  assert.equal(vad?.silenceDurationMs, 1000);
 });
 
 test('live voice exposes non-blocking hybrid delegation tools and streams sub-step progress labels for both PC and Phone', async (t) => {
@@ -1664,6 +1664,157 @@ test('attachLiveVoiceSession skips seeding old text chat when freshSessionPerTas
   const persistentSeeds = await runCase(false);
   assert.equal(persistentSeeds.length, 1);
   assert.equal(persistentSeeds[0].turnComplete, false);
+});
+
+test('attachLiveVoiceSession buffers early voice/mute/audio messages sent before connect() resolves', async (t) => {
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+  const sent: Array<Record<string, unknown>> = [];
+  const audioForwarded: string[] = [];
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    send(data: string) {
+      sent.push(JSON.parse(data));
+    },
+    close() {
+      this.readyState = 3;
+      socket.emit('close');
+    },
+  });
+  t.after(() => socket.close());
+
+  let resolveConnect!: (session: any) => void;
+  const ai = {
+    live: {
+      connect: () =>
+        new Promise((resolve) => {
+          resolveConnect = resolve;
+        }),
+    },
+  } as unknown as GoogleGenAI;
+
+  const runtime = {
+    arbiter,
+    getSettings: () => ({
+      noVision: false,
+      voice: {
+        liveModel: 'gemini-live-1',
+        idleTimeoutSec: 60,
+        liveToolControl: true,
+        liveOutputMuted: true,
+      },
+    }),
+    windowsDriver: { getRuntimeMode: () => 'unix-host', hasNativeCaptureProvider: () => false },
+    pushSystemMessage() {},
+    pushVoiceTranscript() {},
+  } as unknown as OmniDeskRuntime;
+
+  const attachPromise = attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai);
+  // Emit messages immediately while upstream Gemini handshake is still pending
+  socket.emit('message', JSON.stringify({ type: 'voice', enabled: true }));
+  socket.emit('message', JSON.stringify({ type: 'output_mute', muted: false }));
+  socket.emit('message', JSON.stringify({ audio: 'EARLY_PCM_1' }));
+  socket.emit('message', JSON.stringify({ audio: 'EARLY_PCM_2' }));
+
+  resolveConnect({
+    close() {},
+    sendToolResponse() {},
+    sendRealtimeInput(input: any) {
+      if (input.audio?.data) audioForwarded.push(input.audio.data);
+    },
+  });
+
+  await attachPromise;
+  assert.deepEqual(audioForwarded, ['EARLY_PCM_1', 'EARLY_PCM_2']);
+  const statusMsg = sent.find((m) => m.type === 'status');
+  assert.ok(statusMsg);
+  assert.equal(statusMsg.outputMuted, false);
+});
+
+test('attachLiveVoiceSession cascades across Live models on startup 1011 quota errors and mid-session failover', async (t) => {
+  const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+  const sent: Array<Record<string, unknown>> = [];
+  const attempts: string[] = [];
+  const exhausted: string[] = [];
+  const callbacksByModel = new Map<string, any>();
+  const socket = Object.assign(new EventEmitter(), {
+    OPEN: 1,
+    readyState: 1,
+    send(data: string) {
+      sent.push(JSON.parse(data));
+    },
+    close() {
+      this.readyState = 3;
+      socket.emit('close');
+    },
+  });
+  t.after(() => socket.close());
+
+  const runtime = {
+    arbiter,
+    getSettings: () => ({
+      noVision: false,
+      voice: {
+        liveModel: 'gemini-live-1',
+        idleTimeoutSec: 60,
+        liveToolControl: true,
+        liveOutputMuted: false,
+      },
+    }),
+    getAvailableLiveModels: (candidates: readonly string[]) => {
+      const avail = candidates.filter((c) => !exhausted.includes(c.toLowerCase()));
+      return {
+        available: avail,
+        skippedExhausted: candidates.filter((c) => exhausted.includes(c.toLowerCase())),
+        allExhausted: avail.length === 0,
+      };
+    },
+    markLiveQuotaExhausted: (model: string) => {
+      exhausted.push(model.toLowerCase());
+    },
+    recordLiveSessionStart() {},
+    windowsDriver: { getRuntimeMode: () => 'unix-host', hasNativeCaptureProvider: () => false },
+    pushSystemMessage() {},
+    pushVoiceTranscript() {},
+  } as unknown as OmniDeskRuntime;
+
+  const ai = {
+    live: {
+      connect: async ({ model, callbacks }: any) => {
+        attempts.push(String(model));
+        callbacksByModel.set(String(model), callbacks);
+        if (model === 'gemini-live-1') {
+          throw new Error('Gemini Live setup closed (1011): You exceeded your current quota');
+        }
+        return {
+          close() {},
+          sendToolResponse() {},
+          sendRealtimeInput() {},
+        };
+      },
+    },
+  } as unknown as GoogleGenAI;
+
+  await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai, { autoEnableVoice: true });
+  assert.deepEqual(attempts, ['gemini-live-1', 'gemini-4-live']);
+  assert.ok(exhausted.includes('gemini-live-1'));
+  const firstStatus = sent.find((m) => m.type === 'status');
+  assert.equal(firstStatus?.model, 'gemini-4-live');
+  assert.equal(firstStatus?.fallbackFrom, 'gemini-live-1');
+
+  // Now simulate mid-session 1011 quota disconnect on gemini-4-live -> seamless failover to 2.5 native audio
+  callbacksByModel.get('gemini-4-live').onclose({ code: 1011, reason: 'quota exceeded' });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(socket.readyState, 1);
+  assert.deepEqual(attempts, [
+    'gemini-live-1',
+    'gemini-4-live',
+    'gemini-2.5-flash-native-audio-preview-12-2025',
+  ]);
+  const lastStatus = [...sent].reverse().find((m) => m.type === 'status');
+  assert.equal(lastStatus?.model, 'gemini-2.5-flash-native-audio-preview-12-2025');
+  assert.equal(lastStatus?.fallbackFrom, 'gemini-4-live');
 });
 
 

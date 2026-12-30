@@ -1764,6 +1764,11 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         }
 
         @android.webkit.JavascriptInterface
+        public String getTheme() {
+            return resolveSavedIsDarkTheme() ? "dark" : "light";
+        }
+
+        @android.webkit.JavascriptInterface
         public void setTheme(final String theme) {
             final boolean isDark = "dark".equalsIgnoreCase(theme);
             try {
@@ -1785,18 +1790,21 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
             if ("light".equalsIgnoreCase(saved)) return false;
         } catch (Throwable ignored) {
         }
-        int night = getResources().getConfiguration().uiMode
-                & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
-        return night == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+        return false;
     }
 
     private void applyNativeTheme(boolean isDark) {
         try {
             int bg = isDark ? Color.parseColor("#09090B") : Color.WHITE;
+            android.view.View contentRoot = findViewById(android.R.id.content);
+            if (contentRoot != null) {
+                contentRoot.setBackgroundColor(bg);
+            }
             if (chatWebView != null) {
                 chatWebView.setBackgroundColor(bg);
             }
             if (getWindow() != null) {
+                getWindow().getDecorView().setBackgroundColor(bg);
                 getWindow().setStatusBarColor(bg);
                 getWindow().setNavigationBarColor(bg);
                 WindowInsetsControllerCompat controller =

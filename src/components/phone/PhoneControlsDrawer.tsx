@@ -22,7 +22,6 @@ import {
   ShieldCheck,
   SkipBack,
   SkipForward,
-  Smartphone,
   Sparkles,
   Sun,
   Trash2,
@@ -76,11 +75,11 @@ export interface PhoneControlsDrawerProps {
   onToggleLiveOnly: (nextAutoDelegate: boolean) => void;
   mediaBusy: boolean;
   mediaPlaying?: boolean;
+  embeddedPlayAutomationName?: string | null;
   hardStopped: boolean;
   mediaFeedback: string | null;
   onSendMediaAction: (action: MediaControlAction, label: string) => void;
   onQuickPhoneKey: (key: AndroidPhoneKey, label: string) => void;
-  onSwitchToPhoneOnly?: () => void;
   savedAutomations: CustomAutomation[];
   enabledAutomations: CustomAutomation[];
   onSaveAutomations: (next: CustomAutomation[]) => Promise<void>;
@@ -169,11 +168,11 @@ export function PhoneControlsDrawer({
   onToggleLiveOnly,
   mediaBusy,
   mediaPlaying = false,
+  embeddedPlayAutomationName = null,
   hardStopped,
   mediaFeedback,
   onSendMediaAction,
   onQuickPhoneKey,
-  onSwitchToPhoneOnly,
   savedAutomations,
   enabledAutomations,
   onSaveAutomations,
@@ -611,7 +610,7 @@ export function PhoneControlsDrawer({
               </label>
             )}
 
-            {(onChangeStandaloneThinkingLevel || onToggleStandaloneGoogleSearch || onToggleStandaloneProactiveVideo) && (
+            {(onChangeStandaloneThinkingLevel || onToggleStandaloneGoogleSearch) && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 {onChangeStandaloneThinkingLevel && (
                   <div className="flex items-center gap-2">
@@ -629,45 +628,28 @@ export function PhoneControlsDrawer({
                       }
                       className="rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] px-2 py-1 text-[11px] text-zinc-900 dark:text-zinc-100"
                     >
-                      <option value="minimal">Minimal</option>
-                      <option value="low">Low</option>
-                      <option value="medium">Medium</option>
-                      <option value="high">High</option>
+                      <option value="minimal" className="bg-white text-zinc-900 dark:bg-[#111114] dark:text-zinc-100">Minimal</option>
+                      <option value="low" className="bg-white text-zinc-900 dark:bg-[#111114] dark:text-zinc-100">Low</option>
+                      <option value="medium" className="bg-white text-zinc-900 dark:bg-[#111114] dark:text-zinc-100">Medium</option>
+                      <option value="high" className="bg-white text-zinc-900 dark:bg-[#111114] dark:text-zinc-100">High</option>
                     </select>
                   </div>
                 )}
-                <div className="flex items-center gap-3">
-                  {onToggleStandaloneGoogleSearch && (
-                    <label
-                      htmlFor="standalone-live-search"
-                      className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
-                    >
-                      <input
-                        id="standalone-live-search"
-                        type="checkbox"
-                        checked={standaloneGoogleSearch}
-                        onChange={(e) => onToggleStandaloneGoogleSearch(e.target.checked)}
-                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100"
-                      />
-                      Web Search
-                    </label>
-                  )}
-                  {onToggleStandaloneProactiveVideo && (
-                    <label
-                      htmlFor="standalone-live-watch"
-                      className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
-                    >
-                      <input
-                        id="standalone-live-watch"
-                        type="checkbox"
-                        checked={standaloneProactiveVideo}
-                        onChange={(e) => onToggleStandaloneProactiveVideo(e.target.checked)}
-                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100"
-                      />
-                      Watch
-                    </label>
-                  )}
-                </div>
+                {onToggleStandaloneGoogleSearch && (
+                  <label
+                    htmlFor="standalone-live-search"
+                    className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                  >
+                    <input
+                      id="standalone-live-search"
+                      type="checkbox"
+                      checked={standaloneGoogleSearch}
+                      onChange={(e) => onToggleStandaloneGoogleSearch(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100"
+                    />
+                    Web Search
+                  </label>
+                )}
               </div>
             )}
           </div>
@@ -847,11 +829,39 @@ export function PhoneControlsDrawer({
               data-playing={mediaPlaying ? 'true' : 'false'}
               aria-pressed={Boolean(mediaPlaying)}
               disabled={mediaBusy || hardStopped}
-              onClick={() => onSendMediaAction('play_pause', mediaPlaying ? 'Pause' : 'Play')}
-              aria-label={mediaPlaying ? 'Pause media' : 'Play media'}
-              className="min-h-[40px] inline-flex items-center justify-center rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 active:scale-95 disabled:opacity-40 transition-all"
+              onClick={() =>
+                onSendMediaAction(
+                  mediaPlaying
+                    ? activeControlTarget === 'phone'
+                      ? 'pause'
+                      : 'play_pause'
+                    : 'play',
+                  mediaPlaying ? 'Pause' : embeddedPlayAutomationName ? `Play: ${embeddedPlayAutomationName}` : 'Play',
+                )
+              }
+              aria-label={
+                mediaPlaying
+                  ? 'Pause media'
+                  : embeddedPlayAutomationName
+                    ? `Play: ${embeddedPlayAutomationName}`
+                    : 'Play media'
+              }
+              title={
+                mediaPlaying
+                  ? 'Pause media'
+                  : embeddedPlayAutomationName
+                    ? `Play: ${embeddedPlayAutomationName}`
+                    : 'Play media'
+              }
+              className="relative min-h-[40px] inline-flex items-center justify-center rounded-xl bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 active:scale-95 disabled:opacity-40 transition-all"
             >
               {mediaPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+              {!mediaPlaying && embeddedPlayAutomationName && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-400 dark:bg-emerald-500"
+                />
+              )}
             </button>
             <button
               type="button"
@@ -1046,18 +1056,6 @@ export function PhoneControlsDrawer({
                 </button>
               )}
 
-              {!standaloneMode && onSwitchToPhoneOnly && (
-                <button
-                  type="button"
-                  data-testid="phone-drawer-standalone-btn"
-                  onClick={onSwitchToPhoneOnly}
-                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-teal-300/80 dark:border-teal-500/35 bg-teal-50/70 dark:bg-teal-500/10 text-[11px] font-medium text-teal-800 dark:text-teal-200"
-                >
-                  <Smartphone className="w-3 h-3" />
-                  Phone Only
-                </button>
-              )}
-
               {!standaloneMode && (
                 <button
                   type="button"
@@ -1113,11 +1111,13 @@ export function PhoneControlsDrawer({
               {!standaloneMode && (
                 <button
                   type="button"
+                  data-testid="phone-disconnect-btn"
                   onClick={onDisconnect}
                   aria-label="Disconnect phone remote"
-                  className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-red-200/80 dark:border-red-500/30 text-red-600 dark:text-red-400"
+                  className="min-h-[34px] inline-flex items-center gap-1 px-2.5 rounded-lg border border-red-200/80 dark:border-red-500/30 text-[11px] font-medium text-red-600 dark:text-red-400"
                 >
-                  <LogOut className="w-3.5 h-3.5" />
+                  <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  <span>Disconnect</span>
                 </button>
               )}
             </div>

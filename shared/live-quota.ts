@@ -167,7 +167,7 @@ export function recordLiveSessionStart(
   nowMs = Date.now(),
 ): LiveVoiceQuotaState {
   const next = rolloverLiveQuotaIfNeeded(state, nowMs);
-  const key = (model || 'gemini-4-live').trim().toLowerCase();
+  const key = (model || 'gemini-live-1').trim().toLowerCase();
   const nextExhausted = { ...next.exhaustedModels };
   delete nextExhausted[key];
   return {
@@ -202,7 +202,7 @@ export function markLiveModelQuotaExhausted(
   cooldownMs = DEFAULT_QUOTA_COOLDOWN_MS,
 ): LiveVoiceQuotaState {
   const next = rolloverLiveQuotaIfNeeded(state, nowMs);
-  const key = (model || 'gemini-4-live').trim().toLowerCase();
+  const key = (model || 'gemini-live-1').trim().toLowerCase();
   const formatted = formatLiveQuotaErrorMessage(model, rawMessage, next.tier);
   return {
     ...next,
@@ -230,18 +230,65 @@ export function resetLiveQuotaState(
   };
 }
 
+export function isLiveModelExhausted(
+  state: LiveVoiceQuotaState,
+  model: string,
+  nowMs = Date.now(),
+): boolean {
+  const current = rolloverLiveQuotaIfNeeded(state, nowMs);
+  const key = (model || 'gemini-live-1').trim().toLowerCase();
+  const entry = current.exhaustedModels[key];
+  return Boolean(entry && entry.cooldownUntil > nowMs);
+}
+
+export function selectAvailableLiveModels(
+  state: LiveVoiceQuotaState,
+  candidates: readonly string[],
+  nowMs = Date.now(),
+): { available: string[]; skippedExhausted: string[]; allExhausted: boolean } {
+  const current = rolloverLiveQuotaIfNeeded(state, nowMs);
+  const available: string[] = [];
+  const skippedExhausted: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of candidates) {
+    const clean = (raw || '').replace(/^models\//, '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const entry = current.exhaustedModels[key];
+    if (entry && entry.cooldownUntil > nowMs) {
+      skippedExhausted.push(clean);
+    } else {
+      available.push(clean);
+    }
+  }
+  return {
+    available,
+    skippedExhausted,
+    allExhausted: available.length === 0,
+  };
+}
+
 export function getLiveQuotaSnapshot(
   state: LiveVoiceQuotaState,
   activeModel: string,
   nowMs = Date.now(),
+  fallbackCandidates?: readonly string[],
 ): LiveVoiceQuotaSnapshot {
   const current = rolloverLiveQuotaIfNeeded(state, nowMs);
-  const key = (activeModel || 'gemini-4-live').trim().toLowerCase();
+  const key = (activeModel || 'gemini-live-1').trim().toLowerCase();
   const modelEntry = current.exhaustedModels[key];
+  const primaryExhausted = Boolean(modelEntry && modelEntry.cooldownUntil > nowMs);
+  const fallbackPool =
+    fallbackCandidates && fallbackCandidates.length > 0
+      ? selectAvailableLiveModels(current, fallbackCandidates, nowMs)
+      : null;
+  const hasHealthyFallback = Boolean(fallbackPool && fallbackPool.available.length > 0);
+  const modelExhausted = primaryExhausted && !hasHealthyFallback;
   const anyExhaustedEntry =
     modelEntry ?? Object.values(current.exhaustedModels).find((e) => e.cooldownUntil > nowMs);
-  const modelExhausted = Boolean(modelEntry && modelEntry.cooldownUntil > nowMs);
-  const cooldownRemainingSec = anyExhaustedEntry
+  const cooldownRemainingSec = modelExhausted && anyExhaustedEntry
     ? Math.max(0, Math.ceil((anyExhaustedEntry.cooldownUntil - nowMs) / 1000))
     : 0;
 
@@ -286,7 +333,7 @@ export function getLiveQuotaSnapshot(
   return {
     dateKey: current.dateKey,
     tier: current.tier,
-    activeModel: activeModel || 'gemini-4-live',
+    activeModel: activeModel || 'gemini-live-1',
     dailyMinuteLimit: current.dailyMinuteLimit,
     dailySessionLimit: current.dailySessionLimit,
     usedMinutes,
@@ -304,22 +351,29 @@ export function getLiveQuotaSnapshot(
 }
 
 /**
- * Decides whether a typed text-chat turn should open a brand-new ephemeral Gemini Live
+ * Decides whether a typed text-chat turn should open an ephemeral Gemini Live
  * WebSocket (`runSilentLiveChatTurn`) vs using the standard REST chat model.
  *
- * On Free Tier (or whenever Live 4 quota is low/exhausted), typed text chat MUST NOT burn
- * scarce Gemini 4 Live Voice credits — reserve Live 4 credits for real voice sessions!
+ * Typed text routes through Live first whenever quota is not exhausted (on both
+ * free and billed tiers). Callers can pass `preserveFreeTierVoiceCredits: true`
+ * if they explicitly want to skip ephemeral Live turns on the free tier.
  */
 export function shouldUseSilentLiveForTypedChat(options: {
   quota: LiveVoiceQuotaSnapshot;
   liveOnlyEnabled: boolean;
   hasActiveVoiceSession: boolean;
   preserveFreeTierVoiceCredits?: boolean;
+  hasFallbackModelAvailable?: boolean;
 }): boolean {
   if (options.hasActiveVoiceSession) return true;
   if (!options.liveOnlyEnabled) return false;
-  if (options.quota.modelExhausted || options.quota.status === 'exhausted') return false;
-  if (options.preserveFreeTierVoiceCredits !== false && options.quota.tier === 'free') {
+  if (
+    (options.quota.modelExhausted || options.quota.status === 'exhausted') &&
+    options.hasFallbackModelAvailable !== true
+  ) {
+    return false;
+  }
+  if (options.preserveFreeTierVoiceCredits === true && options.quota.tier === 'free') {
     return false;
   }
   return true;

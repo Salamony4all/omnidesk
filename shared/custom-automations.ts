@@ -562,9 +562,70 @@ export function describeCustomAutomationStep(step: CustomAutomationStep): string
 }
 
 /**
- * Matches exact generic media-transport voice/chat commands ("play music", "pause music",
+ * Finds the best enabled custom automation to embed directly into the Play button
+ * for a given target device. Only selects automations with a real launch/tap/URL
+ * step (skipping pure media-toggle automations so pressing Play never pauses music).
+ */
+export function findEmbeddedPlayMusicAutomation(
+  automations: readonly CustomAutomation[] | undefined,
+  targetDevice: 'pc' | 'phone',
+): CustomAutomation | null {
+  if (!Array.isArray(automations) || automations.length === 0) return null;
+
+  const isActionableMusicLauncher = (auto: CustomAutomation): boolean =>
+    auto.steps.some(
+      (s) =>
+        s.kind === 'phone_tap_shortcut' ||
+        s.kind === 'phone_launch_app' ||
+        s.kind === 'phone_open_url' ||
+        s.kind === 'phone_tap' ||
+        s.kind === 'pc_launch_app' ||
+        s.kind === 'pc_open_url' ||
+        s.kind === 'pc_command',
+    );
+
+  let best: CustomAutomation | null = null;
+  let bestScore = 0;
+
+  for (const auto of automations) {
+    if (!auto?.enabled || !Array.isArray(auto.steps) || auto.steps.length === 0) continue;
+    const autoDevice = getAutomationTargetDevice(auto);
+    if (targetDevice === 'pc' && autoDevice === 'phone') continue;
+    if (targetDevice === 'phone' && autoDevice === 'pc') continue;
+    if (!isActionableMusicLauncher(auto)) continue;
+
+    const haystacks = [auto.name, ...(Array.isArray(auto.triggers) ? auto.triggers : [])]
+      .map((s) => normalizeAutomationPhrase(s))
+      .filter(Boolean);
+
+    let score = 0;
+    for (const h of haystacks) {
+      if (h === 'play music' || h === 'play the music') {
+        score = Math.max(score, 10);
+      } else if (/\b(?:play\s+music|yt\s+music|youtube\s+music)\b/.test(h)) {
+        score = Math.max(score, 8);
+      } else if (/\b(?:spotify|apple\s+music|soundcloud|deezer|tidal|music)\b/.test(h)) {
+        score = Math.max(score, 6);
+      }
+    }
+    if (score > 0 && autoDevice === targetDevice) {
+      score += 1;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = auto;
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Matches exact generic media-transport voice/chat commands ("pause music",
  * "next song", "volume up", etc.) so they execute directly through Media Control without
- * hijacking named song/app requests like "play jazz on Spotify" or "play Allem Alby on YouTube Music".
+ * hijacking "play music" (which belongs to the embedded Play button / AI) or named song/app
+ * requests like "play jazz on Spotify" or "play Allem Alby on YouTube Music".
  */
 export function matchQuickMediaCommand(utterance: string): {
   action: MediaControlAction;
@@ -580,7 +641,7 @@ export function matchQuickMediaCommand(utterance: string): {
 
   const patterns: Array<[RegExp, MediaControlAction, string]> = [
     [
-      /^(?:play\s+(?:the\s+)?(?:music|media|song|track|audio)|play\s+pause|toggle\s+(?:music|media|playback)|resume(?:\s+(?:the\s+)?(?:music|media))?|unpause(?:\s+(?:the\s+)?(?:music|media))?)$/,
+      /^(?:play\s+pause|toggle\s+(?:music|media|playback)|resume(?:\s+(?:the\s+)?(?:music|media))?|unpause(?:\s+(?:the\s+)?(?:music|media))?)$/,
       'play_pause',
       'Play / Pause',
     ],

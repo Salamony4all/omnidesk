@@ -162,16 +162,45 @@ test('tryInstantLocalPhoneCommand handles offline media and navigation with zero
 
   calls.length = 0;
   const playHit = await tryInstantLocalPhoneCommand('play music', [], { caller });
-  assert.equal(playHit.matched, true);
-  assert.equal(playHit.ok, true);
-  assert.equal(playHit.kind, 'media');
-  assert.deepEqual(calls.find((c) => c.path === '/key')?.body, { key: 'MEDIA_PLAY_PAUSE' });
+  assert.equal(playHit.matched, false);
+  assert.equal(calls.length, 0);
 
   // Explicit PC command must NOT be hijacked by local phone media control
   calls.length = 0;
   const pcSkip = await tryInstantLocalPhoneCommand('play music on my PC', [], { caller });
   assert.equal(pcSkip.matched, false);
   assert.equal(calls.length, 0);
+});
+
+test('executeStandalonePhoneTool runs embedded Play Music automation on MEDIA_PLAY when idle', async () => {
+  const { caller, calls } = createMockBridge((path) => {
+    if (path === '/status') {
+      return {
+        body: { ok: true, accessibility: true, width: 1080, height: 2400, screenOn: true, mediaPlaying: false },
+      };
+    }
+    if (path === '/open_url') return { body: { ok: true, result: 'opened' } };
+    return { body: { ok: true } };
+  });
+
+  const embedded: CustomAutomation[] = [
+    {
+      id: 'yt_music',
+      name: 'Play YT Music',
+      enabled: true,
+      triggers: ['play yt music'],
+      steps: [{ id: 's1', kind: 'phone_open_url', url: 'https://music.youtube.com', browser: 'brave' }],
+    },
+  ];
+  const res = await executeStandalonePhoneTool(
+    'android_phone_action',
+    { action: 'key', key: 'MEDIA_PLAY' },
+    embedded,
+    { caller },
+  );
+  assert.equal(res.ok, true);
+  assert.match(res.summary, /Play YT Music/);
+  assert.equal(calls.some((c) => c.path === '/open_url'), true);
 });
 
 test('runStandaloneGeminiChat guides setup when API key is empty and executes functionCall loop when keyed', async () => {
@@ -273,10 +302,10 @@ test('standalone Gemini Live wire protocol builders and parser follow v1beta sch
   assert.equal(setup.setup.model, 'models/gemini-4-live');
   assert.deepEqual(setup.setup.generationConfig.responseModalities, ['AUDIO']);
   assert.equal(setup.setup.generationConfig.thinkingConfig, undefined);
-  assert.equal(setup.setup.realtimeInputConfig?.automaticActivityDetection?.startOfSpeechSensitivity, 'START_SENSITIVITY_LOW');
+  assert.equal(setup.setup.realtimeInputConfig?.automaticActivityDetection?.startOfSpeechSensitivity, 'START_SENSITIVITY_HIGH');
   assert.equal(setup.setup.realtimeInputConfig?.automaticActivityDetection?.endOfSpeechSensitivity, 'END_SENSITIVITY_LOW');
   assert.equal(setup.setup.realtimeInputConfig?.automaticActivityDetection?.prefixPaddingMs, 300);
-  assert.equal(setup.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs, 1100);
+  assert.equal(setup.setup.realtimeInputConfig?.automaticActivityDetection?.silenceDurationMs, 1000);
   assert.ok(setup.setup.contextWindowCompression?.slidingWindow !== undefined);
   assert.ok(setup.setup.tools[0].functionDeclarations.every((d) => d.behavior === 'NON_BLOCKING'));
   assert.ok(setup.setup.tools[0].functionDeclarations.some((d) => d.name === 'run_steps'));
@@ -556,8 +585,9 @@ test('StandaloneGeminiLiveSession.updateConfig updates liveOnly, chatModel, and 
   }
 });
 
-test('DEFAULT_STANDALONE_SETTINGS defaults liveOnly to true and runStandaloneGeminiLiveTextTurn executes tools silently', async () => {
+test('DEFAULT_STANDALONE_SETTINGS defaults liveOnly to true and liveModel to gemini-live-1', async () => {
   assert.equal(DEFAULT_STANDALONE_SETTINGS.liveOnly, true);
+  assert.equal(DEFAULT_STANDALONE_SETTINGS.liveModel, 'gemini-live-1');
   assert.deepEqual(buildStandaloneLiveTextTurnMessage('Hi', true), {
     clientContent: { turns: [{ role: 'user', parts: [{ text: 'Hi' }] }], turnComplete: true },
   });
@@ -644,6 +674,20 @@ test('DEFAULT_STANDALONE_SETTINGS defaults liveOnly to true and runStandaloneGem
     assert.equal(audioChunks.length, 0);
     assert.ok(wsInstance !== null);
 
+    // With an API key configured, "play music" routes through Live instead of pre-LLM "Paused media" hijack
+    const playMusicRes = await runStandaloneGeminiLiveTextTurn({
+      prompt: 'play music',
+      apiKey: 'AIzaTest',
+      liveModel: 'gemini-4-live',
+      liveOnly: true,
+      history: [],
+      customAutomations: [],
+      caller,
+    });
+    assert.equal(playMusicRes.ok, true);
+    assert.doesNotMatch(playMusicRes.reply, /Paused media/i);
+    assert.equal(playMusicRes.reply, 'Returned to phone Home screen.');
+
     // Also verify reusing an already-open interactive session mutes audio only during the text turn
     let resolveReady!: () => void;
     const sessionReady = new Promise<void>((resolve) => {
@@ -694,6 +738,82 @@ test('DEFAULT_STANDALONE_SETTINGS defaults liveOnly to true and runStandaloneGem
     });
     assert.deepEqual(audioChunks, ['VOICE_OK']);
     session.close();
+
+    // Verify quota (1011) on primary model cascades cleanly to the next Live model instead of failing
+    const prevLs = (globalThis as { window?: unknown }).window;
+    const quotaMap = new Map<string, string>();
+    (globalThis as { window?: unknown }).window = {
+      localStorage: {
+        getItem: (k: string) => quotaMap.get(k) ?? null,
+        setItem: (k: string, v: string) => quotaMap.set(k, v),
+        removeItem: (k: string) => quotaMap.delete(k),
+      },
+    };
+    const attemptedModels: string[] = [];
+    class FallbackWs {
+      static OPEN = 1;
+      readyState = 1;
+      binaryType = 'arraybuffer';
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+      constructor() {
+        setTimeout(() => this.onopen?.(), 2);
+      }
+      send(payload: string) {
+        const parsed = JSON.parse(payload) as {
+          setup?: { model?: string };
+          clientContent?: { turnComplete?: boolean };
+          realtimeInput?: { text?: string };
+        };
+        if (parsed.setup?.model) {
+          attemptedModels.push(parsed.setup.model);
+          if (parsed.setup.model === 'models/gemini-live-1') {
+            setTimeout(() => {
+              this.readyState = 3;
+              this.onclose?.({ code: 1011, reason: 'You exceeded your current quota' });
+            }, 2);
+          } else {
+            setTimeout(() => {
+              this.onmessage?.({ data: JSON.stringify({ setupComplete: {} }) });
+            }, 2);
+          }
+        } else if (parsed.clientContent?.turnComplete || parsed.realtimeInput?.text) {
+          setTimeout(() => {
+            this.onmessage?.({
+              data: JSON.stringify({
+                serverContent: {
+                  outputTranscription: { text: 'Answered by fallback Live model.' },
+                  turnComplete: true,
+                },
+              }),
+            });
+          }, 2);
+        }
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    (globalThis as { WebSocket?: unknown }).WebSocket = FallbackWs;
+    try {
+      const fbRes = await runStandaloneGeminiLiveTextTurn({
+        prompt: 'hello',
+        apiKey: 'AIzaTest',
+        liveModel: 'gemini-live-1',
+        liveOnly: true,
+        history: [],
+        customAutomations: [],
+        caller,
+      });
+      assert.equal(fbRes.ok, true);
+      assert.equal(fbRes.reply, 'Answered by fallback Live model.');
+      assert.deepEqual(attemptedModels, ['models/gemini-live-1', 'models/gemini-4-live']);
+    } finally {
+      if (prevLs === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = prevLs;
+    }
   } finally {
     if (prevWebSocket === undefined) {
       delete (globalThis as { WebSocket?: unknown }).WebSocket;

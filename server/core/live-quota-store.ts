@@ -7,6 +7,7 @@ import {
   recordLiveSessionStart,
   recordLiveUsageSeconds,
   resetLiveQuotaState,
+  selectAvailableLiveModels,
   type LiveVoiceQuotaState,
 } from '../../shared/live-quota.ts';
 import type { LiveVoiceQuotaSnapshot, LiveVoiceQuotaTier } from '../../shared/types.ts';
@@ -49,12 +50,17 @@ export class LiveQuotaStore {
     }
   }
 
-  getSnapshot(activeModel: string, tier?: LiveVoiceQuotaTier, now = Date.now()): LiveVoiceQuotaSnapshot {
+  getSnapshot(
+    activeModel: string,
+    tier?: LiveVoiceQuotaTier,
+    now = Date.now(),
+    fallbackCandidates?: readonly string[],
+  ): LiveVoiceQuotaSnapshot {
     if (tier && this.state.tier !== tier) {
       this.state = { ...this.state, tier };
       this.save();
     }
-    return getLiveQuotaSnapshot(this.state, activeModel, now);
+    return getLiveQuotaSnapshot(this.state, activeModel, now, fallbackCandidates);
   }
 
   recordSessionStart(model: string, now = Date.now()): LiveVoiceQuotaSnapshot {
@@ -79,5 +85,12 @@ export class LiveQuotaStore {
     this.state = resetLiveQuotaState(this.state, now);
     this.save();
     return getLiveQuotaSnapshot(this.state, activeModel, now);
+  }
+
+  selectAvailableModels(
+    candidates: readonly string[],
+    now = Date.now(),
+  ): { available: string[]; skippedExhausted: string[]; allExhausted: boolean } {
+    return selectAvailableLiveModels(this.state, candidates, now);
   }
 }

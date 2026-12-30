@@ -503,8 +503,12 @@ export function buildFloatingPillHtml(): string {
   if (controlChannel) {
     controlChannel.onmessage = function(ev) {
       var data = ev && ev.data;
-      if (data && data.type === 'state' && data.state) {
-        liveVoiceState = Object.assign({}, liveVoiceState, data.state);
+      if (!data || typeof data !== 'object') return;
+      var payload = (data.type === 'state' && data.state && typeof data.state === 'object')
+        ? data.state
+        : (typeof data.voice === 'boolean' || typeof data.outputMuted === 'boolean' ? data : null);
+      if (payload) {
+        liveVoiceState = Object.assign({}, liveVoiceState, payload);
         render(state);
       }
     };

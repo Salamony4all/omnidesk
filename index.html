@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#09090B" />
+    <meta name="theme-color" content="#FFFFFF" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -51,19 +51,25 @@
             params.get('remote') === '1' ||
             params.get('standalone') === '1';
           var saved = null;
-          try {
-            saved = window.localStorage.getItem(isPhone ? 'omnidesk_remote_theme' : 'omnidesk_theme');
-          } catch (_) {}
-          var isDark = isPhone
-            ? saved === 'dark' ||
-              (saved !== 'light' &&
-                window.matchMedia &&
-                window.matchMedia('(prefers-color-scheme: dark)').matches)
-            : saved === 'dark';
+          if (isPhone && window.OmniPhoneLiveNative && typeof window.OmniPhoneLiveNative.getTheme === 'function') {
+            try {
+              var nativeTheme = window.OmniPhoneLiveNative.getTheme();
+              if (nativeTheme === 'dark' || nativeTheme === 'light') saved = nativeTheme;
+            } catch (_) {}
+          }
+          if (saved !== 'dark' && saved !== 'light') {
+            try {
+              saved = window.localStorage.getItem(isPhone ? 'omnidesk_remote_theme' : 'omnidesk_theme');
+            } catch (_) {}
+          }
+          var isDark = saved === 'dark';
           var root = document.documentElement;
           root.classList.toggle('dark', isDark);
+          root.style.colorScheme = isDark ? 'dark' : 'light';
           root.style.backgroundColor = isDark ? '#09090B' : '#FFFFFF';
           root.style.color = isDark ? '#F4F4F5' : '#18181B';
+          var themeMeta = document.querySelector('meta[name="theme-color"]');
+          if (themeMeta) themeMeta.setAttribute('content', isDark ? '#09090B' : '#FFFFFF');
           if (!isPhone && typeof window.fetch === 'function') {
             window.__OMNIDESK_BOOTSTRAP_PROMISE__ = window
               .fetch('/api/bootstrap')

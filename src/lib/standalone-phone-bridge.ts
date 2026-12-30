@@ -6,6 +6,7 @@ import {
 import {
   detectExplicitUtteranceDevice,
   findCustomAutomationByNameOrId,
+  findEmbeddedPlayMusicAutomation,
   mapMediaActionToAndroidKey,
   matchCustomAutomation,
   matchQuickMediaCommand,
@@ -132,6 +133,7 @@ export function stopLocalPhoneGesture(caller?: StandaloneBridgeCaller): { ok: bo
 interface ExtendedNativePhoneBridge extends StandaloneBridgeCaller {
   returnToApp?: () => boolean;
   onTaskOverlayState?: (model: string, caption: string, running: boolean, targetName: string) => void;
+  getTheme?: () => string;
   setTheme?: (theme: 'light' | 'dark') => void;
   updateEndpoints?: (endpointsJson: string) => void;
 }
@@ -139,6 +141,16 @@ interface ExtendedNativePhoneBridge extends StandaloneBridgeCaller {
 function defaultLiveNativeHost(): ExtendedNativePhoneBridge | undefined {
   if (typeof window === 'undefined') return undefined;
   return (window as Window & { OmniPhoneLiveNative?: ExtendedNativePhoneBridge }).OmniPhoneLiveNative;
+}
+
+export function readNativeTheme(): 'light' | 'dark' | null {
+  try {
+    const raw = defaultLiveNativeHost()?.getTheme?.();
+    if (raw === 'dark' || raw === 'light') return raw;
+  } catch {
+    // Ignore on older APK builds or browser contexts
+  }
+  return null;
 }
 
 export function syncNativeTheme(theme: 'light' | 'dark'): void {
@@ -1215,6 +1227,23 @@ export async function executeStandalonePhoneTool(
       ...(typeof args.label === 'string' ? { label: args.label } : {}),
       ...(typeof args.snapshot_id === 'string' ? { snapshot_id: args.snapshot_id } : {}),
     };
+    if (actionInput.action === 'key' && actionInput.key === 'MEDIA_PLAY') {
+      const embeddedPlay = findEmbeddedPlayMusicAutomation(automations, 'phone');
+      if (embeddedPlay) {
+        const st = await getLocalPhoneStatus(options?.caller);
+        if (!st.mediaPlaying) {
+          const autoRes = await runLocalCustomAutomation(embeddedPlay, {
+            caller: options?.caller,
+            signal: options?.signal,
+          });
+          return {
+            ok: autoRes.ok,
+            summary: autoRes.summary,
+            response: { ...autoRes, mediaPlaying: autoRes.ok },
+          };
+        }
+      }
+    }
     const res = await executeLocalPhoneAction(actionInput, {
       caller: options?.caller,
       signal: options?.signal,
@@ -1318,12 +1347,20 @@ export async function tryInstantLocalPhoneCommand(
   if (mediaHit && mediaHit.explicitDevice !== 'pc') {
     const key = mapMediaActionToAndroidKey(mediaHit.action);
     const res = await executeLocalPhoneAction({ action: 'key', key }, options);
-    const statusLabel =
-      res.ok && res.data && typeof res.data.mediaPlaying === 'boolean'
-        ? res.data.mediaPlaying
-          ? 'Playing media'
-          : 'Paused media'
-        : mediaHit.label;
+    let statusLabel = mediaHit.label;
+    if (res.ok) {
+      if (mediaHit.action === 'pause') {
+        statusLabel = 'Paused media';
+      } else if (mediaHit.action === 'play') {
+        statusLabel = 'Playing media';
+      } else if (
+        mediaHit.action === 'play_pause' &&
+        res.data &&
+        typeof res.data.mediaPlaying === 'boolean'
+      ) {
+        statusLabel = res.data.mediaPlaying ? 'Playing media' : 'Paused media';
+      }
+    }
     return {
       matched: true,
       ok: res.ok,

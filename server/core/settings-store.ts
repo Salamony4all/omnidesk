@@ -35,7 +35,7 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
   customAutomations: [],
   voice: {
     defaultMode: 'live',
-    liveModel: 'gemini-4-live',
+    liveModel: 'gemini-live-1',
     idleTimeoutSec: 60,
     voiceName: 'Zephyr',
     liveScreenEnabled: false,
@@ -43,7 +43,7 @@ const DEFAULT_PERSISTED_SETTINGS: PersistedSettings = {
     liveScreenDiffThreshold: 0.025,
     liveToolControl: true,
     liveAutoDelegate: false,
-    liveOutputMuted: true,
+    liveOutputMuted: false,
     liveThinkingLevel: 'minimal',
     liveGoogleSearch: true,
     liveProactiveVideo: false,
@@ -244,49 +244,59 @@ export class SettingsStore {
   private load(): PersistedSettings {
     try {
       if (!fs.existsSync(this.filePath)) {
-        return structuredClone(DEFAULT_PERSISTED_SETTINGS);
+        const fresh = structuredClone(DEFAULT_PERSISTED_SETTINGS) as PersistedSettings & {
+          customAutomationsMigratedV2?: boolean;
+          voice: PersistedSettings['voice'] & {
+            muteDefaultMigrated?: boolean;
+            voiceActivationMigratedV3?: boolean;
+          };
+        };
+        fresh.customAutomationsMigratedV2 = true;
+        fresh.voice.muteDefaultMigrated = true;
+        fresh.voice.voiceActivationMigratedV3 = true;
+        return fresh;
       }
       const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-      const needsMuteDefaultMigration = raw?.voice?.muteDefaultMigrated !== true;
+      const needsVoiceActivationMigration = raw?.voice?.voiceActivationMigratedV3 !== true;
       const needsAutomationsMigration = raw?.customAutomationsMigratedV2 !== true;
       const sanitizedAutos = sanitizeCustomAutomations(raw?.customAutomations ?? []);
       const migratedAutos = needsAutomationsMigration
         ? migrateLegacyCustomAutomations(sanitizedAutos)
         : { automations: sanitizedAutos, changed: false };
-      const merged: PersistedSettings = {
+      const existingLiveModel =
+        typeof raw?.voice?.liveModel === 'string' ? raw.voice.liveModel.trim() : '';
+      const upgradedLiveModel =
+        !existingLiveModel ||
+        existingLiveModel === 'gemini-3.8-live' ||
+        existingLiveModel === 'gemini-4-live'
+          ? 'gemini-live-1'
+          : existingLiveModel;
+      const merged = {
         ...DEFAULT_PERSISTED_SETTINGS,
         ...raw,
+        customAutomationsMigratedV2: true,
         customAutomations: migratedAutos.automations,
         voice: {
           ...DEFAULT_PERSISTED_SETTINGS.voice,
           ...(raw.voice ?? {}),
-          ...(needsMuteDefaultMigration
+          ...(needsVoiceActivationMigration
             ? {
                 defaultMode: 'live' as const,
-                liveOutputMuted: true,
+                liveOutputMuted: false,
+                liveModel: upgradedLiveModel,
               }
             : {}),
+          muteDefaultMigrated: true,
+          voiceActivationMigratedV3: true,
         },
         updates: {
           ...DEFAULT_PERSISTED_SETTINGS.updates,
           ...(raw.updates ?? {}),
         },
-      };
-      if (needsMuteDefaultMigration || needsAutomationsMigration) {
+      } as PersistedSettings;
+      if (needsVoiceActivationMigration || needsAutomationsMigration) {
         try {
-          fs.writeFileSync(
-            this.filePath,
-            JSON.stringify(
-              {
-                ...merged,
-                customAutomationsMigratedV2: true,
-                voice: { ...merged.voice, muteDefaultMigrated: true },
-              },
-              null,
-              2,
-            ),
-            'utf8',
-          );
+          fs.writeFileSync(this.filePath, JSON.stringify(merged, null, 2), 'utf8');
         } catch {
           // Ignore write failures in read-only environments
         }

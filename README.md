@@ -1,4 +1,4 @@
-# OmniDesk MCP (v2.0.32)
+# OmniDesk MCP (v2.0.33)
 
 OmniDesk runs a local MCP server and desktop console for Windows — plus a full **Standalone Android Phone App** where pairing with a PC is optional. Directly voice (Gemini Live) and chat (Gemini REST + tool calling + 0ms offline Custom Actions & media controls) your phone without a PC, or optionally pair over Wi-Fi, Phone Hotspot, or 4G/5G via one-scan QR code to toggle live between **PC** and **Phone** with 30–60 FPS WebRTC desktop streaming and a system-wide Android Floating Voice Orb while minimized.
 
@@ -6,9 +6,9 @@ OmniDesk runs a local MCP server and desktop console for Windows — plus a full
 
 | Package | Best For | Download |
 | --- | --- | --- |
-| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and automatic updates | [**`OmniDesk-MCP-Setup-2.0.32.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.32/OmniDesk-MCP-Setup-2.0.32.exe) |
-| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-2.0.32.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.32/OmniDesk-MCP-Portable-2.0.32.exe) |
-| **Checksums** | SHA-256 verification for Windows executables and Android APKs | [**`SHA256SUMS.txt`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.32/SHA256SUMS.txt) |
+| **Installer (NSIS)** | Recommended — tray icon, shortcuts, and automatic updates | [**`OmniDesk-MCP-Setup-2.0.33.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.33/OmniDesk-MCP-Setup-2.0.33.exe) |
+| **Portable** | Run directly from any folder with zero install | [**`OmniDesk-MCP-Portable-2.0.33.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.33/OmniDesk-MCP-Portable-2.0.33.exe) |
+| **Checksums** | SHA-256 verification for Windows executables and Android APKs | [**`SHA256SUMS.txt`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.33/SHA256SUMS.txt) |
 | **All Releases** | Latest builds and release notes | [**Releases Page**](https://github.com/Salamony4all/omnidesk/releases/latest) |
 
 > **Windows SmartScreen:** Personal releases are unsigned by default. On first launch, click **More info → Run anyway**.
@@ -29,14 +29,24 @@ Use this when you want a fresh PC app and a fresh phone app.
 
 1. Close OmniDesk on the PC. Uninstall **OmniDesk MCP** from Windows Settings → Apps.
 2. To clear saved settings, pairing, and provider keys, delete `%APPDATA%\OmniDesk MCP\` after the uninstall. Skip this step if you want the new installer to keep those files.
-3. Install [**`OmniDesk-MCP-Setup-2.0.32.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.32/OmniDesk-MCP-Setup-2.0.32.exe). On the SmartScreen prompt, click **More info → Run anyway**.
-4. On the phone, uninstall **OmniDesk Phone**, then install [**`OmniDeskPhone-0.5.32-omni-release.apk`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.32/OmniDeskPhone-0.5.32-omni-release.apk). Allow installs from the file manager if Android asks.
+3. Install [**`OmniDesk-MCP-Setup-2.0.33.exe`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.33/OmniDesk-MCP-Setup-2.0.33.exe). On the SmartScreen prompt, click **More info → Run anyway**.
+4. On the phone, uninstall **OmniDesk Phone**, then install [**`OmniDeskPhone-0.5.33-omni-release.apk`**](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.33/OmniDeskPhone-0.5.33-omni-release.apk). Allow installs from the file manager if Android asks.
 5. **Standalone (no PC needed):** Open OmniDesk Phone — it launches directly into phone Voice & Chat. Enable **Accessibility → OmniDesk** when prompted, and add your Gemini API key under **Settings (⚙) → AI** for full Gemini chat & Live Voice (instant Actions, media controls, and basic `open <app>` commands work even without a key). *Optional PC pairing:* Open OmniDesk on the PC, turn on **Connect → Phone Remote** (the Hotspot / 5G HTTPS tunnel starts automatically on Windows), tap **Connect PC** on your phone, and scan the QR code. Developer options and wireless debugging are not required.
 6. Tap the target switch so it says **Phone**, or say **Hey Omni** or **switch to phone**. Commands then control the phone itself. Say **switch to PC** to control the computer again.
 7. Enable hands-free voice wake or tap the floating Voice Orb. Gemini Live starts with spoken replies on, stays connected even when OmniDesk Phone is minimized to Home or another app (showing a draggable floating Voice Orb capsule on screen), executes quick actions in under a second, and delegates complex multi-step workflows to your picked reasoning model.
-8. Open the phone Controls drawer to pick a **Live API** model such as `gemini-4-live`, copy your session code, or reconnect.
+8. Open the phone Controls drawer to pick a **Live API** model such as `gemini-live-1` or `gemini-4-live`, copy your session code, or reconnect.
 
 An in-place update keeps settings, API keys, sessions, and pairing — and automatically clears stale Chromium/WebView caches and legacy ServiceWorkers so you never need `Ctrl+Shift+R` or a manual refresh after updating. A clean reinstall after deleting the app data folder starts unpaired, with no saved keys.
+
+## What's New in v2.0.33
+
+### Instant Live Voice Activation, High-Limit `gemini-live-1` Multi-Model Failover, Paired Disconnect, Synced Light/Dark Theme & Embedded Play Music Button (Android 0.5.33)
+
+- **Instant 1-tap Live Voice activation (no text required first):** Wired the Phone composer mic button directly to `phoneLive.start()` in both Standalone and Paired modes (moving `Auto Wake` to its own toggle pill and lowering Android AEC/NS VAD `minThreshold` to `0.045`); registered server `clientWs.on('message')` *before* Gemini handshake completion to buffer early `voice`/`output_mute`/audio frames without loss; switched server & standalone VAD to `START_SENSITIVITY_HIGH` (`silenceDurationMs: 1000`); and unmuted interactive Live Voice by default while keeping typed Live text turns 100% silent.
+- **High-limit Google Live API default (`gemini-live-1`) & automatic multi-model failover:** Defaults to Google's highest-limit Stable Live model (`gemini-live-1` → `gemini-4-live` → discovered interactive `BidiGenerateContent` models → `gemini-2.5-flash-native-audio-preview-12-2025`, excluding Live-Interactions-only `gemini-live-duplex-1` and shut-down models); adds per-model quota cooldown filtering plus automatic startup and mid-session `1011`/quota failover across PC bridge, standalone Live Voice, and typed Live chat.
+- **Paired `Disconnect` replacement, native Light/Dark theme sync & Standalone settings polish:** Replaced paired `Phone Only` buttons with labeled **Disconnect** (2.5s timeout + clean standalone transition on Android); added `OmniActivity.getTheme()`, light `Theme.Omni` defaults, and `colorScheme`/`theme-color` syncing so Phone settings & native dropdowns always match the active theme toggle; fixed standalone settings guards; and removed the mobile `Watch` toggle while adding a cost/privacy warning on Desktop (off by default).
+- **Embedded `Play Music` automation on the Play button & Live-first typed chat:** Embedded matching saved music launch workflows directly into the Play button (with emerald indicator dot and `Play: <name>` label); removed pre-LLM `"play music"` → `"Paused media"` hijacking across PC, Phone, and Android `LocalPhoneVoice`; routed typed text (including attachments) through Live first on both Free and Billed tiers whenever Live quota is available; and aligned Desktop `ControlStrip` ↔ Floating Capsule `BroadcastChannel` state sync.
+- **Android 0.5.33 / v2.0.33:** versionCode 44 and package versionName `0.5.33-omni`.
 
 ## What's New in v2.0.32
 
@@ -276,10 +286,10 @@ An in-place update keeps settings, API keys, sessions, and pairing — and autom
 
 | Artifact | Install | Notes |
 | --- | --- | --- |
-| **Release APK** | [`OmniDeskPhone-0.5.32-omni-release.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.32/OmniDeskPhone-0.5.32-omni-release.apk) | Signed release key; standalone phone mode, background Live Voice, floating Voice Orb capsule & optional Wi-Fi/Hotspot/5G PC pairing |
-| **Debug APK** | [`OmniDeskPhone-0.5.32-omni-debug.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.32/OmniDeskPhone-0.5.32-omni-debug.apk) | Allows cleartext LAN HTTP for trusted-LAN testing |
+| **Release APK** | [`OmniDeskPhone-0.5.33-omni-release.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.33/OmniDeskPhone-0.5.33-omni-release.apk) | Signed release key; standalone phone mode, background Live Voice, floating Voice Orb capsule & optional Wi-Fi/Hotspot/5G PC pairing |
+| **Debug APK** | [`OmniDeskPhone-0.5.33-omni-debug.apk`](https://github.com/Salamony4all/omnidesk/releases/download/v2.0.33/OmniDeskPhone-0.5.33-omni-debug.apk) | Allows cleartext LAN HTTP for trusted-LAN testing |
 
-Install with a file manager (allow unknown sources) or `adb install -r <apk>`. For a clean phone reinstall, uninstall the old OmniDesk Phone first, then install the 0.5.32 release APK. On launch, OmniDesk Phone opens directly in **Standalone Mode** with no PC required — add your Gemini API key under **Settings (⚙) → AI** for direct Gemini Live voice & tool-calling chat (offline Actions, media controls, and basic app launches work right away). Enable **Accessibility → OmniDesk** only when the phone asks. Developer options and wireless debugging are not required. To optionally pair with a PC, tap **Connect PC** and scan the QR code under **Connect → Phone Remote** on Windows. The pairing QR carries the PC LAN addresses, HTTPS tunnel URL, pairing token, and 6-digit code. On Wi-Fi, the phone tries LAN first (2.5s fast timeout) then HTTPS tunnel; on Phone Hotspot or 4G/5G mobile data, it connects over the HTTPS tunnel immediately. After pairing, the phone keeps the session code and does not ask for it again. Tap **PC | Phone**, or say *"switch to phone"* / *"switch to PC"*, to control either device smoothly. Enable hands-free voice wake or tap the floating Voice Orb to run fast Gemini Live voice commands and multi-step delegated workflows across screens—when OmniDesk Phone is minimized during an active conversation, the session stays live and a draggable Floating Voice Orb capsule appears over other apps. The APK is attached to the v2.0.32 GitHub release, and Connect → Phone Remote offers the same release APK with a download button and QR code.
+Install with a file manager (allow unknown sources) or `adb install -r <apk>`. For a clean phone reinstall, uninstall the old OmniDesk Phone first, then install the 0.5.33 release APK. On launch, OmniDesk Phone opens directly in **Standalone Mode** with no PC required — add your Gemini API key under **Settings (⚙) → AI** for direct Gemini Live voice & tool-calling chat (offline Actions, media controls, and basic app launches work right away). Enable **Accessibility → OmniDesk** only when the phone asks. Developer options and wireless debugging are not required. To optionally pair with a PC, tap **Connect PC** and scan the QR code under **Connect → Phone Remote** on Windows. The pairing QR carries the PC LAN addresses, HTTPS tunnel URL, pairing token, and 6-digit code. On Wi-Fi, the phone tries LAN first (2.5s fast timeout) then HTTPS tunnel; on Phone Hotspot or 4G/5G mobile data, it connects over the HTTPS tunnel immediately. After pairing, the phone keeps the session code and does not ask for it again. Tap **PC | Phone**, or say *"switch to phone"* / *"switch to PC"*, to control either device smoothly. Enable hands-free voice wake or tap the floating Voice Orb to run fast Gemini Live voice commands and multi-step delegated workflows across screens—when OmniDesk Phone is minimized during an active conversation, the session stays live and a draggable Floating Voice Orb capsule appears over other apps. The APK is attached to the v2.0.33 GitHub release, and Connect → Phone Remote offers the same release APK with a download button and QR code.
 
 ## What's New in v1.8.0
 

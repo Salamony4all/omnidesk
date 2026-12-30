@@ -5,6 +5,7 @@ import type { RemotePairingManager } from './remote-pairing.ts';
 import type { PairedRemoteDevice } from '../../shared/types.ts';
 import { normalizeControlTarget, parsePhoneControlPhrase, swapControlTarget } from '../../shared/phone-control-guard.ts';
 import {
+  findEmbeddedPlayMusicAutomation,
   mapMediaActionToAndroidKey,
   mapMediaActionToWindowsHotkey,
   matchCustomAutomation,
@@ -617,6 +618,39 @@ export function createRemoteControlRouter(
     }
     const target =
       normalizeControlTarget(req.body?.target) ?? runtime.getControlTargetState().activeTarget;
+
+    // Embed the matching saved "Play Music" automation directly into the Play button
+    // so tapping Play (or clicking via any model) launches the music workflow cleanly
+    // instead of toggling playback off.
+    if (
+      mediaAction === 'play' ||
+      (mediaAction === 'play_pause' && !mediaPlayingByTarget[target])
+    ) {
+      const embeddedPlay = findEmbeddedPlayMusicAutomation(
+        runtime.getSettings().customAutomations,
+        target,
+      );
+      if (embeddedPlay) {
+        const autoRes = await runtime.runCustomAutomation(embeddedPlay, {
+          source: 'text_chat',
+          actorLabel: `Media Play (${req.remoteDevice!.label})`,
+        });
+        if (autoRes.ok) {
+          mediaPlayingByTarget[target] = true;
+        }
+        res.status(autoRes.ok ? 200 : 409).json({
+          ok: autoRes.ok,
+          target,
+          action: mediaAction,
+          mediaPlaying: mediaPlayingByTarget[target],
+          automationId: embeddedPlay.id,
+          summary: autoRes.summary,
+          error: autoRes.error,
+        });
+        return;
+      }
+    }
+
     if (target === 'phone') {
       const phoneRes = await runtime.executeAndroidPhoneAction(
         { action: 'key', key: mapMediaActionToAndroidKey(mediaAction) },

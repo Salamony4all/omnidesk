@@ -418,7 +418,7 @@ test('RemoteScreenStage shows a signal-lost overlay instead of leaving a black f
   assert.match(html, /Reconnect/);
 });
 
-test('PhoneControlsDrawer toggles Play/Pause icon and renders Phone Only button when paired', () => {
+test('PhoneControlsDrawer toggles Play/Pause icon with embedded automation, hides Watch, and shows Disconnect when paired', () => {
   const pausedHtml = renderToStaticMarkup(
     <PhoneControlsDrawer
       controlsTab="quick"
@@ -431,11 +431,11 @@ test('PhoneControlsDrawer toggles Play/Pause icon and renders Phone Only button 
       onToggleLiveOnly={() => {}}
       mediaBusy={false}
       mediaPlaying={false}
+      embeddedPlayAutomationName="Play YT Music"
       hardStopped={false}
       mediaFeedback={null}
       onSendMediaAction={() => {}}
       onQuickPhoneKey={() => {}}
-      onSwitchToPhoneOnly={() => {}}
       savedAutomations={[]}
       enabledAutomations={[]}
       onSaveAutomations={async () => {}}
@@ -462,13 +462,17 @@ test('PhoneControlsDrawer toggles Play/Pause icon and renders Phone Only button 
       theme="light"
       onToggleTheme={() => {}}
       onDisconnect={() => {}}
+      standaloneProactiveVideo={false}
+      onToggleStandaloneProactiveVideo={() => {}}
     />,
   );
   assert.match(pausedHtml, /data-testid="phone-media-play-pause-btn"/);
   assert.match(pausedHtml, /data-playing="false"/);
-  assert.match(pausedHtml, /aria-label="Play media"/);
-  assert.match(pausedHtml, /data-testid="phone-drawer-standalone-btn"/);
-  assert.match(pausedHtml, /Phone Only/);
+  assert.match(pausedHtml, /aria-label="Play: Play YT Music"/);
+  assert.doesNotMatch(pausedHtml, /data-testid="phone-drawer-standalone-btn"/);
+  assert.doesNotMatch(pausedHtml, /id="standalone-live-watch"/);
+  assert.match(pausedHtml, /data-testid="phone-disconnect-btn"/);
+  assert.match(pausedHtml, /Disconnect/);
 
   const playingHtml = renderToStaticMarkup(
     <PhoneControlsDrawer
@@ -482,6 +486,7 @@ test('PhoneControlsDrawer toggles Play/Pause icon and renders Phone Only button 
       onToggleLiveOnly={() => {}}
       mediaBusy={false}
       mediaPlaying={true}
+      embeddedPlayAutomationName="Play YT Music"
       hardStopped={false}
       mediaFeedback={null}
       onSendMediaAction={() => {}}

@@ -1,5 +1,10 @@
 import { detectExplicitUtteranceDevice } from '../../shared/custom-automations.ts';
-import type { ChatStreamItem, CustomAutomation, LiveThinkingLevel } from '../../shared/types.ts';
+import type {
+  ChatImageAttachment,
+  ChatStreamItem,
+  CustomAutomation,
+  LiveThinkingLevel,
+} from '../../shared/types.ts';
 import { createSilentPcm16Base64 } from '../../shared/voice-audio.ts';
 import {
   buildStandalonePhoneToolDeclarations,
@@ -18,6 +23,11 @@ import {
 import { formatLiveQuotaErrorMessage, isLiveQuotaError } from '../../shared/live-quota.ts';
 import { selectTaskHistory } from '../../shared/task-context-utils.ts';
 import {
+  buildLiveModelFallbackChain,
+  DEFAULT_GOOGLE_LIVE_MODEL,
+} from '../../shared/google-models.ts';
+import {
+  getAvailableStandaloneLiveModels,
   markStandaloneLiveExhausted,
   recordStandaloneLiveStart,
   recordStandaloneLiveUsage,
@@ -107,10 +117,13 @@ export function buildStandaloneLiveSetupMessage(options: {
   enableSessionResumption?: boolean;
   resumptionHandle?: string;
   recentSessionSummary?: string;
+  minimalFallback?: boolean;
 }): Record<string, unknown> {
-  const cleanModel = (options.model || 'gemini-4-live').replace(/^models\//, '').trim();
+  const cleanModel = (options.model || DEFAULT_GOOGLE_LIVE_MODEL).replace(/^models\//, '').trim();
+  const minimal = Boolean(options.minimalFallback);
   const includeDelegation = options.liveOnly === false;
   const activeThinkingLevel =
+    !minimal &&
     supportsStandaloneThinking(cleanModel) &&
     (options.thinkingLevel === 'low' ||
       options.thinkingLevel === 'medium' ||
@@ -121,7 +134,7 @@ export function buildStandaloneLiveSetupMessage(options: {
     .map((v) => v.trim())
     .filter((v) => v.length >= 2 && v.length <= 40)
     .slice(0, 50);
-  const supportsCustomVocab = cleanModel.toLowerCase().startsWith('gemini-transcribe-live');
+  const supportsCustomVocab = !minimal && cleanModel.toLowerCase().startsWith('gemini-transcribe-live');
   const instructionText =
     options.systemInstruction ??
     buildStandaloneSystemInstruction(options.customAutomations ?? [], {
@@ -141,40 +154,45 @@ export function buildStandaloneLiveSetupMessage(options: {
       }),
     },
   ];
-  if (options.googleSearch) {
+  if (options.googleSearch && !minimal) {
     tools.push({ googleSearch: {} });
   }
+  const generationConfig: Record<string, unknown> = {
+    responseModalities: ['AUDIO'],
+    ...(!minimal
+      ? {
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: options.voiceName || 'Aoede',
+              },
+            },
+          },
+        }
+      : {}),
+    ...(activeThinkingLevel ? { thinkingConfig: { thinkingLevel: activeThinkingLevel } } : {}),
+  };
   const setup: Record<string, unknown> = {
     model: `models/${cleanModel}`,
-    generationConfig: {
-      responseModalities: ['AUDIO'],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: {
-            voiceName: options.voiceName || 'Aoede',
-          },
-        },
-      },
-      ...(activeThinkingLevel ? { thinkingConfig: { thinkingLevel: activeThinkingLevel } } : {}),
-    },
+    generationConfig,
     realtimeInputConfig: {
       automaticActivityDetection: {
-        startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
+        startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
         endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
         prefixPaddingMs: 300,
-        silenceDurationMs: 1100,
+        silenceDurationMs: 1000,
       },
-      ...(options.proactiveVideo
+      ...(options.proactiveVideo && !minimal
         ? { turnCoverage: 'TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO' }
         : {}),
     },
     contextWindowCompression: {
       slidingWindow: {},
     },
-    ...(options.proactiveVideo
+    ...(options.proactiveVideo && !minimal
       ? { proactivity: { proactiveAudio: true, proactiveVideo: true } }
       : {}),
-    ...(options.enableSessionResumption || options.resumptionHandle
+    ...(!minimal && (options.enableSessionResumption || options.resumptionHandle)
       ? {
           sessionResumption: options.resumptionHandle
             ? { handle: options.resumptionHandle }
@@ -365,6 +383,7 @@ export class StandaloneGeminiLiveSession {
   private thinkingLevel: LiveThinkingLevel;
   private googleSearch: boolean;
   private proactiveVideo: boolean;
+  private readonly minimalFallback: boolean;
   private readonly history: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>;
   private seededHistory = false;
   private resumptionHandle: string | undefined;
@@ -384,6 +403,7 @@ export class StandaloneGeminiLiveSession {
     thinkingLevel?: LiveThinkingLevel;
     googleSearch?: boolean;
     proactiveVideo?: boolean;
+    minimalFallback?: boolean;
     history?: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>;
     customAutomations: readonly CustomAutomation[];
     callbacks: StandaloneGeminiLiveCallbacks;
@@ -391,12 +411,13 @@ export class StandaloneGeminiLiveSession {
     fetchImpl?: typeof fetch;
   }) {
     this.apiKey = options.apiKey.trim();
-    this.model = (options.model || 'gemini-4-live').replace(/^models\//, '').trim();
+    this.model = (options.model || DEFAULT_GOOGLE_LIVE_MODEL).replace(/^models\//, '').trim();
     this.chatModel = options.chatModel || 'gemini-2.5-flash';
     this.liveOnly = options.liveOnly !== false;
     this.thinkingLevel = options.thinkingLevel ?? 'minimal';
     this.googleSearch = options.googleSearch !== false;
     this.proactiveVideo = Boolean(options.proactiveVideo);
+    this.minimalFallback = Boolean(options.minimalFallback);
     this.history = options.history ?? [];
     this.fetchImpl = options.fetchImpl;
     this.callbacks = options.callbacks;
@@ -466,6 +487,7 @@ export class StandaloneGeminiLiveSession {
         thinkingLevel: this.thinkingLevel,
         googleSearch: this.googleSearch,
         proactiveVideo: this.proactiveVideo,
+        minimalFallback: this.minimalFallback,
         customVocabulary: this.getCustomVocabulary(),
         enableSessionResumption: true,
         resumptionHandle: resumeHandle,
@@ -859,12 +881,14 @@ export class StandaloneGeminiLiveSession {
   executeSilentTextTurn(
     prompt: string,
     options?: {
+      attachments?: readonly ChatImageAttachment[];
       signal?: AbortSignal;
       onToolEvent?: (ev: StandaloneToolEvent) => void;
     },
   ): Promise<StandaloneGeminiChatResult> {
     const cleanPrompt = prompt.trim();
-    if (!cleanPrompt) {
+    const attachments = options?.attachments ?? [];
+    if (!cleanPrompt && attachments.length === 0) {
       return Promise.resolve({ ok: false, reply: '', toolSteps: [], error: 'Message is empty.' });
     }
     if (!this.ready || this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
@@ -887,7 +911,7 @@ export class StandaloneGeminiLiveSession {
       return Promise.resolve({ ok: false, reply: '', toolSteps: [], error: 'Stopped' });
     }
 
-    this.lastUserTranscript = cleanPrompt;
+    this.lastUserTranscript = cleanPrompt || 'Analyze the attached image.';
     this.consecutiveActionFailures = 0;
     this.lastMediaSentAt = Date.now();
 
@@ -924,8 +948,25 @@ export class StandaloneGeminiLiveSession {
 
       const useClientContent = this.model.toLowerCase().startsWith('gemini-4-live');
       try {
+        for (const att of attachments) {
+          const dataUrl = att.dataUrl || '';
+          const commaIdx = dataUrl.indexOf(',');
+          const rawBase64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+          if (rawBase64) {
+            this.ws!.send(
+              JSON.stringify(
+                buildStandaloneLiveImageMessage(rawBase64, att.mimeType || 'image/jpeg'),
+              ),
+            );
+          }
+        }
         this.ws!.send(
-          JSON.stringify(buildStandaloneLiveTextTurnMessage(cleanPrompt, useClientContent)),
+          JSON.stringify(
+            buildStandaloneLiveTextTurnMessage(
+              cleanPrompt || 'Analyze the attached image.',
+              useClientContent,
+            ),
+          ),
         );
       } catch (err) {
         this.finishActiveTextTurn(
@@ -967,8 +1008,11 @@ export class StandaloneGeminiLiveSession {
 
 export async function runStandaloneGeminiLiveTextTurn(options: {
   prompt: string;
+  attachments?: readonly ChatImageAttachment[];
   apiKey: string;
   liveModel: string;
+  discoveredLiveModels?: readonly string[];
+  googleTier?: 'free' | 'billed';
   chatModel?: string;
   liveOnly?: boolean;
   freshSessionPerTask?: boolean;
@@ -983,7 +1027,8 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
   signal?: AbortSignal;
 }): Promise<StandaloneGeminiChatResult> {
   const prompt = options.prompt.trim();
-  if (!prompt) {
+  const attachments = options.attachments ?? [];
+  if (!prompt && attachments.length === 0) {
     return { ok: false, reply: '', toolSteps: [], error: 'Message is empty.' };
   }
 
@@ -996,29 +1041,31 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
     };
   }
 
-  // 1. Instant 0ms local dispatch (works even with no API key configured)
-  const instant = await tryInstantLocalPhoneCommand(prompt, options.customAutomations, {
-    caller: options.caller,
-    signal: options.signal,
-  });
-  if (instant.matched) {
-    const step: StandaloneToolEvent = {
-      name: instant.kind === 'automation' ? 'run_custom_automation' : 'android_phone_action',
-      status: instant.ok ? 'completed' : 'error',
-      summary: instant.summary,
-    };
-    options.onToolEvent?.(step);
-    return {
-      ok: instant.ok,
-      reply: instant.summary,
-      toolSteps: [step],
-      ...(instant.ok ? {} : { error: instant.summary }),
-    };
-  }
-
-  // 2. Guide setup if no Gemini key yet
+  // 1. Offline instant local dispatch ONLY when no Gemini API key is configured.
+  // When a key is present, typed text routes through Live first so the AI handles
+  // natural requests (e.g. "play music") instead of blind pre-LLM hijacking.
   const cleanKey = options.apiKey.trim();
   if (!cleanKey) {
+    if (attachments.length === 0) {
+      const instant = await tryInstantLocalPhoneCommand(prompt, options.customAutomations, {
+        caller: options.caller,
+        signal: options.signal,
+      });
+      if (instant.matched) {
+        const step: StandaloneToolEvent = {
+          name: instant.kind === 'automation' ? 'run_custom_automation' : 'android_phone_action',
+          status: instant.ok ? 'completed' : 'error',
+          summary: instant.summary,
+        };
+        options.onToolEvent?.(step);
+        return {
+          ok: instant.ok,
+          reply: instant.summary,
+          toolSteps: [step],
+          ...(instant.ok ? {} : { error: instant.summary }),
+        };
+      }
+    }
     return {
       ok: true,
       reply:
@@ -1027,9 +1074,10 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
     };
   }
 
-  // 3. Reuse active interactive Live Voice session with AI voice muted for this text turn
+  // 2. Reuse active interactive Live Voice session with AI voice muted for this text turn
   if (options.activeSession?.isReady()) {
     return options.activeSession.executeSilentTextTurn(prompt, {
+      attachments,
       signal: options.signal,
       onToolEvent: options.onToolEvent,
     });
@@ -1053,6 +1101,7 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
 
   const tryEphemeralLiveTurn = async (
     candidateModel: string,
+    minimalFallback = false,
   ): Promise<StandaloneGeminiChatResult> => {
     let readyResolve!: () => void;
     let readyReject!: (err: Error) => void;
@@ -1082,6 +1131,7 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
         liveOnly: options.liveOnly ?? true,
         thinkingLevel: options.thinkingLevel ?? 'minimal',
         googleSearch: options.googleSearch !== false,
+        minimalFallback,
         history: mappedHistory,
         customAutomations: options.customAutomations,
         caller: options.caller,
@@ -1091,7 +1141,7 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
             if (readySettled) return;
             readySettled = true;
             connectedAt = Date.now();
-            recordStandaloneLiveStart(candidateModel);
+            recordStandaloneLiveStart(candidateModel, options.googleTier);
             clearTimeout(readyTimer);
             readyResolve();
           },
@@ -1104,16 +1154,22 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
           onToolStatus: () => {},
           onError: (msg) => {
             if (isLiveQuotaError(msg)) {
-              markStandaloneLiveExhausted(candidateModel, msg);
+              markStandaloneLiveExhausted(candidateModel, msg, options.googleTier);
             }
             if (readySettled) return;
             readySettled = true;
             clearTimeout(readyTimer);
-            readyReject(new Error(isLiveQuotaError(msg) ? formatLiveQuotaErrorMessage(candidateModel, msg) : msg));
+            readyReject(
+              new Error(
+                isLiveQuotaError(msg)
+                  ? formatLiveQuotaErrorMessage(candidateModel, msg, options.googleTier)
+                  : msg,
+              ),
+            );
           },
           onClose: (_code, reason) => {
             if (reason && isLiveQuotaError(reason)) {
-              markStandaloneLiveExhausted(candidateModel, reason);
+              markStandaloneLiveExhausted(candidateModel, reason, options.googleTier);
             }
             if (readySettled) return;
             readySettled = true;
@@ -1122,7 +1178,7 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
             readyReject(
               new Error(
                 isLiveQuotaError(rawReason)
-                  ? formatLiveQuotaErrorMessage(candidateModel, rawReason)
+                  ? formatLiveQuotaErrorMessage(candidateModel, rawReason, options.googleTier)
                   : rawReason,
               ),
             );
@@ -1133,6 +1189,7 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
       await readyPromise;
       options.signal?.throwIfAborted();
       return await session.executeSilentTextTurn(prompt, {
+        attachments,
         signal: options.signal,
         onToolEvent: options.onToolEvent,
       });
@@ -1140,27 +1197,44 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
       clearTimeout(readyTimer);
       options.signal?.removeEventListener('abort', onSetupAbort);
       if (connectedAt !== null) {
-        recordStandaloneLiveUsage(candidateModel, Math.max(1, Math.round((Date.now() - connectedAt) / 1000)));
+        recordStandaloneLiveUsage(
+          candidateModel,
+          Math.max(1, Math.round((Date.now() - connectedAt) / 1000)),
+          options.googleTier,
+        );
       }
       session?.close();
     }
   };
 
-  const primaryModel = (options.liveModel || 'gemini-4-live').replace(/^models\//, '').trim();
-  const candidates =
-    primaryModel.toLowerCase() === 'gemini-live-1'
-      ? [primaryModel]
-      : [primaryModel, 'gemini-live-1'];
+  const chain = buildLiveModelFallbackChain(options.liveModel, options.discoveredLiveModels);
+  const { available } = getAvailableStandaloneLiveModels(chain, options.googleTier);
 
-  for (const candidate of candidates) {
+  for (const candidate of available) {
     try {
-      return await tryEphemeralLiveTurn(candidate);
+      return await tryEphemeralLiveTurn(candidate, false);
     } catch (err) {
       if (options.signal?.aborted) {
         return { ok: false, reply: '', toolSteps: [], error: 'Stopped' };
       }
-      if (isLiveQuotaError(err instanceof Error ? err.message : String(err))) {
-        break;
+      const errText = err instanceof Error ? err.message : String(err);
+      if (isLiveQuotaError(errText)) {
+        markStandaloneLiveExhausted(candidate, errText, options.googleTier);
+        // Continue cascading across independent Live API model quota buckets
+        continue;
+      }
+      if (/1007|INVALID_ARGUMENT|unknown field|unsupported/i.test(errText)) {
+        try {
+          return await tryEphemeralLiveTurn(candidate, true);
+        } catch (minErr) {
+          if (options.signal?.aborted) {
+            return { ok: false, reply: '', toolSteps: [], error: 'Stopped' };
+          }
+          const minText = minErr instanceof Error ? minErr.message : String(minErr);
+          if (isLiveQuotaError(minText)) {
+            markStandaloneLiveExhausted(candidate, minText, options.googleTier);
+          }
+        }
       }
     }
   }
@@ -1168,6 +1242,7 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
   // Fallback to REST Gemini chat only when Live setup failed across all Live candidates
   return runStandaloneGeminiChat({
     prompt,
+    attachments: attachments.length > 0 ? [...attachments] : undefined,
     apiKey: cleanKey,
     model: options.chatModel || 'gemini-2.5-flash',
     history: options.history,

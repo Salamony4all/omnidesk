@@ -116,8 +116,11 @@ export default function DesktopConsoleApp() {
   useEffect(() => {
     const isDark = theme === 'dark';
     document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
     document.documentElement.style.backgroundColor = isDark ? '#09090B' : '#FFFFFF';
     document.documentElement.style.color = isDark ? '#F4F4F5' : '#18181B';
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', isDark ? '#09090B' : '#FFFFFF');
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
@@ -204,7 +207,7 @@ export default function DesktopConsoleApp() {
     idleTimeoutSec: bootstrap?.settings.voice.idleTimeoutSec ?? 60,
     liveScreenDefault: Boolean(bootstrap?.settings.voice.liveScreenEnabled),
     liveScreenResolution: bootstrap?.settings.voice.liveScreenResolution ?? 'low',
-    liveOutputMutedDefault: bootstrap?.settings.voice.liveOutputMuted ?? true,
+    liveOutputMutedDefault: bootstrap?.settings.voice.liveOutputMuted ?? false,
     noVision: visionDisabled,
     localAsrEnabled,
     localAsrModelId: selectedLocalAsrModelId,
@@ -1036,7 +1039,7 @@ export default function DesktopConsoleApp() {
   const fallbackQuota = {
     dateKey: new Date().toISOString().slice(0, 10),
     tier: bootstrap.providers.activeTier === 'billed' ? ('billed' as const) : ('free' as const),
-    activeModel: bootstrap.settings.voice.liveModel || 'gemini-4-live',
+    activeModel: bootstrap.settings.voice.liveModel || 'gemini-live-1',
     dailyMinuteLimit: 15,
     dailySessionLimit: 20,
     usedMinutes: 0,
@@ -1061,7 +1064,7 @@ export default function DesktopConsoleApp() {
     });
   const isLiveExecutionActive = liveTypedChatActive;
   const effectiveActiveModel = isLiveExecutionActive
-    ? bootstrap.settings.voice.liveModel || 'gemini-4-live'
+    ? bootstrap.settings.voice.liveModel || 'gemini-live-1'
     : bootstrap.providers.activeModel;
 
   return (
@@ -1096,7 +1099,7 @@ export default function DesktopConsoleApp() {
               lastAiCursor={bootstrap.lastAiCursor ?? null}
               coSupportCursor={bootstrap.settings.coSupportCursor !== false}
               controlTarget={bootstrap.controlTarget}
-              liveModel={bootstrap.settings.voice.liveModel || 'gemini-4-live'}
+              liveModel={bootstrap.settings.voice.liveModel || 'gemini-live-1'}
               liveStatus={voice.liveStatus}
               sending={sending}
               theme={theme}

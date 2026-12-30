@@ -37,10 +37,7 @@ import {
   findCustomAutomationByNameOrId,
   getAutomationTargetDevice,
   isPhoneOnlyAutomation,
-  mapMediaActionToAndroidKey,
-  mapMediaActionToWindowsHotkey,
   matchCustomAutomation,
-  matchQuickMediaCommand,
   normalizeMediaControlAction,
 } from '../../shared/custom-automations.ts';
 import { OMNIDESK_APP_DEFAULT_VERSION } from '../../shared/version.ts';
@@ -75,6 +72,10 @@ import {
   isPureConversationalPrompt,
   selectTaskHistory,
 } from '../../shared/task-context-utils.ts';
+import {
+  buildLiveModelFallbackChain,
+  DEFAULT_GOOGLE_LIVE_MODEL,
+} from '../../shared/google-models.ts';
 import { shouldUseSilentLiveForTypedChat } from '../../shared/live-quota.ts';
 import {
   checkAiAssistantWindowGuard,
@@ -1083,9 +1084,20 @@ export class OmniDeskRuntime extends EventEmitter {
     return pub.activeTier === 'billed' ? 'billed' : 'free';
   }
 
+  getAvailableLiveModels(candidates: readonly string[]): {
+    available: string[];
+    skippedExhausted: string[];
+    allExhausted: boolean;
+  } {
+    return this.liveQuotaStore.selectAvailableModels(candidates);
+  }
+
   getLiveQuotaSnapshot(): LiveVoiceQuotaSnapshot {
-    const model = this.getSettings().voice.liveModel || 'gemini-4-live';
-    return this.liveQuotaStore.getSnapshot(model, this.resolveLiveQuotaTier());
+    const settings = this.getSettings();
+    const model = settings.voice.liveModel || DEFAULT_GOOGLE_LIVE_MODEL;
+    const discovered = this.providerStore?.getPublicState?.()?.providers?.google?.models ?? [];
+    const chain = buildLiveModelFallbackChain(model, discovered);
+    return this.liveQuotaStore.getSnapshot(model, this.resolveLiveQuotaTier(), Date.now(), chain);
   }
 
   recordLiveSessionStart(model: string): LiveVoiceQuotaSnapshot {
@@ -1110,7 +1122,7 @@ export class OmniDeskRuntime extends EventEmitter {
   }
 
   resetLiveQuota(): LiveVoiceQuotaSnapshot {
-    const model = this.getSettings().voice.liveModel || 'gemini-4-live';
+    const model = this.getSettings().voice.liveModel || DEFAULT_GOOGLE_LIVE_MODEL;
     this.liveQuotaStore.syncTier(this.resolveLiveQuotaTier());
     const snap = this.liveQuotaStore.reset(model);
     this.broadcast('live_quota', snap);
@@ -1164,13 +1176,19 @@ export class OmniDeskRuntime extends EventEmitter {
     const prov = this.providerStore.getPublicState();
     const liveOnly = settings.voice?.liveAutoDelegate === false;
     const liveQuota = this.getLiveQuotaSnapshot();
+    const liveChain = buildLiveModelFallbackChain(
+      settings.voice?.liveModel,
+      prov?.providers?.google?.models ?? [],
+    );
+    const hasFallbackModelAvailable = this.getAvailableLiveModels(liveChain).available.length > 0;
     return resolveRunningModelLabel({
       liveActive: shouldUseSilentLiveForTypedChat({
         quota: liveQuota,
         liveOnlyEnabled: liveOnly,
         hasActiveVoiceSession: hasActiveLiveSession(this),
+        hasFallbackModelAvailable,
       }),
-      liveModel: settings.voice?.liveModel,
+      liveModel: settings.voice?.liveModel || DEFAULT_GOOGLE_LIVE_MODEL,
       activeModel: prov.activeModel || settings.geminiModel,
       fallbackModel: settings.geminiModel,
     });
@@ -3975,43 +3993,6 @@ export class OmniDeskRuntime extends EventEmitter {
           text: autoRes.summary,
         });
       }
-
-      if (!mentionsBothDevices) {
-        const quickMedia =
-          matchQuickMediaCommand(rawTrimmed) ?? matchQuickMediaCommand(prompt);
-        if (quickMedia) {
-          const mediaTarget: 'pc' | 'phone' = quickMedia.explicitDevice ?? turnTarget;
-          if (mediaTarget === 'phone') {
-            const phoneReady =
-              this.getPhoneControlStatus().ready || this.getControlTargetState().androidConnected;
-            if (!phoneReady) {
-              return this.pushMessage({
-                role: 'assistant',
-                text: 'Phone control is not connected right now. Turn on Accessibility on your phone or reconnect first.',
-              });
-            }
-            const phoneRes = await this.executeAndroidPhoneAction(
-              { action: 'key', key: mapMediaActionToAndroidKey(quickMedia.action) },
-              'Media Control',
-            );
-            return this.pushMessage({
-              role: 'assistant',
-              text: phoneRes.ok
-                ? `Phone media: ${quickMedia.label}`
-                : phoneRes.error || phoneRes.summary,
-            });
-          }
-          await this.executeTool(
-            'desktop_action',
-            { action: 'hotkey', keys: mapMediaActionToWindowsHotkey(quickMedia.action) },
-            { source: 'text_chat', hostName: 'Media Control' },
-          );
-          return this.pushMessage({
-            role: 'assistant',
-            text: `PC media: ${quickMedia.label}`,
-          });
-        }
-      }
     }
     const chatLane: 'pc' | 'phone' = turnTarget === 'phone' ? 'phone' : 'pc';
     if (chatLane === 'pc' && arbiterState.activeController === 'mcp_host') {
@@ -4198,6 +4179,11 @@ export class OmniDeskRuntime extends EventEmitter {
       // silent Gemini Live when billed tier or remaining quota permits it; on Free tier
       // or when Live quota is exhausted, typed chat runs via REST Gemini models automatically.
       const liveQuota = this.getLiveQuotaSnapshot();
+      const liveChain = buildLiveModelFallbackChain(
+        settings.voice.liveModel,
+        provPub?.providers?.google?.models ?? [],
+      );
+      const hasFallbackModelAvailable = this.getAvailableLiveModels(liveChain).available.length > 0;
       const useSilentLiveOnly =
         provPub.activeProvider === 'google' &&
         isLiveAiAvailable(this) &&
@@ -4205,6 +4191,7 @@ export class OmniDeskRuntime extends EventEmitter {
           quota: liveQuota,
           liveOnlyEnabled: settings.voice.liveAutoDelegate === false,
           hasActiveVoiceSession: false,
+          hasFallbackModelAvailable,
         });
       if (useSilentLiveOnly) {
         try {

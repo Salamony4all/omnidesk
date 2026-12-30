@@ -11,6 +11,11 @@ import {
   isLiveQuotaError,
 } from '../../shared/live-quota.ts';
 import {
+  buildLiveModelFallbackChain,
+  DEFAULT_GOOGLE_LIVE_MODEL,
+} from '../../shared/google-models.ts';
+import {
+  getAvailableStandaloneLiveModels,
   getStandaloneLiveQuotaSnapshot,
   markStandaloneLiveExhausted,
   recordStandaloneLiveStart,
@@ -35,6 +40,7 @@ export interface StandaloneLiveVoiceOptions {
   enabled: boolean;
   apiKey: string;
   liveModel: string;
+  discoveredLiveModels?: string[];
   googleTier?: 'free' | 'billed';
   chatModel?: string;
   liveOnly?: boolean;
@@ -86,6 +92,8 @@ export interface NativePhoneHost {
   saveStandaloneChatJson?: (json: string) => void;
   isPcPaired?: () => boolean;
   openStandaloneMode?: () => void;
+  getTheme?: () => string;
+  setTheme?: (theme: 'light' | 'dark') => void;
   onSessionUpdated?: (token: string, sessionCode: string) => void;
   updateEndpoints?: (endpointsJson: string) => void;
   reconnectSession?: () => void;
@@ -135,7 +143,7 @@ export function usePhoneLiveVoice({
   const wsRef = useRef<WebSocket | null>(null);
   const standaloneSessionRef = useRef<StandaloneGeminiLiveSession | null>(null);
   const standaloneConnectedAtRef = useRef<number | null>(null);
-  const standaloneConnectedModelRef = useRef<string>('gemini-4-live');
+  const standaloneConnectedModelRef = useRef<string>(DEFAULT_GOOGLE_LIVE_MODEL);
   const standaloneRef = useRef<StandaloneLiveVoiceOptions | undefined>(standalone);
   standaloneRef.current = standalone;
   const generationRef = useRef(0);
@@ -159,7 +167,7 @@ export function usePhoneLiveVoice({
   const userLevelRef = useRef(0);
   const aiLevelRef = useRef(0);
   const levelTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const vadGateRef = useRef(new VoiceActivityGate({ minThreshold: 0.09, onsetFrames: 2, hangoverMs: 1300 }));
+  const vadGateRef = useRef(new VoiceActivityGate({ minThreshold: 0.045, onsetFrames: 2, hangoverMs: 1300 }));
   const echoGateRef = useRef(new SpeakerEchoGate({ tailMs: 240, bargeInThreshold: 0.3, bargeInFrames: 3 }));
   const drainTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const preRollRef = useRef<string[]>([]);
@@ -623,10 +631,12 @@ export function usePhoneLiveVoice({
         if (!saOpts.apiKey.trim()) {
           throw new Error('Add your Gemini API key in Settings → AI to start Live Voice.');
         }
-        const saModel = saOpts.liveModel || 'gemini-4-live';
+        const saModel = saOpts.liveModel || DEFAULT_GOOGLE_LIVE_MODEL;
         const saTier = saOpts.googleTier ?? 'free';
-        const preQuota = getStandaloneLiveQuotaSnapshot(saModel, saTier);
-        if (preQuota.modelExhausted) {
+        const allCandidates = buildLiveModelFallbackChain(saModel, saOpts.discoveredLiveModels);
+        const { available } = getAvailableStandaloneLiveModels(allCandidates, saTier);
+        if (available.length === 0) {
+          const preQuota = getStandaloneLiveQuotaSnapshot(saModel, saTier, allCandidates);
           saOpts.onQuotaChange?.(preQuota);
           throw new Error(
             formatLiveQuotaErrorMessage(saModel, preQuota.lastError || 'quota exceeded', saTier),
@@ -635,105 +645,209 @@ export function usePhoneLiveVoice({
         await ensureMicPipeline();
         if (generation !== generationRef.current) return;
 
-        const session = new StandaloneGeminiLiveSession({
-          apiKey: saOpts.apiKey,
-          model: saModel,
-          chatModel: saOpts.chatModel,
-          liveOnly: saOpts.liveOnly,
-          thinkingLevel: saOpts.thinkingLevel,
-          googleSearch: saOpts.googleSearch,
-          proactiveVideo: saOpts.proactiveVideo,
-          history: saOpts.history,
-          customAutomations: saOpts.customAutomations,
-          callbacks: {
-            onReady: () => {
-              if (standaloneSessionRef.current !== session) return;
-              connectingRef.current = false;
-              setConnecting(false);
-              standaloneConnectedAtRef.current = Date.now();
-              standaloneConnectedModelRef.current = saModel;
-              const startSnap = recordStandaloneLiveStart(saModel, standaloneRef.current?.googleTier);
-              standaloneRef.current?.onQuotaChange?.(startSnap);
-              onStatus('Listening · Phone standalone');
-              const buffered = preRollRef.current.splice(0, preRollRef.current.length);
-              for (const chunk of buffered) {
-                session.sendAudio(chunk);
-              }
-            },
-            onAudio: (base64Pcm24) => {
-              if (standaloneSessionRef.current !== session) return;
-              playAiAudio(base64Pcm24);
-            },
-            onInputTranscript: (text) => {
-              if (standaloneSessionRef.current !== session) return;
-              setTranscript(text);
-              standaloneRef.current?.onTranscriptMessage?.('user', text);
-            },
-            onOutputTranscript: (text) => {
-              if (standaloneSessionRef.current !== session) return;
-              setTranscript(text);
-              standaloneRef.current?.onTranscriptMessage?.('assistant', text);
-            },
-            onInterrupted: () => {
-              if (standaloneSessionRef.current !== session) return;
-              stopPlayback();
-            },
-            onToolStatus: (name, status, label) => {
-              if (standaloneSessionRef.current !== session) return;
-              if (status === 'running') {
-                setToolHint(label);
-                onStatus(label);
-              } else {
-                setToolHint(null);
-                onStatus('Listening · Phone standalone');
-                standaloneRef.current?.onToolMessage?.(name, status, label);
-              }
-            },
-            onError: (message) => {
-              if (standaloneSessionRef.current !== session) return;
-              if (isLiveQuotaError(message)) {
-                const snap = markStandaloneLiveExhausted(
-                  saModel,
-                  message,
-                  standaloneRef.current?.googleTier,
-                );
-                standaloneRef.current?.onQuotaChange?.(snap);
-                onError(
-                  formatLiveQuotaErrorMessage(saModel, message, standaloneRef.current?.googleTier),
-                );
-                return;
-              }
-              onError(message);
-            },
-            onClose: (_code, reason) => {
-              if (standaloneSessionRef.current !== session) return;
-              if (reason && isLiveQuotaError(reason)) {
-                const snap = markStandaloneLiveExhausted(
-                  saModel,
-                  reason,
-                  standaloneRef.current?.googleTier,
-                );
-                standaloneRef.current?.onQuotaChange?.(snap);
-              }
-              if (standaloneConnectedAtRef.current !== null) {
-                const elapsedSec = Math.max(
-                  1,
-                  Math.round((Date.now() - standaloneConnectedAtRef.current) / 1000),
-                );
-                standaloneConnectedAtRef.current = null;
-                const usageSnap = recordStandaloneLiveUsage(
-                  standaloneConnectedModelRef.current,
-                  elapsedSec,
-                  standaloneRef.current?.googleTier,
-                );
-                standaloneRef.current?.onQuotaChange?.(usageSnap);
-              }
+        const connectStandaloneCandidate = (candidateIdx: number, minimalFallback = false) => {
+          if (generation !== generationRef.current || intentionalStopRef.current) return;
+          const candidateModel = available[candidateIdx];
+          if (!candidateModel) {
+            onError(
+              formatLiveQuotaErrorMessage(
+                saModel,
+                'All Gemini Live models are temporarily unavailable or at quota.',
+                saTier,
+              ),
+            );
+            stop(true, handsFreeRef.current);
+            return;
+          }
+          if (candidateIdx > 0) {
+            onStatus(`Switching to ${candidateModel}…`);
+          }
+
+          let becameReady = false;
+          let failedOver = false;
+          let setupTimer: ReturnType<typeof setTimeout> | null = null;
+          let lastErrMsg = '';
+          let session!: StandaloneGeminiLiveSession;
+
+          const failoverOrStop = (reason: string, allowMinimalRetry: boolean) => {
+            if (failedOver || generation !== generationRef.current) return;
+            failedOver = true;
+            if (setupTimer) {
+              clearTimeout(setupTimer);
+              setupTimer = null;
+            }
+            const errText = reason || lastErrMsg || 'Gemini Live closed unexpectedly.';
+            const quotaHit = isLiveQuotaError(errText);
+            if (quotaHit) {
+              const snap = markStandaloneLiveExhausted(
+                candidateModel,
+                errText,
+                standaloneRef.current?.googleTier,
+              );
+              standaloneRef.current?.onQuotaChange?.(snap);
+            }
+            if (standaloneConnectedAtRef.current !== null) {
+              const elapsedSec = Math.max(
+                1,
+                Math.round((Date.now() - standaloneConnectedAtRef.current) / 1000),
+              );
+              standaloneConnectedAtRef.current = null;
+              const usageSnap = recordStandaloneLiveUsage(
+                standaloneConnectedModelRef.current,
+                elapsedSec,
+                standaloneRef.current?.googleTier,
+              );
+              standaloneRef.current?.onQuotaChange?.(usageSnap);
+            }
+            if (standaloneSessionRef.current === session) {
               standaloneSessionRef.current = null;
-              stop(false, handsFreeRef.current, true);
+            }
+            try {
+              session.close();
+            } catch {
+              // ignore
+            }
+            if (intentionalStopRef.current) return;
+            if (
+              allowMinimalRetry &&
+              !becameReady &&
+              !minimalFallback &&
+              /1007|INVALID_ARGUMENT|unknown field|unsupported/i.test(errText)
+            ) {
+              connectStandaloneCandidate(candidateIdx, true);
+              return;
+            }
+            if (candidateIdx + 1 < available.length) {
+              connectStandaloneCandidate(candidateIdx + 1, false);
+              return;
+            }
+            if (quotaHit) {
+              onError(
+                formatLiveQuotaErrorMessage(
+                  candidateModel,
+                  errText,
+                  standaloneRef.current?.googleTier,
+                ),
+              );
+            } else {
+              onError(errText);
+            }
+            stop(false, handsFreeRef.current, becameReady);
+          };
+
+          session = new StandaloneGeminiLiveSession({
+            apiKey: saOpts.apiKey,
+            model: candidateModel,
+            chatModel: saOpts.chatModel,
+            liveOnly: saOpts.liveOnly,
+            thinkingLevel: saOpts.thinkingLevel,
+            googleSearch: saOpts.googleSearch,
+            proactiveVideo: saOpts.proactiveVideo,
+            minimalFallback,
+            history: saOpts.history,
+            customAutomations: saOpts.customAutomations,
+            callbacks: {
+              onReady: () => {
+                if (standaloneSessionRef.current !== session || failedOver) return;
+                becameReady = true;
+                if (setupTimer) {
+                  clearTimeout(setupTimer);
+                  setupTimer = null;
+                }
+                connectingRef.current = false;
+                setConnecting(false);
+                standaloneConnectedAtRef.current = Date.now();
+                standaloneConnectedModelRef.current = candidateModel;
+                const startSnap = recordStandaloneLiveStart(
+                  candidateModel,
+                  standaloneRef.current?.googleTier,
+                );
+                standaloneRef.current?.onQuotaChange?.(startSnap);
+                onStatus(
+                  candidateIdx > 0
+                    ? `Listening · ${candidateModel} (fallback)`
+                    : `Listening · ${candidateModel}`,
+                );
+                const buffered = preRollRef.current.splice(0, preRollRef.current.length);
+                for (const chunk of buffered) {
+                  session.sendAudio(chunk);
+                }
+              },
+              onAudio: (base64Pcm24) => {
+                if (standaloneSessionRef.current !== session) return;
+                playAiAudio(base64Pcm24);
+              },
+              onInputTranscript: (text) => {
+                if (standaloneSessionRef.current !== session) return;
+                setTranscript(text);
+                standaloneRef.current?.onTranscriptMessage?.('user', text);
+              },
+              onOutputTranscript: (text) => {
+                if (standaloneSessionRef.current !== session) return;
+                setTranscript(text);
+                standaloneRef.current?.onTranscriptMessage?.('assistant', text);
+              },
+              onInterrupted: () => {
+                if (standaloneSessionRef.current !== session) return;
+                stopPlayback();
+              },
+              onToolStatus: (name, status, label) => {
+                if (standaloneSessionRef.current !== session) return;
+                if (status === 'running') {
+                  setToolHint(label);
+                  onStatus(label);
+                } else {
+                  setToolHint(null);
+                  onStatus(`Listening · ${candidateModel}`);
+                  standaloneRef.current?.onToolMessage?.(name, status, label);
+                }
+              },
+              onError: (message) => {
+                if (standaloneSessionRef.current !== session) return;
+                lastErrMsg = message;
+                if (!becameReady || isLiveQuotaError(message)) {
+                  failoverOrStop(message, true);
+                  return;
+                }
+                onError(message);
+              },
+              onClose: (code, reason) => {
+                if (standaloneSessionRef.current !== session) return;
+                if (!becameReady || code !== 1000 || (reason && isLiveQuotaError(reason))) {
+                  failoverOrStop(reason || `Closed (${code})`, true);
+                  return;
+                }
+                if (setupTimer) {
+                  clearTimeout(setupTimer);
+                  setupTimer = null;
+                }
+                if (standaloneConnectedAtRef.current !== null) {
+                  const elapsedSec = Math.max(
+                    1,
+                    Math.round((Date.now() - standaloneConnectedAtRef.current) / 1000),
+                  );
+                  standaloneConnectedAtRef.current = null;
+                  const usageSnap = recordStandaloneLiveUsage(
+                    standaloneConnectedModelRef.current,
+                    elapsedSec,
+                    standaloneRef.current?.googleTier,
+                  );
+                  standaloneRef.current?.onQuotaChange?.(usageSnap);
+                }
+                standaloneSessionRef.current = null;
+                stop(false, handsFreeRef.current, true);
+              },
             },
-          },
-        });
-        standaloneSessionRef.current = session;
+          });
+          standaloneSessionRef.current = session;
+          setupTimer = setTimeout(() => {
+            if (!becameReady && standaloneSessionRef.current === session) {
+              failoverOrStop(`Gemini Live setup timed out for ${candidateModel}.`, false);
+            }
+          }, 8_000);
+        };
+
+        connectStandaloneCandidate(0, false);
         ensureLevelTimer();
         return;
       }
@@ -783,8 +897,21 @@ export function usePhoneLiveVoice({
           if (msg.type === 'status') {
             connectingRef.current = false;
             setConnecting(false);
+            if (socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({ type: 'voice', enabled: true }));
+              socket.send(JSON.stringify({ type: 'output_mute', muted: aiMutedRef.current }));
+              const remainingPreRoll = preRollRef.current.splice(0, preRollRef.current.length);
+              for (const chunk of remainingPreRoll) {
+                socket.send(JSON.stringify({ audio: chunk }));
+              }
+            }
             const label = activeTargetRef.current === 'phone' ? 'Phone' : 'PC';
-            onStatus(`Listening · ${label} & cross-device`);
+            const modelTag =
+              typeof (msg as { model?: string }).model === 'string' &&
+              (msg as { model?: string }).model!.trim()
+                ? ` (${(msg as { model?: string }).model!.trim()})`
+                : '';
+            onStatus(`Listening · ${label}${modelTag}`);
           } else if (msg.type === 'control_target' && msg.data && typeof msg.data === 'object') {
             onControlTarget?.(msg.data as ControlTargetState);
           } else if (msg.type === 'input_transcript' && msg.text) {

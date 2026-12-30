@@ -16,6 +16,7 @@ import {
   recordLiveSessionStart,
   recordLiveUsageSeconds,
   resetLiveQuotaState,
+  selectAvailableLiveModels,
   type LiveVoiceQuotaState,
 } from '../../shared/live-quota.ts';
 
@@ -41,7 +42,7 @@ export interface StandalonePhoneSettings {
 
 export const DEFAULT_STANDALONE_SETTINGS: StandalonePhoneSettings = {
   chatModel: 'gemini-2.5-flash',
-  liveModel: 'gemini-4-live',
+  liveModel: 'gemini-live-1',
   googleTier: 'free',
   liveOnly: true,
   freshSessionPerTask: true,
@@ -320,10 +321,23 @@ function saveStandaloneLiveQuotaState(state: LiveVoiceQuotaState): void {
 }
 
 export function getStandaloneLiveQuotaSnapshot(
-  liveModel = 'gemini-4-live',
+  liveModel = 'gemini-live-1',
   tier?: 'free' | 'billed',
+  fallbackCandidates?: readonly string[],
 ): LiveVoiceQuotaSnapshot {
-  return getLiveQuotaSnapshot(loadStandaloneLiveQuotaState(tier), liveModel);
+  return getLiveQuotaSnapshot(
+    loadStandaloneLiveQuotaState(tier),
+    liveModel,
+    Date.now(),
+    fallbackCandidates,
+  );
+}
+
+export function getAvailableStandaloneLiveModels(
+  candidates: readonly string[],
+  tier?: 'free' | 'billed',
+): { available: string[]; skippedExhausted: string[]; allExhausted: boolean } {
+  return selectAvailableLiveModels(loadStandaloneLiveQuotaState(tier), candidates);
 }
 
 export function recordStandaloneLiveStart(
@@ -356,7 +370,7 @@ export function markStandaloneLiveExhausted(
 }
 
 export function resetStandaloneLiveQuota(
-  liveModel = 'gemini-4-live',
+  liveModel = 'gemini-live-1',
   tier?: 'free' | 'billed',
 ): LiveVoiceQuotaSnapshot {
   const next = resetLiveQuotaState(loadStandaloneLiveQuotaState(tier));

@@ -67,7 +67,7 @@ export function listRemoteAgentModels(runtime: OmniDeskRuntime): RemoteModelList
   }
 
   const liveModels = liveSource.map(toOption);
-  const activeLiveModel = runtime.getSettings().voice.liveModel || 'gemini-4-live';
+  const activeLiveModel = runtime.getSettings().voice.liveModel || 'gemini-live-1';
   if (activeLiveModel && !liveModels.some((model) => model.id === activeLiveModel)) {
     liveModels.unshift({
       id: activeLiveModel,

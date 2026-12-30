@@ -27,7 +27,10 @@ import {
   getAutomationTargetDevice,
   matchCustomAutomation,
 } from '../../shared/custom-automations.ts';
-import { isInteractiveGoogleLiveModelId } from '../../shared/google-models.ts';
+import {
+  buildLiveModelFallbackChain,
+  DEFAULT_GOOGLE_LIVE_MODEL,
+} from '../../shared/google-models.ts';
 import { parsePhoneControlPhrase } from '../../shared/phone-control-guard.ts';
 import { createSilentPcm16Base64 } from '../../shared/voice-audio.ts';
 import type { OmniDeskRuntime } from '../core/runtime.ts';
@@ -127,13 +130,13 @@ function getLiveAiClient(runtime: OmniDeskRuntime): GoogleGenAI | null {
 
 /**
  * Normalizes the configured Live Voice/Screen model ID, migrating legacy
- * `gemini-3.8-live` aliases to `gemini-4-live` while allowing `gemini-live-1`
- * and any discovered `bidiGenerateContent` model ID.
+ * `gemini-3.8-live` aliases to `gemini-live-1` (highest Free & Paid limits)
+ * while allowing `gemini-4-live` and any discovered interactive `bidiGenerateContent` model.
  */
 export function resolveLiveSessionModel(rawModel: string | undefined | null): string {
   const clean = (rawModel ?? '').trim();
   if (!clean || clean === 'gemini-3.8-live') {
-    return 'gemini-4-live';
+    return DEFAULT_GOOGLE_LIVE_MODEL;
   }
   return clean;
 }
@@ -166,29 +169,13 @@ export function supportsLiveCustomVocabulary(modelId: string | undefined | null)
 }
 
 function resolveLiveModelCandidates(primaryModel: string, runtime: OmniDeskRuntime): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  const add = (raw: string | undefined | null) => {
-    const clean = (raw ?? '').trim();
-    if (!clean) return;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) return;
-    seen.add(key);
-    out.push(clean);
-  };
-  add(resolveLiveSessionModel(primaryModel));
-  add('gemini-live-1');
+  let discovered: Array<{ id: string }> = [];
   try {
-    const models = runtime.providerStore?.getPublicState?.()?.providers?.google?.models ?? [];
-    for (const m of models) {
-      if (m?.id && isInteractiveGoogleLiveModelId(m.id)) {
-        add(m.id);
-      }
-    }
+    discovered = runtime.providerStore?.getPublicState?.()?.providers?.google?.models ?? [];
   } catch {
     // Ignore if providerStore is unavailable
   }
-  return out;
+  return buildLiveModelFallbackChain(resolveLiveSessionModel(primaryModel), discovered);
 }
 
 /**
@@ -1730,6 +1717,7 @@ export async function attachLiveVoiceSession(
   resetIdleTimer();
 
   let targetModel = resolveLiveSessionModel(settings.voice.liveModel);
+  const requestedModel = targetModel;
   let activeThinking = resolveActiveLiveThinkingLevel(
     targetModel,
     settings.voice?.liveThinkingLevel,
@@ -1742,6 +1730,167 @@ export async function attachLiveVoiceSession(
   let rotatingUpstream = false;
   let lastMediaSentAt = Date.now();
   let sawInteractionStatus = false;
+
+  // Buffer early messages sent immediately on WebSocket open (before Gemini handshake resolves)
+  // so `{ type: 'voice', enabled: true }`, `{ type: 'output_mute' }`, and opening speech audio
+  // are never silently dropped during connection setup.
+  const earlyAudioQueue: string[] = [];
+  const earlyControlQueue: Array<Record<string, unknown>> = [];
+  let pendingScreenRequest: { enabled: boolean; resolution?: LiveScreenResolution } | null = null;
+
+  const handleClientMessage = async (raw: unknown) => {
+    try {
+      const msg = JSON.parse(String(raw)) as {
+        type?: string;
+        audio?: string;
+        video?: string;
+        text?: string;
+        enabled?: boolean;
+        muted?: boolean;
+        resolution?: LiveScreenResolution;
+      };
+      if (closed || msg.type === 'ping') return;
+
+      if (msg.type === 'output_mute') {
+        if (isSilentChat) return;
+        outputMuted = msg.muted === true;
+        safeSendClient({ type: 'output_mute_status', muted: outputMuted });
+        return;
+      }
+
+      if (msg.type === 'voice') {
+        const enabled = msg.enabled === true;
+        if (enabled && runtime.arbiter.getState().hardStopped) {
+          muteVoice();
+          safeSendClient({ type: 'voice_status', active: false, outputMuted });
+          return;
+        }
+        if (enabled && !voiceEnabled) {
+          voiceEnabled = true;
+          // The arbiter synchronously emits voice_yield if a host already owns control.
+          runtime.arbiter.setLiveVoiceActive(true);
+        } else if (!enabled && voiceEnabled) {
+          muteVoice();
+          if (runtime.arbiter.getState().activeController === 'live_voice') {
+            runtime.arbiter.abortActive('Voice control stopped', true);
+          } else {
+            runtime.arbiter.setLiveVoiceActive(false);
+          }
+        }
+        safeSendClient({ type: 'voice_status', active: voiceEnabled, outputMuted });
+        return;
+      }
+
+      if (msg.type === 'live_screen') {
+        resetIdleTimer();
+        if (!geminiSession) {
+          pendingScreenRequest = { enabled: Boolean(msg.enabled), resolution: msg.resolution };
+          return;
+        }
+        setLiveScreenState(Boolean(msg.enabled), msg.resolution);
+        return;
+      }
+
+      if (!geminiSession) {
+        if (msg.audio && !isSilentChat) {
+          earlyAudioQueue.push(msg.audio);
+          if (earlyAudioQueue.length > 24) earlyAudioQueue.shift();
+        } else if (msg.type === 'text_turn' || msg.type === 'inline_image' || msg.text) {
+          earlyControlQueue.push(msg as Record<string, unknown>);
+          if (earlyControlQueue.length > 16) earlyControlQueue.shift();
+        }
+        return;
+      }
+
+      if (msg.audio && voiceEnabled) {
+        receivedAudio = true;
+        lastMediaSentAt = Date.now();
+        resetIdleTimer();
+        geminiSession.sendRealtimeInput({
+          audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
+        });
+      } else if (msg.video && screenStreaming) {
+        if (isVisionDisabled(runtime.getSettings().noVision)) {
+          safeSendClient({
+            type: 'screen_status',
+            active: false,
+            reason: 'VISION_DISABLED',
+            message: 'Live Screen frame rejected because NO_VISION is enabled.',
+          });
+          return;
+        }
+        const decision = frameGate.evaluate(msg.video);
+        if (decision.shouldSend) {
+          lastMediaSentAt = Date.now();
+          resetIdleTimer();
+          geminiSession.sendRealtimeInput({
+            video: { data: msg.video, mimeType: 'image/jpeg' },
+          });
+        }
+        safeSendClient({
+          type: 'screen_stats',
+          active: true,
+          mode: 'browser_capture',
+          reason: decision.reason,
+          stats: decision.stats,
+        });
+      } else if (msg.type === 'inline_image') {
+        if (isVisionDisabled(runtime.getSettings().noVision)) return;
+        const imgPayload = msg as { data?: string; dataUrl?: string; mimeType?: string };
+        const parsed = parseDataUrlBase64(
+          imgPayload.dataUrl || imgPayload.data,
+          imgPayload.mimeType || 'image/jpeg',
+        );
+        if (parsed) {
+          lastMediaSentAt = Date.now();
+          resetIdleTimer();
+          geminiSession.sendRealtimeInput({
+            video: { data: parsed.data, mimeType: parsed.mimeType },
+          });
+        }
+      } else if (msg.type === 'text_turn' && typeof msg.text === 'string' && msg.text.trim()) {
+        const nextText = msg.text.trim();
+        resetIdleTimer();
+        flushTranscript();
+        if (nextText !== lastUserTranscript) {
+          lastUserTranscript = nextText;
+          resetEscalationState();
+        }
+        if (!isSilentChat) {
+          runtime.pushVoiceTranscript('user', nextText);
+        }
+        if (
+          supportsLiveHistorySeeding(targetModel) &&
+          typeof (geminiSession as { sendClientContent?: unknown }).sendClientContent === 'function'
+        ) {
+          geminiSession.sendClientContent({
+            turns: [{ role: 'user', parts: [{ text: nextText }] }],
+            turnComplete: (msg as { immediate?: boolean }).immediate !== false,
+          });
+        } else {
+          geminiSession.sendRealtimeInput({ text: nextText });
+        }
+      } else if (msg.text && voiceEnabled) {
+        resetIdleTimer();
+        flushTranscript();
+        const nextText = msg.text.trim();
+        if (nextText && nextText !== lastUserTranscript) {
+          lastUserTranscript = nextText;
+          resetEscalationState();
+        }
+        if (!isSilentChat) {
+          runtime.pushVoiceTranscript('user', msg.text);
+        }
+        const handledByAutomation = await maybeRunCustomAutomationForUtterance(nextText, true);
+        if (!handledByAutomation) {
+          geminiSession.sendRealtimeInput({ text: msg.text });
+        }
+      }
+    } catch {
+      // Ignore malformed frames
+    }
+  };
+  clientWs.on('message', handleClientMessage);
 
   const makeFunctionResponse = (item: {
     id: string;
@@ -2242,14 +2391,15 @@ export async function attachLiveVoiceSession(
               } as ProactivityConfig,
             }
           : {}),
-        // Give users natural ~1.1s breathing room mid-thought and prevent breaths/taps
-        // or speaker bleed from prematurely cutting off turns or interrupting AI speech.
+        // Use HIGH start-of-speech sensitivity so normal first-turn speech activates
+        // Gemini Live immediately without requiring typed text first, while keeping
+        // natural ~1.0s end-of-turn breathing room mid-thought.
         realtimeInputConfig: {
           automaticActivityDetection: {
-            startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+            startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
             endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
             prefixPaddingMs: 300,
-            silenceDurationMs: 1100,
+            silenceDurationMs: 1000,
           },
           ...(proactiveVideoEnabled && !minimal
             ? { turnCoverage: TurnCoverage.TURN_INCLUDES_AUDIO_ACTIVITY_AND_ALL_VIDEO }
@@ -2264,11 +2414,15 @@ export async function attachLiveVoiceSession(
             }
           : {}),
         ...(toolsList.length > 0 ? { tools: toolsList as LiveConnectConfig['tools'] } : {}),
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: settings.voice.voiceName || 'Zephyr' },
-          },
-        },
+        ...(!minimal
+          ? {
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: settings.voice.voiceName || 'Zephyr' },
+                },
+              },
+            }
+          : {}),
         systemInstruction: buildLiveSystemInstruction(
           currentControlTarget,
           getWorkerModelLabel(),
@@ -2477,6 +2631,102 @@ export async function attachLiveVoiceSession(
               return;
             }
             if (thisSession && geminiSession && thisSession !== geminiSession) return;
+            const closeCode = ev?.code ?? 1000;
+            const closeReason = ev?.reason || '';
+            if (
+              !closed &&
+              !rotatingUpstream &&
+              closeCode !== 1000 &&
+              clientWs.readyState === clientWs.OPEN
+            ) {
+              const failedModel = targetModel;
+              if (isLiveQuotaError(closeReason) && typeof runtime.markLiveQuotaExhausted === 'function') {
+                runtime.markLiveQuotaExhausted(failedModel, closeReason || 'quota exceeded');
+              }
+              const pool = resolveLiveModelCandidates(requestedModel, runtime).filter(
+                (m) => m.toLowerCase() !== failedModel.toLowerCase(),
+              );
+              const filtered =
+                typeof runtime.getAvailableLiveModels === 'function'
+                  ? runtime.getAvailableLiveModels(pool).available
+                  : pool;
+              if (filtered.length > 0) {
+                rotatingUpstream = true;
+                void (async () => {
+                  for (const nextCandidate of filtered) {
+                    if (closed || clientWs.readyState !== clientWs.OPEN) return;
+                    try {
+                      let nextSession;
+                      try {
+                        nextSession = await openUpstreamSession({ modelOverride: nextCandidate });
+                      } catch (e1) {
+                        const t1 = e1 instanceof Error ? e1.message : String(e1);
+                        if (isLiveQuotaError(t1)) {
+                          runtime.markLiveQuotaExhausted?.(nextCandidate, t1);
+                          continue;
+                        }
+                        if (/1007|INVALID_ARGUMENT|unknown field|unsupported/i.test(t1)) {
+                          nextSession = await openUpstreamSession({
+                            modelOverride: nextCandidate,
+                            minimalFallback: true,
+                          });
+                        } else {
+                          continue;
+                        }
+                      }
+                      if (closed || clientWs.readyState !== clientWs.OPEN) {
+                        try {
+                          nextSession.close();
+                        } catch {
+                          // ignore
+                        }
+                        return;
+                      }
+                      geminiSession = nextSession;
+                      targetModel = nextCandidate;
+                      activeThinking = resolveActiveLiveThinkingLevel(
+                        nextCandidate,
+                        settings.voice?.liveThinkingLevel,
+                      );
+                      thinkingEnabled = activeThinking !== null;
+                      lastMediaSentAt = Date.now();
+                      runtime.recordLiveSessionStart?.(nextCandidate);
+                      safeSendClient({
+                        type: 'status',
+                        connected: true,
+                        model: nextCandidate,
+                        fallbackFrom: failedModel,
+                        screenMode: canCaptureNatively ? 'native' : 'browser_capture',
+                        liveToolControl,
+                        outputMuted,
+                        activeTarget:
+                          typeof runtime.getControlTargetState === 'function'
+                            ? runtime.getControlTargetState().activeTarget
+                            : 'pc',
+                        liveQuota:
+                          typeof runtime.getLiveQuotaSnapshot === 'function'
+                            ? runtime.getLiveQuotaSnapshot()
+                            : undefined,
+                        message: `Switched Live Voice to ${nextCandidate} (fallback from ${failedModel}).`,
+                      });
+                      rotatingUpstream = false;
+                      return;
+                    } catch (err) {
+                      const errText = err instanceof Error ? err.message : String(err);
+                      if (isLiveQuotaError(errText)) {
+                        runtime.markLiveQuotaExhausted?.(nextCandidate, errText);
+                      }
+                    }
+                  }
+                  rotatingUpstream = false;
+                  if (!closed && clientWs.readyState === clientWs.OPEN) {
+                    clientWs.close(1000, 'Live session ended');
+                  }
+                  cleanup();
+                })();
+                return;
+              }
+            }
             if (!closed && clientWs.readyState === clientWs.OPEN)
               clientWs.close(1000, 'Live session ended');
             cleanup();
@@ -2499,13 +2749,17 @@ export async function attachLiveVoiceSession(
       }
     };
 
-    // Check persisted Live 4 quota cooldown before hammering upstream WebSockets
-    const preQuota =
-      typeof runtime.getLiveQuotaSnapshot === 'function' ? runtime.getLiveQuotaSnapshot() : null;
-    if (preQuota?.modelExhausted) {
+    const allCandidates = resolveLiveModelCandidates(requestedModel, runtime);
+    const availability =
+      typeof runtime.getAvailableLiveModels === 'function'
+        ? runtime.getAvailableLiveModels(allCandidates)
+        : { available: allCandidates, skippedExhausted: [], allExhausted: false };
+    if (availability.available.length === 0) {
+      const preQuota =
+        typeof runtime.getLiveQuotaSnapshot === 'function' ? runtime.getLiveQuotaSnapshot() : null;
       const friendly = formatLiveQuotaErrorMessage(
-        targetModel,
-        preQuota.lastError || 'quota exceeded',
+        requestedModel,
+        preQuota?.lastError || 'quota exceeded',
       );
       safeSendClient({
         type: 'error',
@@ -2518,10 +2772,8 @@ export async function attachLiveVoiceSession(
       return;
     }
 
-    const candidates = resolveLiveModelCandidates(targetModel, runtime);
-    const hasAdvancedFlags = thinkingEnabled || googleSearchEnabled || proactiveVideoEnabled;
     let lastConnectErr: unknown = null;
-    for (const candidate of candidates) {
+    for (const candidate of availability.available) {
       try {
         geminiSession = await openUpstreamSession({ modelOverride: candidate });
         targetModel = candidate;
@@ -2539,10 +2791,10 @@ export async function attachLiveVoiceSession(
           if (typeof runtime.markLiveQuotaExhausted === 'function') {
             runtime.markLiveQuotaExhausted(candidate, errText);
           }
-          // Do not cascade-hammer other Live models when the key's Live voice quota is exhausted
-          break;
+          // Continue cascading to the next independent Live API model bucket instead of aborting!
+          continue;
         }
-        if (hasAdvancedFlags && /1007|INVALID_ARGUMENT|unknown field|unsupported/i.test(errText)) {
+        if (/1007|INVALID_ARGUMENT|unknown field|unsupported/i.test(errText)) {
           try {
             geminiSession = await openUpstreamSession({
               modelOverride: candidate,
@@ -2560,7 +2812,6 @@ export async function attachLiveVoiceSession(
               if (typeof runtime.markLiveQuotaExhausted === 'function') {
                 runtime.markLiveQuotaExhausted(candidate, minText);
               }
-              break;
             }
           }
         }
@@ -2734,10 +2985,12 @@ export async function attachLiveVoiceSession(
       );
     }
 
+    const switchedModel = targetModel.toLowerCase() !== requestedModel.toLowerCase();
     safeSendClient({
       type: 'status',
       connected: true,
       model: targetModel,
+      ...(switchedModel ? { fallbackFrom: requestedModel } : {}),
       screenMode: canCaptureNatively ? 'native' : 'browser_capture',
       liveToolControl,
       outputMuted,
@@ -2749,8 +3002,42 @@ export async function attachLiveVoiceSession(
         typeof runtime.getLiveQuotaSnapshot === 'function'
           ? runtime.getLiveQuotaSnapshot()
           : undefined,
-      message: `Connected to ${targetModel} (16kHz in / 24kHz out${liveToolControl ? ' · non-blocking tools' : ''}${outputMuted ? ' · AI voice muted' : ''}).`,
+      message: switchedModel
+        ? `Connected to ${targetModel} (fallback from ${requestedModel}${outputMuted ? ' · AI voice muted' : ''}).`
+        : `Connected to ${targetModel} (16kHz in / 24kHz out${liveToolControl ? ' · non-blocking tools' : ''}${outputMuted ? ' · AI voice muted' : ''}).`,
     });
+
+    if (!isSilentChat) {
+      safeSendClient({ type: 'voice_status', active: voiceEnabled, outputMuted });
+      safeSendClient({ type: 'output_mute_status', muted: outputMuted });
+    }
+    if (pendingScreenRequest !== null) {
+      const reqScreen = pendingScreenRequest as { enabled: boolean; resolution?: LiveScreenResolution };
+      pendingScreenRequest = null;
+      setLiveScreenState(reqScreen.enabled, reqScreen.resolution);
+    }
+    if (voiceEnabled && earlyAudioQueue.length > 0 && geminiSession) {
+      const queuedAudio = earlyAudioQueue.splice(0, earlyAudioQueue.length);
+      for (const chunk of queuedAudio) {
+        receivedAudio = true;
+        lastMediaSentAt = Date.now();
+        try {
+          geminiSession.sendRealtimeInput({
+            audio: { data: chunk, mimeType: 'audio/pcm;rate=16000' },
+          });
+        } catch {
+          break;
+        }
+      }
+    } else {
+      earlyAudioQueue.length = 0;
+    }
+    if (earlyControlQueue.length > 0) {
+      const queuedControls = earlyControlQueue.splice(0, earlyControlQueue.length);
+      for (const item of queuedControls) {
+        void handleClientMessage(JSON.stringify(item));
+      }
+    }
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : String(err);
     const quotaHit = isLiveQuotaError(rawMsg);
@@ -2771,144 +3058,6 @@ export async function attachLiveVoiceSession(
     clientWs.close(quotaHit ? 1008 : 1011, quotaHit ? 'Live voice quota reached' : 'Gemini Live error');
     return;
   }
-
-  clientWs.on('message', async (raw) => {
-    try {
-      const msg = JSON.parse(raw.toString()) as {
-        type?: string;
-        audio?: string;
-        video?: string;
-        text?: string;
-        enabled?: boolean;
-        muted?: boolean;
-        resolution?: LiveScreenResolution;
-      };
-      if (closed || msg.type === 'ping') return;
-
-      if (msg.type === 'output_mute') {
-        if (isSilentChat) return;
-        outputMuted = msg.muted === true;
-        safeSendClient({ type: 'output_mute_status', muted: outputMuted });
-        return;
-      }
-
-      if (msg.type === 'voice') {
-        const enabled = msg.enabled === true;
-        if (enabled && runtime.arbiter.getState().hardStopped) {
-          muteVoice();
-          safeSendClient({ type: 'voice_status', active: false, outputMuted });
-          return;
-        }
-        if (enabled && !voiceEnabled) {
-          voiceEnabled = true;
-          // The arbiter synchronously emits voice_yield if a host already owns control.
-          runtime.arbiter.setLiveVoiceActive(true);
-        } else if (!enabled && voiceEnabled) {
-          muteVoice();
-          if (runtime.arbiter.getState().activeController === 'live_voice') {
-            runtime.arbiter.abortActive('Voice control stopped', true);
-          } else {
-            runtime.arbiter.setLiveVoiceActive(false);
-          }
-        }
-        safeSendClient({ type: 'voice_status', active: voiceEnabled, outputMuted });
-        return;
-      }
-
-      if (msg.type === 'live_screen') {
-        resetIdleTimer();
-        setLiveScreenState(Boolean(msg.enabled), msg.resolution);
-        return;
-      }
-
-      if (msg.audio && voiceEnabled && geminiSession) {
-        receivedAudio = true;
-        lastMediaSentAt = Date.now();
-        resetIdleTimer();
-        geminiSession.sendRealtimeInput({
-          audio: { data: msg.audio, mimeType: 'audio/pcm;rate=16000' },
-        });
-      } else if (msg.video && screenStreaming && geminiSession) {
-        if (isVisionDisabled(runtime.getSettings().noVision)) {
-          safeSendClient({
-            type: 'screen_status',
-            active: false,
-            reason: 'VISION_DISABLED',
-            message: 'Live Screen frame rejected because NO_VISION is enabled.',
-          });
-          return;
-        }
-        const decision = frameGate.evaluate(msg.video);
-        if (decision.shouldSend) {
-          lastMediaSentAt = Date.now();
-          resetIdleTimer();
-          geminiSession.sendRealtimeInput({
-            video: { data: msg.video, mimeType: 'image/jpeg' },
-          });
-        }
-        safeSendClient({
-          type: 'screen_stats',
-          active: true,
-          mode: 'browser_capture',
-          reason: decision.reason,
-          stats: decision.stats,
-        });
-      } else if (msg.type === 'inline_image' && geminiSession) {
-        if (isVisionDisabled(runtime.getSettings().noVision)) return;
-        const imgPayload = msg as { data?: string; dataUrl?: string; mimeType?: string };
-        const parsed = parseDataUrlBase64(
-          imgPayload.dataUrl || imgPayload.data,
-          imgPayload.mimeType || 'image/jpeg',
-        );
-        if (parsed) {
-          lastMediaSentAt = Date.now();
-          resetIdleTimer();
-          geminiSession.sendRealtimeInput({
-            video: { data: parsed.data, mimeType: parsed.mimeType },
-          });
-        }
-      } else if (msg.type === 'text_turn' && typeof msg.text === 'string' && msg.text.trim() && geminiSession) {
-        const nextText = msg.text.trim();
-        resetIdleTimer();
-        flushTranscript();
-        if (nextText !== lastUserTranscript) {
-          lastUserTranscript = nextText;
-          resetEscalationState();
-        }
-        if (!isSilentChat) {
-          runtime.pushVoiceTranscript('user', nextText);
-        }
-        if (
-          supportsLiveHistorySeeding(targetModel) &&
-          typeof (geminiSession as { sendClientContent?: unknown }).sendClientContent === 'function'
-        ) {
-          geminiSession.sendClientContent({
-            turns: [{ role: 'user', parts: [{ text: nextText }] }],
-            turnComplete: (msg as { immediate?: boolean }).immediate !== false,
-          });
-        } else {
-          geminiSession.sendRealtimeInput({ text: nextText });
-        }
-      } else if (msg.text && voiceEnabled && geminiSession) {
-        resetIdleTimer();
-        flushTranscript();
-        const nextText = msg.text.trim();
-        if (nextText && nextText !== lastUserTranscript) {
-          lastUserTranscript = nextText;
-          resetEscalationState();
-        }
-        if (!isSilentChat) {
-          runtime.pushVoiceTranscript('user', msg.text);
-        }
-        const handledByAutomation = await maybeRunCustomAutomationForUtterance(nextText, true);
-        if (!handledByAutomation) {
-          geminiSession.sendRealtimeInput({ text: msg.text });
-        }
-      }
-    } catch {
-      // Ignore malformed frames
-    }
-  });
 }
 
 /**

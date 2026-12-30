@@ -4,11 +4,13 @@ import {
   createDefaultLiveQuotaState,
   formatLiveQuotaErrorMessage,
   getLiveQuotaSnapshot,
+  isLiveModelExhausted,
   isLiveQuotaError,
   markLiveModelQuotaExhausted,
   recordLiveSessionStart,
   recordLiveUsageSeconds,
   resetLiveQuotaState,
+  selectAvailableLiveModels,
   shouldUseSilentLiveForTypedChat,
 } from './live-quota.ts';
 
@@ -66,7 +68,7 @@ test('Live 4 quota meter tracks usage, low threshold, exhaustion cooldown, and d
   assert.equal(nextDaySnap.modelExhausted, false);
 });
 
-test('shouldUseSilentLiveForTypedChat protects Free-tier Live 4 voice credits while allowing active voice sessions and billed keys', () => {
+test('shouldUseSilentLiveForTypedChat routes typed text through Live first on both Free and Billed tiers unless exhausted or opted out', () => {
   const now = Date.UTC(2026, 11, 29, 12, 0, 0);
   const freeOk = getLiveQuotaSnapshot(createDefaultLiveQuotaState(now, 'free'), 'gemini-4-live', now);
   const billedOk = getLiveQuotaSnapshot(createDefaultLiveQuotaState(now, 'billed'), 'gemini-4-live', now);
@@ -81,12 +83,23 @@ test('shouldUseSilentLiveForTypedChat protects Free-tier Live 4 voice credits wh
     now,
   );
 
-  // Free tier preserves Live 4 voice quota on typed chat
+  // Free tier defaults to Live-first typed chat when quota is healthy
   assert.equal(
     shouldUseSilentLiveForTypedChat({
       quota: freeOk,
       liveOnlyEnabled: true,
       hasActiveVoiceSession: false,
+    }),
+    true,
+  );
+
+  // Explicit opt-out preserves Free-tier Live 4 voice quota
+  assert.equal(
+    shouldUseSilentLiveForTypedChat({
+      quota: freeOk,
+      liveOnlyEnabled: true,
+      hasActiveVoiceSession: false,
+      preserveFreeTierVoiceCredits: true,
     }),
     false,
   );
@@ -97,6 +110,7 @@ test('shouldUseSilentLiveForTypedChat protects Free-tier Live 4 voice credits wh
       quota: freeOk,
       liveOnlyEnabled: true,
       hasActiveVoiceSession: true,
+      preserveFreeTierVoiceCredits: true,
     }),
     true,
   );
@@ -111,7 +125,7 @@ test('shouldUseSilentLiveForTypedChat protects Free-tier Live 4 voice credits wh
     true,
   );
 
-  // Exhausted quota always falls back to REST chat model
+  // Exhausted quota always falls back to REST chat model when no fallback Live model exists
   assert.equal(
     shouldUseSilentLiveForTypedChat({
       quota: billedExhausted,
@@ -120,4 +134,44 @@ test('shouldUseSilentLiveForTypedChat protects Free-tier Live 4 voice credits wh
     }),
     false,
   );
+
+  // Exhausted primary model STILL routes through Live when another Live model is healthy
+  assert.equal(
+    shouldUseSilentLiveForTypedChat({
+      quota: billedExhausted,
+      liveOnlyEnabled: true,
+      hasActiveVoiceSession: false,
+      hasFallbackModelAvailable: true,
+    }),
+    true,
+  );
+});
+
+test('per-model quota filtering keeps healthy fallback Live models available when primary is exhausted', () => {
+  const now = Date.UTC(2026, 11, 30, 12, 0, 0);
+  const state = markLiveModelQuotaExhausted(
+    createDefaultLiveQuotaState(now, 'free'),
+    'gemini-live-1',
+    '1011 quota exceeded',
+    now,
+  );
+  assert.equal(isLiveModelExhausted(state, 'gemini-live-1', now), true);
+  assert.equal(isLiveModelExhausted(state, 'gemini-4-live', now), false);
+
+  const chain = [
+    'gemini-live-1',
+    'gemini-4-live',
+    'gemini-2.5-flash-native-audio-preview-12-2025',
+  ];
+  const filtered = selectAvailableLiveModels(state, chain, now);
+  assert.deepEqual(filtered.skippedExhausted, ['gemini-live-1']);
+  assert.deepEqual(filtered.available, [
+    'gemini-4-live',
+    'gemini-2.5-flash-native-audio-preview-12-2025',
+  ]);
+  assert.equal(filtered.allExhausted, false);
+
+  const snapWithFallback = getLiveQuotaSnapshot(state, 'gemini-live-1', now, chain);
+  assert.equal(snapWithFallback.modelExhausted, false);
+  assert.equal(snapWithFallback.status, 'ok');
 });

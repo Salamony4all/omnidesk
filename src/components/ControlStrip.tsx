@@ -72,10 +72,15 @@ export function ControlStrip({
     const bus = new BroadcastChannel('omni-desktop-controls');
     channel.current = bus;
     bus.onmessage = ({ data }) => {
-      if (data === 'sync') bus.postMessage(JSON.parse(snapshotRef.current));
-      if (data === 'voice') liveRef.current.toggleVoice();
-      if (data === 'screen') liveRef.current.toggleScreen();
-      if (data === 'output_mute') liveRef.current.toggleOutputMute?.();
+      const msgType = typeof data === 'string' ? data : (data && typeof data === 'object' ? data.type : '');
+      if (msgType === 'sync' || msgType === 'request-state') {
+        bus.postMessage({ type: 'state', state: JSON.parse(snapshotRef.current) });
+      }
+      if (msgType === 'voice' || msgType === 'toggle-voice') liveRef.current.toggleVoice();
+      if (msgType === 'screen' || msgType === 'toggle-screen') liveRef.current.toggleScreen();
+      if (msgType === 'output_mute' || msgType === 'toggle-output-mute') {
+        liveRef.current.toggleOutputMute?.();
+      }
     };
     return () => {
       bus.close();
@@ -84,7 +89,7 @@ export function ControlStrip({
   }, []);
 
   useEffect(() => {
-    channel.current?.postMessage(JSON.parse(snapshot));
+    channel.current?.postMessage({ type: 'state', state: JSON.parse(snapshot) });
   }, [snapshot]);
 
   const showContextualNotice = Boolean(

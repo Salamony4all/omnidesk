@@ -1,3 +1,14 @@
+## OmniDesk MCP v2.0.33
+
+### Instant Live Voice Activation, High-Limit `gemini-live-1` Multi-Model Failover, Paired Disconnect, Synced Light/Dark Theme & Embedded Play Music Button (Android 0.5.33)
+
+- **Instant 1-tap Live Voice activation (no text required first):** Phone composer mic button now calls `phoneLive.start()` directly in both Standalone and Paired modes (with a separate `Auto Wake` toggle pill and lower Android AEC/NS VAD `minThreshold: 0.045`); `live-voice-bridge.ts` registers `clientWs.on('message')` before Gemini handshake completion and buffers early `voice`/`output_mute`/audio frames; VAD uses `START_SENSITIVITY_HIGH` (`silenceDurationMs: 1000`); and interactive Live Voice defaults unmuted while typed Live text turns stay 100% silent.
+- **High-limit Google Live API default (`gemini-live-1`) & automatic multi-model failover:** Defaults to `gemini-live-1` with a deduplicated high-limit fallback chain (`gemini-live-1` → `gemini-4-live` → discovered interactive `BidiGenerateContent` models → `gemini-2.5-flash-native-audio-preview-12-2025`, excluding Live-Interactions-only `gemini-live-duplex-1` & shut-down models), per-model quota cooldown filtering, and automatic startup + mid-session `1011`/quota failover across PC bridge, standalone Live Voice, and typed Live chat.
+- **Paired `Disconnect` replacement, native Light/Dark theme sync & Standalone settings polish:** Replaces paired `Phone Only` buttons with labeled **Disconnect** (2.5s timeout + clean standalone transition on Android); adds `OmniActivity.getTheme()`, light `Theme.Omni` defaults, and `colorScheme`/`theme-color` syncing so Phone settings & native dropdowns match the active theme toggle; fixes standalone settings guards; and removes the mobile `Watch` toggle while adding a cost/privacy warning on Desktop (off by default).
+- **Embedded `Play Music` automation on the Play button & Live-first typed chat:** Embeds matching saved music launch workflows directly into the Play button (with emerald indicator & `Play: <name>` label); removes pre-LLM `"play music"` → `"Paused media"` hijacking across PC, Phone, and Android `LocalPhoneVoice`; routes typed text (including attachments) through Live first on both Free and Billed tiers whenever Live quota is available; and aligns Desktop `ControlStrip` ↔ Floating Capsule `BroadcastChannel` state sync.
+- **Android 0.5.33 / v2.0.33:** versionCode 44, versionName `0.5.33-omni`.
+
+### Included from v2.0.32
 ## OmniDesk MCP v2.0.32
 
 ### 1-Tap Phone Only & Network Failover, `:a11y` Process Isolation, Direct-Chat Capsule & Media Play/Pause Toggle (Android 0.5.32)

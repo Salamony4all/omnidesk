@@ -121,19 +121,21 @@ test('SettingsStore persists opt-in localScreenBufferEnabled and disables it whe
     store.update({ noVision: false, localScreenBufferEnabled: true, localScreenBufferMaxFrames: 99 });
     assert.equal(store.get().localScreenBufferMaxFrames, 8);
 
-    // Fresh store defaults to Live Voice with AI voice muted by default
+    // Fresh store defaults to Live Voice unmuted (interactive voice speaks; typed chat turns stay muted)
+    // and selects highest-limit gemini-live-1 model
     assert.equal(store.get().voice.defaultMode, 'live');
-    assert.equal(store.get().voice.liveOutputMuted, true);
+    assert.equal(store.get().voice.liveOutputMuted, false);
+    assert.equal(store.get().voice.liveModel, 'gemini-live-1');
 
-    // Explicit user unmute persists across reloads once migrated
-    store.update({ voice: { ...store.get().voice, liveOutputMuted: false } });
-    assert.equal(new SettingsStore(dir).get().voice.liveOutputMuted, false);
+    // Explicit user mute persists across reloads once migrated
+    store.update({ voice: { ...store.get().voice, liveOutputMuted: true } });
+    assert.equal(new SettingsStore(dir).get().voice.liveOutputMuted, true);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
-test('SettingsStore migrates legacy unmuted ptt settings once to muted Live Voice', () => {
+test('SettingsStore migrates legacy ptt/gemini-4-live settings once to unmuted gemini-live-1 Live Voice', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnidesk-voice-migrate-'));
   try {
     fs.writeFileSync(
@@ -144,18 +146,23 @@ test('SettingsStore migrates legacy unmuted ptt settings once to muted Live Voic
           liveModel: 'gemini-4-live',
           idleTimeoutSec: 60,
           voiceName: 'Zephyr',
-          liveOutputMuted: false,
+          liveOutputMuted: true,
+          muteDefaultMigrated: true,
         },
       }),
       'utf8',
     );
     const store = new SettingsStore(dir);
     assert.equal(store.get().voice.defaultMode, 'live');
-    assert.equal(store.get().voice.liveOutputMuted, true);
+    assert.equal(store.get().voice.liveOutputMuted, false);
+    assert.equal(store.get().voice.liveModel, 'gemini-live-1');
 
-    // After migration, explicitly unmuting stays unmuted on reload
-    store.update({ voice: { ...store.get().voice, liveOutputMuted: false } });
-    assert.equal(new SettingsStore(dir).get().voice.liveOutputMuted, false);
+    // After migration, explicitly muting or choosing gemini-4-live persists on reload
+    store.update({
+      voice: { ...store.get().voice, liveOutputMuted: true, liveModel: 'gemini-4-live' },
+    });
+    assert.equal(new SettingsStore(dir).get().voice.liveOutputMuted, true);
+    assert.equal(new SettingsStore(dir).get().voice.liveModel, 'gemini-4-live');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }

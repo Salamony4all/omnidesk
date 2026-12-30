@@ -18,7 +18,15 @@ export const CURATED_GOOGLE_COMPUTER_USE_MODELS: readonly DiscoveredModel[] = [
   },
 ];
 
+export const DEFAULT_GOOGLE_LIVE_MODEL = 'gemini-live-1';
+
 export const CURATED_GOOGLE_LIVE_MODELS: readonly DiscoveredModel[] = [
+  {
+    id: 'gemini-live-1',
+    label: 'Gemini Live 1 (Highest Limits)',
+    provider: 'google',
+    tags: ['Live', 'Vision', 'Fast'],
+  },
   {
     id: 'gemini-4-live',
     label: 'Gemini 4 Live',
@@ -26,15 +34,16 @@ export const CURATED_GOOGLE_LIVE_MODELS: readonly DiscoveredModel[] = [
     tags: ['Live', 'Vision', 'Fast'],
   },
   {
-    id: 'gemini-live-1',
-    label: 'Gemini Live 1',
+    id: 'gemini-2.5-flash-native-audio-preview-12-2025',
+    label: 'Gemini 2.5 Flash Live Audio',
     provider: 'google',
     tags: ['Live', 'Vision', 'Fast'],
   },
 ];
 
 const LIVE_MODEL_RE = /(^|[-_/])live([-_/]|$)|native-audio/i;
-const LIVE_UTILITY_ONLY_RE = /(transcribe-live|live-translate)/i;
+const LIVE_UTILITY_ONLY_RE = /(transcribe-live|live-translate|live-duplex)/i;
+const SHUTDOWN_LIVE_MODEL_RE = /^(?:gemini-2\.0-flash-live-001|gemini-live-2\.5-flash-preview)$/i;
 const DEDICATED_CU_RE = /computer[-_]?use/i;
 const NATIVE_CU_EXCLUDE_RE = /live|tts|image|embedding|audio|transcribe|robotics|omni|gemma/i;
 const NATIVE_CU_MATCH_RE =
@@ -47,12 +56,17 @@ export function isGoogleLiveModelId(modelId: string | undefined | null): boolean
 
 /**
  * True for interactive bidirectional voice + screen Live API models
- * (excludes single-purpose transcription-only or translation-only pipelines).
+ * supported over BidiGenerateContent WebSockets (excludes single-purpose
+ * transcription/translation, Live-Interactions-only Duplex, and shut-down models).
  */
 export function isInteractiveGoogleLiveModelId(modelId: string | undefined | null): boolean {
   if (!modelId) return false;
   const clean = modelId.trim();
-  return LIVE_MODEL_RE.test(clean) && !LIVE_UTILITY_ONLY_RE.test(clean);
+  return (
+    LIVE_MODEL_RE.test(clean) &&
+    !LIVE_UTILITY_ONLY_RE.test(clean) &&
+    !SHUTDOWN_LIVE_MODEL_RE.test(clean)
+  );
 }
 
 export function isDedicatedGoogleComputerUseId(modelId: string | undefined | null): boolean {
@@ -127,6 +141,62 @@ export interface PartitionedGoogleModels {
   computerUseCount: number;
 }
 
+function liveModelPriorityRank(id: string): number {
+  const lower = id.trim().toLowerCase();
+  if (lower === 'gemini-live-1') return 0;
+  if (lower === 'gemini-4-live') return 1;
+  if (lower.startsWith('gemini-4-live') || /^gemini-3\./.test(lower)) return 2;
+  if (lower.startsWith('gemini-2.5-flash-native-audio')) return 3;
+  return 4;
+}
+
+/**
+ * Builds a deduplicated, high-limit-ordered fallback chain of interactive
+ * BidiGenerateContent Live API models across independent quota buckets.
+ */
+export function buildLiveModelFallbackChain(
+  primaryModel: string | undefined | null,
+  discoveredModels?: ReadonlyArray<string | { id: string }>,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const pushIfInteractive = (raw: string | undefined | null) => {
+    const clean = (raw ?? '').replace(/^models\//, '').trim();
+    if (!clean) return;
+    if (!isInteractiveGoogleLiveModelId(clean)) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  };
+
+  const normalizedPrimary = (primaryModel ?? '').replace(/^models\//, '').trim();
+  if (!normalizedPrimary || normalizedPrimary.toLowerCase() === 'gemini-3.8-live') {
+    pushIfInteractive(DEFAULT_GOOGLE_LIVE_MODEL);
+  } else {
+    pushIfInteractive(normalizedPrimary);
+  }
+
+  pushIfInteractive('gemini-live-1');
+  pushIfInteractive('gemini-4-live');
+
+  if (discoveredModels && discoveredModels.length > 0) {
+    const discoveredIds = discoveredModels
+      .map((entry) => (typeof entry === 'string' ? entry : entry?.id || ''))
+      .filter((id) => isInteractiveGoogleLiveModelId(id))
+      .sort((a, b) => {
+        const diff = liveModelPriorityRank(a) - liveModelPriorityRank(b);
+        return diff !== 0 ? diff : a.localeCompare(b);
+      });
+    for (const id of discoveredIds) {
+      pushIfInteractive(id);
+    }
+  }
+
+  pushIfInteractive('gemini-2.5-flash-native-audio-preview-12-2025');
+  return out;
+}
+
 /**
  * Splits Google AI models cleanly into Chat/Computer-Use models vs. Live API
  * real-time Voice & Screen models so selecting a Live model configures the Live
@@ -146,27 +216,17 @@ export function partitionGoogleModels(
   for (const m of source) {
     const isLive = m.tags.includes('Live') || isGoogleLiveModelId(m.id);
     if (isLive) {
-      if (isInteractiveGoogleLiveModelId(m.id) || m.tags.includes('Live')) {
-        if (!LIVE_UTILITY_ONLY_RE.test(m.id)) {
-          liveModels.push(m);
-        }
+      if (isInteractiveGoogleLiveModelId(m.id)) {
+        liveModels.push(m);
       }
       continue;
     }
     agentModels.push(m);
   }
 
-  // Keep Gemini 4 Live first, then Gemini Live 1, then any other discovered Live models.
+  // Keep Gemini Live 1 (highest limits) first, then Gemini 4 Live, then other discovered Live models.
   liveModels.sort((a, b) => {
-    const rank = (id: string) => {
-      const lower = id.toLowerCase();
-      if (lower === 'gemini-4-live') return 0;
-      if (lower === 'gemini-live-1') return 1;
-      if (lower.startsWith('gemini-4-live')) return 2;
-      if (lower.includes('live')) return 3;
-      return 4;
-    };
-    const diff = rank(a.id) - rank(b.id);
+    const diff = liveModelPriorityRank(a.id) - liveModelPriorityRank(b.id);
     return diff !== 0 ? diff : a.id.localeCompare(b.id);
   });
 

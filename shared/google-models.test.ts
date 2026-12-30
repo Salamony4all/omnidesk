@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { DiscoveredModel } from './types.ts';
 import {
+  buildLiveModelFallbackChain,
+  DEFAULT_GOOGLE_LIVE_MODEL,
   isDedicatedGoogleComputerUseId,
   isGoogleLiveModelId,
   isInteractiveGoogleLiveModelId,
@@ -16,10 +18,14 @@ test('identifies Google Live API, dedicated Computer Use, and native Computer Us
   assert.equal(isGoogleLiveModelId('gemini-2.5-flash-native-audio-preview'), true);
   assert.equal(isGoogleLiveModelId('gemini-3.5-flash-lite'), false);
 
+  assert.equal(DEFAULT_GOOGLE_LIVE_MODEL, 'gemini-live-1');
   assert.equal(isInteractiveGoogleLiveModelId('gemini-4-live'), true);
   assert.equal(isInteractiveGoogleLiveModelId('gemini-live-1'), true);
   assert.equal(isInteractiveGoogleLiveModelId('gemini-3.5-transcribe-live'), false);
   assert.equal(isInteractiveGoogleLiveModelId('gemini-4-live-translate'), false);
+  assert.equal(isInteractiveGoogleLiveModelId('gemini-live-duplex-1'), false);
+  assert.equal(isInteractiveGoogleLiveModelId('gemini-2.0-flash-live-001'), false);
+  assert.equal(isInteractiveGoogleLiveModelId('gemini-live-2.5-flash-preview'), false);
 
   assert.equal(isDedicatedGoogleComputerUseId('computer-use-preview'), true);
   assert.equal(isDedicatedGoogleComputerUseId('gemini-2.5-computer-use-preview-10-2025'), true);
@@ -74,8 +80,30 @@ test('partitionGoogleModels separates Chat/Computer Use models from interactive 
 
   assert.deepEqual(
     part.liveModels.map((m) => m.id),
-    ['gemini-4-live', 'gemini-live-1'],
+    ['gemini-live-1', 'gemini-4-live', 'gemini-2.5-flash-native-audio-preview-12-2025'],
   );
   // Both gemini-3.5-flash-lite (native) and computer-use-preview (dedicated) count as Computer Use
   assert.equal(part.computerUseCount, 2);
+});
+
+test('buildLiveModelFallbackChain orders high-limit BidiGenerateContent models and excludes Duplex/utility/shutdown models', () => {
+  const chain = buildLiveModelFallbackChain('gemini-3.8-live', [
+    'gemini-live-duplex-1',
+    'gemini-4-live-translate',
+    'gemini-transcribe-live-1',
+    'gemini-2.0-flash-live-001',
+    'gemini-3.1-flash-live-preview',
+    'gemini-2.5-flash-native-audio-preview-12-2025',
+  ]);
+  assert.deepEqual(chain, [
+    'gemini-live-1',
+    'gemini-4-live',
+    'gemini-3.1-flash-live-preview',
+    'gemini-2.5-flash-native-audio-preview-12-2025',
+  ]);
+  assert.deepEqual(buildLiveModelFallbackChain('gemini-4-live'), [
+    'gemini-4-live',
+    'gemini-live-1',
+    'gemini-2.5-flash-native-audio-preview-12-2025',
+  ]);
 });

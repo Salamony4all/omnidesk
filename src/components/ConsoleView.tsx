@@ -292,7 +292,7 @@ export function ConsoleView({
   liveActive,
   voiceMode = 'live',
   voicePending = false,
-  outputMuted = true,
+  outputMuted = false,
   liveStatus,
   idleRemainingSec,
   liveScreenActive = false,
@@ -1429,7 +1429,7 @@ export function ConsoleView({
                         : 'Stop Live Voice session'
                       : voiceMode === 'local_asr'
                         ? 'Start local voice command'
-                        : 'Start Live Voice session (AI muted by default)'
+                        : 'Start Live Voice session'
                   }
                   aria-pressed={liveActive}
                   title={
@@ -1439,9 +1439,7 @@ export function ConsoleView({
                         : `Live Voice ON (${idleRemainingSec}s · ${outputMuted ? 'AI muted' : 'AI voice on'})`
                       : voiceMode === 'local_asr'
                         ? 'Start local Whisper voice command'
-                        : outputMuted
-                          ? 'Start Live Voice (AI voice muted by default — click to talk)'
-                          : 'Start Live Voice session'
+                        : 'Start Live Voice session (click to talk)'
                   }
                   className={`h-7 rounded-full inline-flex items-center justify-center gap-1 text-xs font-medium transition-colors shrink-0 disabled:opacity-35 disabled:cursor-not-allowed ${
                     liveActive

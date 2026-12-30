@@ -1414,7 +1414,7 @@ export function SettingsView({
                           Proactive Screen Watch Mode (Co-Pilot)
                         </div>
                         <p className="text-xs text-zinc-500">
-                          Silently monitors Live Screen frames and speaks up proactively only when an error, completion, or meaningful change appears.
+                          Off by default. Continuously sends Live Screen frames to Google (~258 tokens/frame, higher cost and privacy exposure) and speaks up proactively when an error, completion, or meaningful change appears.
                         </p>
                       </div>
                       <input

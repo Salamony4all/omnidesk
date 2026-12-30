@@ -5,6 +5,7 @@ import {
   describeCustomAutomationStep,
   detectExplicitUtteranceDevice,
   findCustomAutomationByNameOrId,
+  findEmbeddedPlayMusicAutomation,
   getAutomationTargetDevice,
   isPcOnlyAutomation,
   isPhoneOnlyAutomation,
@@ -169,24 +170,13 @@ test('media action helpers normalize, map to Android/Windows keys, and sanitize 
   assert.match(describeCustomAutomationStep(sanitized[0].steps[1]), /PC: media Play \/ Pause/);
 });
 
-test('matchQuickMediaCommand integrates "play music" into media control without hijacking named songs or apps', () => {
-  assert.deepEqual(matchQuickMediaCommand('play music'), {
-    action: 'play_pause',
-    label: 'Play / Pause',
-    explicitDevice: null,
-  });
-  assert.deepEqual(matchQuickMediaCommand('Hey Omni, play music on my PC!'), {
-    action: 'play_pause',
-    label: 'Play / Pause',
-    explicitDevice: 'pc',
-  });
-  assert.deepEqual(matchQuickMediaCommand('play music on my phone please'), {
-    action: 'play_pause',
-    label: 'Play / Pause',
-    explicitDevice: 'phone',
-  });
+test('matchQuickMediaCommand leaves "play music" to Live AI / embedded Play button while keeping transport commands', () => {
+  assert.equal(matchQuickMediaCommand('play music'), null);
+  assert.equal(matchQuickMediaCommand('Hey Omni, play music on my PC!'), null);
+  assert.equal(matchQuickMediaCommand('play music on my phone please'), null);
   assert.equal(matchQuickMediaCommand('pause music')?.action, 'pause');
   assert.equal(matchQuickMediaCommand('resume music')?.action, 'play_pause');
+  assert.equal(matchQuickMediaCommand('play pause')?.action, 'play_pause');
   assert.equal(matchQuickMediaCommand('next song')?.action, 'next');
   assert.equal(matchQuickMediaCommand('volume up')?.action, 'volume_up');
 
@@ -194,4 +184,33 @@ test('matchQuickMediaCommand integrates "play music" into media control without 
   assert.equal(matchQuickMediaCommand('play jazz on Spotify'), null);
   assert.equal(matchQuickMediaCommand('play Allem Alby on YouTube Music'), null);
   assert.equal(matchQuickMediaCommand('what music app is installed'), null);
+});
+
+test('findEmbeddedPlayMusicAutomation picks real launch/URL music workflows and skips pure media toggles', () => {
+  const autos: CustomAutomation[] = [
+    {
+      id: 'pure_toggle',
+      name: 'Play / Pause Music',
+      enabled: true,
+      triggers: ['play music'],
+      steps: [{ id: 's1', kind: 'phone_media', value: 'play_pause' }],
+    },
+    {
+      id: 'phone_yt',
+      name: 'Play YT Music (Phone)',
+      enabled: true,
+      triggers: ['play yt music'],
+      steps: [{ id: 's1', kind: 'phone_open_url', url: 'https://music.youtube.com', browser: 'brave' }],
+    },
+    {
+      id: 'pc_yt',
+      name: 'Play YT Music (PC)',
+      enabled: true,
+      triggers: ['play music on pc'],
+      steps: [{ id: 's1', kind: 'pc_open_url', url: 'https://music.youtube.com', browser: 'brave' }],
+    },
+  ];
+  assert.equal(findEmbeddedPlayMusicAutomation(autos, 'phone')?.id, 'phone_yt');
+  assert.equal(findEmbeddedPlayMusicAutomation(autos, 'pc')?.id, 'pc_yt');
+  assert.equal(findEmbeddedPlayMusicAutomation([autos[0]], 'phone'), null);
 });

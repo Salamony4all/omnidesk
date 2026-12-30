@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ImagePlus,
@@ -57,7 +57,10 @@ import {
   TalkPressGuard,
   swapControlTarget,
 } from '../../shared/phone-control-guard.ts';
-import { mapMediaActionToAndroidKey } from '../../shared/custom-automations.ts';
+import {
+  findEmbeddedPlayMusicAutomation,
+  mapMediaActionToAndroidKey,
+} from '../../shared/custom-automations.ts';
 import { OfflineIndicator } from './OfflineIndicator.tsx';
 import { decodeLiveFramePacket } from '../../shared/live-stream-protocol.ts';
 import {
@@ -111,7 +114,12 @@ const RemoteScreenStage = lazy(loadRemoteScreenStage);
 const PhonePairingCard = lazy(loadPhonePairingCard);
 const PhoneControlsDrawer = lazy(loadPhoneControlsDrawer);
 import {
+  buildLiveModelFallbackChain,
+  DEFAULT_GOOGLE_LIVE_MODEL,
+} from '../../shared/google-models.ts';
+import {
   clearStandaloneMessages,
+  getAvailableStandaloneLiveModels,
   getStandaloneLiveQuotaSnapshot,
   loadStandaloneApiKey,
   loadStandaloneMessages,
@@ -129,6 +137,7 @@ import {
   executeLocalPhoneAction,
   getLocalPhoneStatus,
   listLocalPhoneBrowsers,
+  readNativeTheme,
   returnToOmniPhoneApp,
   runLocalCustomAutomation,
   stopLocalPhoneGesture,
@@ -187,14 +196,13 @@ const REMOTE_STREAM_MODE_KEY = 'omnidesk_remote_stream_mode';
 const EMPTY_ACTIONS: LiveActionStep[] = [];
 
 function detectInitialRemoteTheme(): RemoteTheme {
+  const nativeTheme = readNativeTheme();
+  if (nativeTheme) return nativeTheme;
   try {
     const saved = window.localStorage.getItem(REMOTE_THEME_KEY);
     if (saved === 'dark' || saved === 'light') return saved;
   } catch {
     // Ignore
-  }
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) {
-    return 'dark';
   }
   return 'light';
 }
@@ -435,7 +443,7 @@ export function PhoneRemoteView() {
     Array<{ id: string; label: string; tags: string[] }>
   >([]);
   const [remoteProviders, setRemoteProviders] = useState<PhoneRemoteProviderSummary[]>([]);
-  const [activeLiveModel, setActiveLiveModel] = useState('gemini-4-live');
+  const [activeLiveModel, setActiveLiveModel] = useState(DEFAULT_GOOGLE_LIVE_MODEL);
   const [composerAttachments, setComposerAttachments] = useState<ChatImageAttachment[]>([]);
   const composerFileInputRef = useRef<HTMLInputElement | null>(null);
   const lastSyncedThemeRef = useRef<RemoteTheme | null>(null);
@@ -633,8 +641,11 @@ export function PhoneRemoteView() {
   useEffect(() => {
     const isDark = theme === 'dark';
     document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
     document.documentElement.style.backgroundColor = isDark ? '#09090B' : '#FFFFFF';
     document.documentElement.style.color = isDark ? '#F4F4F5' : '#18181B';
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', isDark ? '#09090B' : '#FFFFFF');
     syncNativeTheme(theme);
     try {
       window.localStorage.setItem(REMOTE_THEME_KEY, theme);
@@ -1080,7 +1091,7 @@ export function PhoneRemoteView() {
   }, [remoteFetch]);
 
   const refreshPhoneBridgeStatus = useCallback(async () => {
-    if (standaloneModeRef.current && !tokenRef.current) {
+    if (standaloneModeRef.current) {
       setRefreshingPhoneBridge(true);
       try {
         const status = await getLocalPhoneStatus();
@@ -1145,7 +1156,7 @@ export function PhoneRemoteView() {
   }, []);
 
   const handleClearChat = useCallback(async () => {
-    if (standaloneModeRef.current && !tokenRef.current) {
+    if (standaloneModeRef.current) {
       handleClearStandaloneChat();
       return;
     }
@@ -1160,7 +1171,7 @@ export function PhoneRemoteView() {
   }, [handleClearStandaloneChat, remoteFetch]);
 
   const handleResetLiveQuota = useCallback(async () => {
-    if (standaloneModeRef.current && !tokenRef.current) {
+    if (standaloneModeRef.current) {
       setStandaloneLiveQuota(
         resetStandaloneLiveQuota(standaloneSettings.liveModel, standaloneSettings.googleTier),
       );
@@ -1248,7 +1259,7 @@ export function PhoneRemoteView() {
 
   const handleToggleFreshSessionPerTask = useCallback(
     async (nextVal: boolean) => {
-      if (standaloneModeRef.current && !tokenRef.current) {
+      if (standaloneModeRef.current) {
         setStandaloneSettings((prev) =>
           saveStandaloneSettings({ ...prev, freshSessionPerTask: nextVal }),
         );
@@ -2306,7 +2317,14 @@ export function PhoneRemoteView() {
     setModelError(null);
     setModelLoading(true);
     try {
-      if (standaloneModeRef.current && !tokenRef.current) {
+      if (standaloneModeRef.current) {
+        if (!standaloneApiKey.trim()) {
+          setRemoteModels([]);
+          setRemoteLiveModels([]);
+          setModelProviderName('Google Gemini');
+          setModelError('Save your Gemini API key above to load models.');
+          return;
+        }
         const res = await fetchStandaloneGoogleModels(standaloneApiKey);
         if (!res.ok) {
           setModelError(res.error || 'Could not load Gemini models.');
@@ -2547,7 +2565,7 @@ export function PhoneRemoteView() {
   };
 
   const handleCreateRemoteSession = useCallback(async () => {
-    if (standaloneModeRef.current && !tokenRef.current) {
+    if (standaloneModeRef.current) {
       handleClearStandaloneChat();
       return;
     }
@@ -2681,17 +2699,24 @@ export function PhoneRemoteView() {
       let taskSucceeded = false;
       let activeModelName = standaloneSettings.chatModel;
       try {
+        const liveChain = buildLiveModelFallbackChain(
+          standaloneSettings.liveModel,
+          remoteLiveModels.map((m) => m.id),
+        );
+        const hasFallbackModelAvailable =
+          getAvailableStandaloneLiveModels(liveChain, standaloneSettings.googleTier).available
+            .length > 0;
         const latestQuota = getStandaloneLiveQuotaSnapshot(
           standaloneSettings.liveModel,
           standaloneSettings.googleTier,
+          liveChain,
         );
-        const useLiveText =
-          outgoingAttachments.length === 0 &&
-          shouldUseSilentLiveForTypedChat({
-            quota: latestQuota,
-            liveOnlyEnabled: standaloneSettings.liveOnly,
-            hasActiveVoiceSession: phoneLive.active,
-          });
+        const useLiveText = shouldUseSilentLiveForTypedChat({
+          quota: latestQuota,
+          liveOnlyEnabled: standaloneSettings.liveOnly,
+          hasActiveVoiceSession: phoneLive.active,
+          hasFallbackModelAvailable,
+        });
         activeModelName = useLiveText ? standaloneSettings.liveModel : standaloneSettings.chatModel;
         const onToolEvent = (ev: { name: string; status: 'running' | 'completed' | 'error'; summary: string }) => {
           phoneToolRan = true;
@@ -2724,8 +2749,11 @@ export function PhoneRemoteView() {
         const result = useLiveText
           ? await runStandaloneGeminiLiveTextTurn({
               prompt: text,
+              attachments: outgoingAttachments,
               apiKey: standaloneApiKey,
               liveModel: standaloneSettings.liveModel,
+              discoveredLiveModels: remoteLiveModels.map((m) => m.id),
+              googleTier: standaloneSettings.googleTier,
               chatModel: standaloneSettings.chatModel,
               liveOnly: standaloneSettings.liveOnly,
               freshSessionPerTask: freshPerTask,
@@ -2931,15 +2959,35 @@ export function PhoneRemoteView() {
   };
 
   const handleDisconnect = async () => {
-    try {
-      await remoteFetch('/api/remote/disconnect', { method: 'POST' });
-    } catch {
-      // Ignore network errors on sign-out
+    setControlsOpen(false);
+    setActionError(null);
+    setPairingError(null);
+    const activeBearer = tokenRef.current;
+    tokenRef.current = null;
+    if (activeBearer) {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 2500);
+      try {
+        await fetch('/api/remote/disconnect', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${activeBearer}` },
+          signal: controller.signal,
+        });
+      } catch {
+        // Ignore network errors or timeout on disconnect
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
     }
     syncNativeSession(null);
     persistSessionCode(null);
     clearAuthSession(undefined, false);
-    getNativePhoneHost()?.clearSavedSession?.();
+    const nativeHost = getNativePhoneHost();
+    nativeHost?.clearSavedSession?.();
+    if (nativeHost?.openStandaloneMode) {
+      setStandaloneMode(true);
+      nativeHost.openStandaloneMode();
+    }
   };
 
   const handleRefreshConnection = async () => {
@@ -3057,6 +3105,10 @@ export function PhoneRemoteView() {
     ? standaloneSettings.customAutomations
     : (boot?.customAutomations ?? []);
   const enabledAutomations = savedAutomations.filter((a) => a.enabled);
+  const embeddedPlayAutomation = useMemo(
+    () => findEmbeddedPlayMusicAutomation(savedAutomations, activeControlTarget),
+    [savedAutomations, activeControlTarget],
+  );
   const liveAutoDelegate = isStandalone ? !standaloneSettings.liveOnly : Boolean(boot?.liveAutoDelegate);
   const liveOnly = !liveAutoDelegate;
 
@@ -3070,7 +3122,7 @@ export function PhoneRemoteView() {
 
   const handleSaveRemoteAutomations = useCallback(
     async (next: CustomAutomation[]) => {
-      if (standaloneModeRef.current && !tokenRef.current) {
+      if (standaloneModeRef.current) {
         setStandaloneSettings((prev) =>
           saveStandaloneSettings({ ...prev, customAutomations: next }),
         );
@@ -3105,7 +3157,7 @@ export function PhoneRemoteView() {
   const handleToggleRemoteAutoDelegate = useCallback(
     async (nextVal: boolean) => {
       setActionError(null);
-      if (standaloneModeRef.current && !tokenRef.current) {
+      if (standaloneModeRef.current) {
         setStandaloneSettings((prev) =>
           saveStandaloneSettings({ ...prev, liveOnly: !nextVal }),
         );
@@ -3130,7 +3182,7 @@ export function PhoneRemoteView() {
   );
 
   const handleFetchRemoteBrowsers = useCallback(async () => {
-    if (standaloneModeRef.current && !tokenRef.current) {
+    if (standaloneModeRef.current) {
       const res = await listLocalPhoneBrowsers();
       return { phoneBrowsers: res.ok ? res.browsers : [], pcBrowsers: [] };
     }
@@ -3148,7 +3200,7 @@ export function PhoneRemoteView() {
   const handleRunRemoteAutomation = useCallback(
     async (id: string): Promise<{ ok: boolean; message: string }> => {
       setActionError(null);
-      if (standaloneModeRef.current && !tokenRef.current) {
+      if (standaloneModeRef.current) {
         const auto = standaloneSettings.customAutomations.find((a) => a.id === id);
         if (!auto) {
           return { ok: false, message: 'Custom action not found.' };
@@ -3203,21 +3255,6 @@ export function PhoneRemoteView() {
     [remoteFetch, showQuickFeedback, standaloneSettings.customAutomations],
   );
 
-  const handleSwitchToPhoneOnly = useCallback(() => {
-    setControlsOpen(false);
-    setActionError(null);
-    setPairingError(null);
-    teardownRtc(false);
-    setStandaloneMode(true);
-    setScreenStreaming(false);
-    setPortraitPane('chat');
-    setFullscreenScreen(false);
-    const nativeHost = getNativePhoneHost();
-    if (nativeHost?.openStandaloneMode) {
-      nativeHost.openStandaloneMode();
-    }
-  }, [teardownRtc]);
-
   const handleSendMediaAction = useCallback(
     async (action: MediaControlAction, label: string) => {
       if (mediaBusy) return;
@@ -3227,9 +3264,26 @@ export function PhoneRemoteView() {
         if (action === 'play_pause') return !prev;
         return prev;
       };
-      if (standaloneModeRef.current && !tokenRef.current) {
+      if (standaloneModeRef.current) {
         setMediaBusy(true);
         setActionError(null);
+        if (
+          embeddedPlayAutomation &&
+          (action === 'play' || (action === 'play_pause' && !mediaPlayingByTarget.phone))
+        ) {
+          try {
+            const autoRes = await runLocalCustomAutomation(embeddedPlayAutomation);
+            if (!autoRes.ok) {
+              setActionError(autoRes.error || autoRes.summary);
+              return;
+            }
+            setMediaPlayingByTarget((prev) => ({ ...prev, phone: true }));
+            showQuickFeedback(`Playing: ${embeddedPlayAutomation.name}`);
+          } finally {
+            setMediaBusy(false);
+          }
+          return;
+        }
         const optimistic = computeNext(mediaPlayingByTarget.phone);
         if (action === 'play_pause' || action === 'play' || action === 'pause' || action === 'stop' || action === 'next' || action === 'previous') {
           setMediaPlayingByTarget((prev) => ({ ...prev, phone: optimistic }));
@@ -3294,13 +3348,13 @@ export function PhoneRemoteView() {
         setMediaBusy(false);
       }
     },
-    [activeControlTarget, mediaBusy, mediaPlayingByTarget, remoteFetch, showQuickFeedback],
+    [activeControlTarget, embeddedPlayAutomation, mediaBusy, mediaPlayingByTarget, remoteFetch, showQuickFeedback],
   );
 
   const handleQuickPhoneKey = useCallback(
     async (key: AndroidPhoneKey, label: string) => {
       if (mediaBusy) return;
-      if (standaloneModeRef.current && !tokenRef.current) {
+      if (standaloneModeRef.current) {
         setMediaBusy(true);
         setActionError(null);
         try {
@@ -3416,6 +3470,7 @@ export function PhoneRemoteView() {
           enabled: true,
           apiKey: standaloneApiKey,
           liveModel: standaloneSettings.liveModel,
+          discoveredLiveModels: remoteLiveModels.map((m) => m.id),
           googleTier: standaloneSettings.googleTier,
           chatModel: standaloneSettings.chatModel,
           liveOnly: standaloneSettings.liveOnly,
@@ -3466,7 +3521,7 @@ export function PhoneRemoteView() {
   );
 
   const startHoldToTalk = () => {
-    if (pttActive || liveMicActive || !tokenRef.current) return;
+    if (pttActive || liveMicActive || (!tokenRef.current && !standaloneModeRef.current)) return;
     setActionError(null);
     pttGuardRef.current.press(Date.now());
     setPttActive(true);
@@ -3486,7 +3541,7 @@ export function PhoneRemoteView() {
       stopLiveMic();
       return;
     }
-    if (!tokenRef.current) return;
+    if (!tokenRef.current && !standaloneModeRef.current) return;
     setActionError(null);
     liveMicActiveRef.current = true;
     setLiveMicActive(true);
@@ -3808,15 +3863,30 @@ export function PhoneRemoteView() {
     lastError: null,
     updatedAt: new Date().toISOString(),
   };
+  const standaloneLiveChain = useMemo(
+    () =>
+      isStandalone
+        ? buildLiveModelFallbackChain(
+            standaloneSettings.liveModel,
+            remoteLiveModels.map((m) => m.id),
+          )
+        : [],
+    [isStandalone, standaloneSettings.liveModel, remoteLiveModels],
+  );
+  const standaloneHasLiveFallback = isStandalone
+    ? getAvailableStandaloneLiveModels(standaloneLiveChain, standaloneSettings.googleTier).available
+        .length > 0
+    : true;
   const isPhoneLiveExecution =
     isGoogleRemote &&
     shouldUseSilentLiveForTypedChat({
       quota: activeLiveQuota ?? fallbackPhoneQuota,
       liveOnlyEnabled: liveOnly,
       hasActiveVoiceSession: phoneLive.active,
+      hasFallbackModelAvailable: standaloneHasLiveFallback,
     });
   const effectiveWorkingModel = isPhoneLiveExecution
-    ? activeLiveModel || (isStandalone ? standaloneSettings.liveModel : 'gemini-4-live')
+    ? activeLiveModel || (isStandalone ? standaloneSettings.liveModel : DEFAULT_GOOGLE_LIVE_MODEL)
     : isStandalone
       ? standaloneSettings.chatModel
       : boot?.activeModel || 'AI';
@@ -3986,11 +4056,11 @@ export function PhoneRemoteView() {
           {!isStandalone && (!wsConnected || !connectedSse) && (
             <button
               type="button"
-              data-testid="phone-error-standalone-btn"
-              onClick={handleSwitchToPhoneOnly}
+              data-testid="phone-error-disconnect-btn"
+              onClick={() => void handleDisconnect()}
               className="shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-red-300 dark:border-red-500/40 bg-white/85 dark:bg-red-500/15 hover:bg-white dark:hover:bg-red-500/25"
             >
-              Phone Only
+              Disconnect
             </button>
           )}
           <button
@@ -4217,9 +4287,21 @@ export function PhoneRemoteView() {
                 <Zap className="w-2.5 h-2.5" />
                 {liveOnly ? 'Live Only' : 'Hybrid'}
               </button>
-              <span className="shrink-0 text-[10px] font-medium text-teal-600 dark:text-teal-400">
-                {phoneLive.active ? 'Voice Live' : 'Auto Wake'}
-              </span>
+              <button
+                type="button"
+                data-testid="phone-auto-wake-toggle"
+                aria-pressed={phoneLive.handsFree}
+                onClick={() => void phoneLive.enableHandsFree()}
+                className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                  phoneLive.active
+                    ? 'text-teal-700 dark:text-teal-300'
+                    : phoneLive.handsFree
+                      ? 'bg-teal-100 text-teal-800 dark:bg-teal-950/80 dark:text-teal-300'
+                      : 'text-zinc-500 dark:text-zinc-400'
+                }`}
+              >
+                {phoneLive.active ? 'Voice Live' : phoneLive.handsFree ? 'Auto Wake ON' : 'Auto Wake'}
+              </button>
             </div>
           )}
         </div>
@@ -4281,38 +4363,43 @@ export function PhoneRemoteView() {
             type="button"
             data-testid="phone-live-mic-btn"
             disabled={hardStopped}
-            aria-pressed={phoneLive.handsFree || phoneLive.active}
+            aria-pressed={phoneLive.active || phoneLive.connecting}
             onClick={() => {
-              if (phoneLive.active) {
+              if (phoneLive.active || phoneLive.connecting) {
                 stopLiveMic();
               } else {
-                void phoneLive.enableHandsFree();
+                setActionError(null);
+                setVoiceMode('live');
+                liveMicActiveRef.current = true;
+                setLiveMicActive(true);
+                setPttTranscript('');
+                void phoneLive.start();
               }
             }}
             aria-label={
-              phoneLive.active
+              phoneLive.active || phoneLive.connecting
                 ? 'Stop live voice'
-                : phoneLive.handsFree
-                  ? 'Disable hands-free voice wake'
-                  : 'Enable hands-free voice wake (speak directly to activate orb)'
+                : 'Start live voice'
             }
             title={
-              phoneLive.handsFree
-                ? 'Hands-free voice wake ON — just speak to activate the orb'
-                : 'Turn on hands-free voice wake so speaking directly activates the orb'
+              phoneLive.active || phoneLive.connecting
+                ? 'Stop live voice session'
+                : 'Start live voice immediately (no text required)'
             }
             className={`min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-xl transition-colors shrink-0 ${
               phoneLive.active
                 ? 'bg-rose-600 text-white'
-                : phoneLive.handsFree
-                  ? 'bg-teal-600 text-white'
-                  : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08]'
+                : phoneLive.connecting
+                  ? 'bg-amber-500 text-white'
+                  : phoneLive.handsFree
+                    ? 'bg-teal-600/15 text-teal-700 dark:text-teal-300 hover:bg-teal-600/25'
+                    : 'text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200/70 dark:hover:bg-white/[0.08]'
             } disabled:opacity-40`}
           >
-            {phoneLive.active || phoneLive.handsFree ? (
-              <Mic className="w-4 h-4" />
-            ) : (
+            {phoneLive.active || phoneLive.connecting ? (
               <MicOff className="w-4 h-4" />
+            ) : (
+              <Mic className="w-4 h-4" />
             )}
           </button>
           <input
@@ -4540,11 +4627,11 @@ export function PhoneRemoteView() {
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              data-testid="phone-reconnecting-standalone-btn"
-              onClick={handleSwitchToPhoneOnly}
-              className="shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border border-teal-300 dark:border-teal-500/40 bg-teal-50/90 dark:bg-teal-500/15 text-teal-800 dark:text-teal-200 hover:bg-teal-100 dark:hover:bg-teal-500/25"
+              data-testid="phone-reconnecting-disconnect-btn"
+              onClick={() => void handleDisconnect()}
+              className="shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border border-red-300 dark:border-red-500/40 bg-white/85 dark:bg-red-500/15 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-500/25"
             >
-              Phone Only
+              Disconnect
             </button>
             <button
               type="button"
@@ -4594,11 +4681,11 @@ export function PhoneRemoteView() {
                     ? mediaPlayingByTarget.phone
                     : mediaPlayingByTarget.pc
                 }
+                embeddedPlayAutomationName={embeddedPlayAutomation?.name ?? null}
                 hardStopped={!isStandalone && hardStopped}
                 mediaFeedback={mediaFeedback}
                 onSendMediaAction={(action, label) => void handleSendMediaAction(action, label)}
                 onQuickPhoneKey={(key, label) => void handleQuickPhoneKey(key, label)}
-                onSwitchToPhoneOnly={!isStandalone ? handleSwitchToPhoneOnly : undefined}
                 savedAutomations={savedAutomations}
                 enabledAutomations={enabledAutomations}
                 onSaveAutomations={handleSaveRemoteAutomations}

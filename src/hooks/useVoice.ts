@@ -89,7 +89,7 @@ export function useVoice({
   idleTimeoutSec,
   liveScreenDefault = false,
   liveScreenResolution = 'low',
-  liveOutputMutedDefault = true,
+  liveOutputMutedDefault = false,
   noVision = false,
   localAsrEnabled = false,
   localAsrModelId = 'whisper-tiny-en',
@@ -749,7 +749,7 @@ export function useVoice({
             ws.send(
               JSON.stringify({
                 type: 'voice',
-                enabled: !screenOnlyRef.current && Boolean(processorRef.current),
+                enabled: !screenOnlyRef.current,
               }),
             );
             ws.send(
