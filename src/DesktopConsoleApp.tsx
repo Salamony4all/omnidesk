@@ -1036,10 +1036,12 @@ export default function DesktopConsoleApp() {
     null;
 
   const isGoogleProvider = bootstrap.providers.activeProvider === 'google';
+  const activeConnectedLiveModel =
+    voice.activeLiveModel || bootstrap.settings.voice.liveModel || 'gemini-live-1';
   const fallbackQuota = {
     dateKey: new Date().toISOString().slice(0, 10),
     tier: bootstrap.providers.activeTier === 'billed' ? ('billed' as const) : ('free' as const),
-    activeModel: bootstrap.settings.voice.liveModel || 'gemini-live-1',
+    activeModel: activeConnectedLiveModel,
     dailyMinuteLimit: 15,
     dailySessionLimit: 20,
     usedMinutes: 0,
@@ -1064,7 +1066,7 @@ export default function DesktopConsoleApp() {
     });
   const isLiveExecutionActive = liveTypedChatActive;
   const effectiveActiveModel = isLiveExecutionActive
-    ? bootstrap.settings.voice.liveModel || 'gemini-live-1'
+    ? activeConnectedLiveModel
     : bootstrap.providers.activeModel;
 
   return (
@@ -1072,7 +1074,7 @@ export default function DesktopConsoleApp() {
       initialState={bootstrap.providers}
       externalState={bootstrap.providers}
       environment={bootstrap.environment}
-      liveModel={bootstrap.settings.voice.liveModel}
+      liveModel={activeConnectedLiveModel}
       liveOnly={liveOnly}
       liveTypedChatActive={liveTypedChatActive}
       onSetLiveOnly={handleSetLiveOnly}
@@ -1099,7 +1101,7 @@ export default function DesktopConsoleApp() {
               lastAiCursor={bootstrap.lastAiCursor ?? null}
               coSupportCursor={bootstrap.settings.coSupportCursor !== false}
               controlTarget={bootstrap.controlTarget}
-              liveModel={bootstrap.settings.voice.liveModel || 'gemini-live-1'}
+              liveModel={activeConnectedLiveModel}
               liveStatus={voice.liveStatus}
               sending={sending}
               theme={theme}

@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.34
+
+### Live Model Header Badge & Failover Tracking, Capsule Close Button, Zero Mock Empty Text & Upgraded Quick Model Picker (Android 0.5.34)
+
+- **Live model header badge, mid-session failover tracking & clean dropdown copy:** Added a subtle `Live` badge (`Zap` icon) beside the active Live model in `HeaderModelDropdown.tsx`; tracked mid-session failover models from `useVoice.ts` `status` events (`activeLiveModel`) through `DesktopConsoleApp.tsx` into the header, working card, provider context, and capsule; aligned `ProviderContext.tsx`, Electron, and Web capsule fallbacks to `gemini-live-1`; and updated the **Gemini Live Only** dropdown subtitle (`Live-first voice & text · auto failover across Live models` / `Hybrid · Live voice + standard model delegation`).
+- **Capsule `×` close button & zero mock empty text:** Added direct `×` close buttons on both collapsed Electron (`#closeCapsuleBtn` in `server/core/capsule-html.ts`) and Web (`data-testid="close-capsule-btn"` in `src/components/MinimizedCapsule.tsx`) capsules; changed the popover header `#hideBtn` to collapse only; and removed the `'Ready · Type or speak a task'` mock copy and its empty space (`prompt-compact` height in `desktop/overlay.ts` / `desktop/pill-preload.ts`).
+- **Upgraded quick model selection in capsule:** Opening the chevron while idle with no steps opens the model picker directly; added a model search/filter input (`#modelSearchInput`), a **`Live API`** section with 1-tap **Gemini Live Only** toggle and interactive Live models (populated from `desktop/main.ts` and `partitionGoogleModels`), and a **`Chat & Computer Use`** section (active provider first, up to 16 per provider or all search matches — removing the `.slice(0, 4)` cutoff). Selecting a non-live Google model automatically turns off `liveOnly` so the choice takes effect immediately.
+- **Android 0.5.34 / v2.0.34:** versionCode 45, versionName `0.5.34-omni`.
+
+### Included from v2.0.33
 ## OmniDesk MCP v2.0.33
 
 ### Instant Live Voice Activation, High-Limit `gemini-live-1` Multi-Model Failover, Paired Disconnect, Synced Light/Dark Theme & Embedded Play Music Button (Android 0.5.33)

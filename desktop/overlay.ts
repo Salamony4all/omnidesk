@@ -72,6 +72,7 @@ export interface OverlaySyncState {
   runningModel?: string;
   liveModel?: string;
   liveOnly?: boolean;
+  liveModels?: Array<{ id: string; label: string; tags: string[] }>;
   taskPhase?: 'idle' | 'running' | 'completed' | 'failed';
   taskSummary?: string | null;
   lastAiCursor?: OverlayAiCursorEvent | null;
@@ -576,13 +577,14 @@ export function createDesktopOverlayController(
   };
 
   // 2) Frameless transparent always-on-top ultra-compact Live Activity & Direct Chat Micro-Capsule
-  const pillWidth = Math.min(352, workArea.width - 28);
-  const compactWidth = Math.min(344, workArea.width - 28);
+  const pillWidth = Math.min(368, workArea.width - 28);
+  const compactWidth = Math.min(368, workArea.width - 28);
   const collapsedHeight = 52;
   const replyHeight = 140;
-  const actionsHeight = 258;
-  const promptHeight = 240;
-  const modelsHeight = 286;
+  const actionsHeight = 240;
+  const promptCompactHeight = 96;
+  const promptHeight = 196;
+  const modelsHeight = 316;
 
   const initialSpot = chooseBestCapsulePosition({
     workArea,
@@ -736,7 +738,7 @@ export function createDesktopOverlayController(
 
   const handlePillResize = (
     event: Electron.IpcMainEvent,
-    mode: 'none' | 'reply' | 'models' | 'prompt' | 'actions' | boolean,
+    mode: 'none' | 'reply' | 'models' | 'prompt' | 'prompt-compact' | 'actions' | boolean,
   ) => {
     if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
     stopCompactAnimation();
@@ -768,7 +770,9 @@ export function createDesktopOverlayController(
             ? actionsHeight
             : normalized === 'reply'
               ? replyHeight
-              : promptHeight;
+              : normalized === 'prompt-compact'
+                ? promptCompactHeight
+                : promptHeight;
       const upY = pillY + collapsedHeight - targetHeight;
       if (upY >= activeWorkArea.y + 8) {
         nextY = upY;
@@ -837,7 +841,7 @@ export function createDesktopOverlayController(
     const startBounds = pillWindow.getBounds();
     const clampedCompact =
       typeof preferredCompactWidth === 'number' && Number.isFinite(preferredCompactWidth)
-        ? Math.min(Math.max(compactWidth, Math.round(preferredCompactWidth)), 360)
+        ? Math.min(Math.max(compactWidth, Math.round(preferredCompactWidth)), 368)
         : compactWidth;
     const targetWidth = compact ? clampedCompact : pillWidth;
     if (Math.abs(startBounds.width - targetWidth) <= 2) return;

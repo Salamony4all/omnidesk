@@ -107,6 +107,7 @@ export function useVoice({
   const [localVoiceTranscribing, setLocalVoiceTranscribing] = useState(false);
   const [liveActive, setLiveActive] = useState(false);
   const [liveStatus, setLiveStatus] = useState<string | null>(null);
+  const [activeLiveModel, setActiveLiveModel] = useState<string | null>(null);
   const [idleRemainingSec, setIdleRemainingSec] = useState(idleTimeoutSec);
   const [voiceReady, setVoiceReady] = useState(false);
   const [liveScreenActive, setLiveScreenActive] = useState(false);
@@ -549,6 +550,7 @@ export function useVoice({
       nextStartTimeRef.current = 0;
       setLiveActive(false);
       setLiveStatus(null);
+      setActiveLiveModel(null);
       setLiveScreenActive(false);
       setLiveScreenMode(null);
       setScreenStats(null);
@@ -742,6 +744,9 @@ export function useVoice({
           const msg = JSON.parse(event.data);
           if (msg.type === 'status') {
             setLiveStatus(msg.message || 'Live Voice connected');
+            if (typeof msg.model === 'string' && msg.model.trim()) {
+              setActiveLiveModel(msg.model.trim());
+            }
             if (msg.screenMode === 'native' || msg.screenMode === 'browser_capture') {
               setLiveScreenMode(msg.screenMode);
             }
@@ -950,6 +955,7 @@ export function useVoice({
     voiceReady,
     outputMuted,
     liveStatus: liveScreenOnly ? null : liveStatus,
+    activeLiveModel,
     idleRemainingSec,
     liveScreenActive,
     liveScreenMode,

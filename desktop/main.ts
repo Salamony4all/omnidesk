@@ -1129,6 +1129,29 @@ app.whenReady().then(async () => {
         settings?.geminiModel ||
         'gemini-2.5-flash';
 
+      const googleModels = publicProviders?.providers?.google?.models ?? [];
+      const liveIdRe = /(^|[-_/])live([-_/]|$)|native-audio/i;
+      const liveExcludeRe =
+        /(transcribe-live|live-translate|live-duplex|^gemini-2\.0-flash-live-001$|^gemini-live-2\.5-flash-preview$)/i;
+      const curatedLiveDefaults: Array<{ id: string; label: string; tags: string[] }> = [
+        { id: 'gemini-live-1', label: 'Gemini Live 1 (Highest Limits)', tags: ['Live', 'Vision', 'Fast'] },
+        { id: 'gemini-4-live', label: 'Gemini 4 Live', tags: ['Live', 'Vision', 'Fast'] },
+        {
+          id: 'gemini-2.5-flash-native-audio-preview-12-2025',
+          label: 'Gemini 2.5 Flash Live Audio',
+          tags: ['Live', 'Vision', 'Fast'],
+        },
+      ];
+      const liveModelsSeen = new Set<string>();
+      const overlayLiveModels: Array<{ id: string; label: string; tags: string[] }> = [];
+      for (const m of [...curatedLiveDefaults, ...googleModels]) {
+        const key = m.id.trim().toLowerCase();
+        if (!key || liveModelsSeen.has(key)) continue;
+        if (!liveIdRe.test(key) || liveExcludeRe.test(key)) continue;
+        liveModelsSeen.add(key);
+        overlayLiveModels.push({ id: m.id, label: m.label || m.id, tags: m.tags ?? ['Live'] });
+      }
+
       overlayController.update({
         overlayState: state.overlayState,
         hardStopped: state.hardStopped,
@@ -1144,8 +1167,9 @@ app.whenReady().then(async () => {
         phoneBusy,
         coSupportCursor: settings?.coSupportCursor ?? true,
         runningModel,
-        liveModel: settings?.voice?.liveModel || 'gemini-4-live',
+        liveModel: settings?.voice?.liveModel || 'gemini-live-1',
         liveOnly: Boolean(settings?.voice?.liveAutoDelegate === false),
+        liveModels: overlayLiveModels,
         taskPhase: isInAction ? 'running' : lastLifecycle?.phase ?? 'idle',
         taskSummary: lastLifecycle?.summary ?? null,
         lastAiCursor: embeddedServer?.runtime.getLastAiCursor?.() ?? null,

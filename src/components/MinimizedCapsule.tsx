@@ -13,6 +13,8 @@ import {
   Moon,
   Pause,
   Play,
+  Radio,
+  Search,
   Settings,
   SlidersHorizontal,
   Smartphone,
@@ -22,6 +24,7 @@ import {
   VolumeX,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import type {
   AiCursorEvent,
@@ -54,6 +57,10 @@ import {
   readImageFilesToAttachments,
 } from '../utils/image-attachments.ts';
 import { resolveRunningModelLabel } from '../../shared/task-lifecycle.ts';
+import {
+  DEFAULT_GOOGLE_LIVE_MODEL,
+  partitionGoogleModels,
+} from '../../shared/google-models.ts';
 import { useProviders } from '../context/ProviderContext.tsx';
 import type { LiveControls } from './ControlStrip.tsx';
 import type { ThemeMode } from './TopBar.tsx';
@@ -68,7 +75,7 @@ const PROVIDER_ORDER: ProviderId[] = [
   'openai',
 ];
 
-const MICRO_WIDTH = 336;
+const MICRO_WIDTH = 360;
 const MICRO_HEIGHT = 40;
 const MARGIN = { top: 14, right: 14, bottom: 14, left: 14 };
 
@@ -160,9 +167,16 @@ export function MinimizedCapsule({
   onResolveConfirmation,
   onRespondPauseUser,
 }: MinimizedCapsuleProps) {
-  const { state: providerState, selectModel } = useProviders();
+  const {
+    state: providerState,
+    liveOnly,
+    selectModel,
+    selectLiveModel,
+    setLiveOnly,
+  } = useProviders();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [openMenu, setOpenMenu] = useState<'none' | 'models' | 'controls'>('none');
+  const [modelQuery, setModelQuery] = useState('');
   const [attachments, setAttachments] = useState<ChatImageAttachment[]>([]);
   const [dragging, setDragging] = useState(false);
   const [userPinned, setUserPinned] = useState(false);
@@ -288,9 +302,14 @@ export function MinimizedCapsule({
     recentActions.some((a) => a.status === 'running');
 
   const activeTarget = controlTarget?.activeTarget ?? 'pc';
+  const effectiveLiveModel = liveModel || DEFAULT_GOOGLE_LIVE_MODEL;
+  const isGoogleActive = providerState?.activeProvider === 'google';
+  const isLiveBadgeVisible = Boolean(
+    isGoogleActive && (live.voice || live.voicePending || liveOnly || live.liveOnly),
+  );
   const runningModel = resolveRunningModelLabel({
-    liveActive: live.voice || live.voicePending || Boolean(live.liveOnly),
-    liveModel: liveModel || 'gemini-4-live',
+    liveActive: isLiveBadgeVisible,
+    liveModel: effectiveLiveModel,
     activeModel: providerState?.activeModel,
     fallbackModel: 'gemini-2.5-flash',
   });
@@ -463,7 +482,7 @@ export function MinimizedCapsule({
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           title={`Drag to move · Click for voice/chat · ${runningModel}`}
-          className={`h-10 w-[336px] max-w-[calc(100vw-24px)] rounded-full border bg-white/95 dark:bg-[#111317]/95 backdrop-blur-xl shadow-[0_8px_24px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.48)] pl-2.5 pr-1.5 flex items-center gap-2 touch-none ${
+          className={`h-10 w-[360px] max-w-[calc(100vw-24px)] rounded-full border bg-white/95 dark:bg-[#111317]/95 backdrop-blur-xl shadow-[0_8px_24px_rgba(0,0,0,0.12)] dark:shadow-[0_10px_28px_rgba(0,0,0,0.48)] pl-2.5 pr-1.5 flex items-center gap-2 touch-none ${
             dragging ? 'cursor-grabbing scale-[1.02]' : 'cursor-grab'
           } ${
             arbiter.hardStopped
@@ -566,8 +585,14 @@ export function MinimizedCapsule({
               type="button"
               onClick={() =>
                 setDrawerOpen((open) => {
-                  if (open) setOpenMenu('none');
-                  return !open;
+                  if (open) {
+                    setOpenMenu('none');
+                    return false;
+                  }
+                  if (latestSteps.length === 0 && !isBusy) {
+                    setOpenMenu('models');
+                  }
+                  return true;
                 })
               }
               aria-label="Capsule activity and controls"
@@ -585,6 +610,20 @@ export function MinimizedCapsule({
               className="w-6 h-6 rounded-full flex items-center justify-center text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
             >
               <Maximize2 className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              data-testid="close-capsule-btn"
+              onClick={() => {
+                setOpenMenu('none');
+                setDrawerOpen(false);
+                onExpandConsole();
+              }}
+              aria-label="Close capsule"
+              title="Close capsule"
+              className="w-6 h-6 rounded-full flex items-center justify-center text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+            >
+              <X className="w-3 h-3" />
             </button>
           </div>
         </div>
@@ -638,9 +677,12 @@ export function MinimizedCapsule({
                       type="button"
                       data-testid="voice-box-running-model"
                       onClick={() => setOpenMenu((m) => (m === 'models' ? 'none' : 'models'))}
-                      className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-900 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 px-1.5 py-0.5 rounded-lg truncate max-w-[144px] transition-colors"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-zinc-900 dark:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800/80 px-1.5 py-0.5 rounded-lg truncate max-w-[168px] transition-colors"
                       title={`Current model: ${runningModel}`}
                     >
+                      {isLiveBadgeVisible && (
+                        <Zap className="w-3 h-3 text-emerald-500 shrink-0" />
+                      )}
                       <span className="truncate">{runningModel}</span>
                       <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
                     </button>
@@ -703,55 +745,202 @@ export function MinimizedCapsule({
                   </div>
                 </div>
 
-                {/* Inline Model Switcher */}
-                {openMenu === 'models' && providerState && (
-                  <div className="px-2 py-2 border-b border-zinc-100 dark:border-zinc-800/80 max-h-44 overflow-y-auto space-y-0.5">
-                    <div className="flex items-center justify-between px-1.5 pb-1">
-                      <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
-                        Model
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpenMenu('none');
-                          setDrawerOpen(false);
-                          onOpenSettings();
-                        }}
-                        className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300 hover:underline inline-flex items-center gap-1"
-                      >
-                        <Settings className="w-3 h-3" />
-                        Settings
-                      </button>
+                {/* Inline Quick Model Switcher */}
+                {openMenu === 'models' && providerState && (() => {
+                  const q = modelQuery.trim().toLowerCase();
+                  const matches = (id: string, label: string, extra = '') =>
+                    !q ||
+                    id.toLowerCase().includes(q) ||
+                    label.toLowerCase().includes(q) ||
+                    extra.toLowerCase().includes(q);
+                  const googleProv = providerState.providers.google;
+                  const googlePartition = googleProv
+                    ? partitionGoogleModels(googleProv.models, {
+                        includeSpecializedDefaults: true,
+                      })
+                    : null;
+                  const filteredLiveModels = (googlePartition?.liveModels ?? []).filter((m) =>
+                    matches(m.id, m.label, `${m.tags.join(' ')} live api voice`),
+                  );
+                  const orderedProviders = [...PROVIDER_ORDER].sort((a, b) => {
+                    if (a === providerState.activeProvider && b !== providerState.activeProvider)
+                      return -1;
+                    if (b === providerState.activeProvider && a !== providerState.activeProvider)
+                      return 1;
+                    return 0;
+                  });
+                  const agentRows = orderedProviders.flatMap((pid) => {
+                    const prov = providerState.providers[pid];
+                    if (!prov) return [];
+                    const sourceModels =
+                      pid === 'google' && googlePartition
+                        ? googlePartition.agentModels
+                        : prov.models;
+                    const filtered = sourceModels.filter((m) =>
+                      matches(m.id, m.label, `${m.tags.join(' ')} ${prov.name} ${prov.badge}`),
+                    );
+                    const cap = q ? filtered.length : 16;
+                    return filtered.slice(0, cap).map((m) => ({ pid, prov, model: m }));
+                  });
+                  const showLiveSection =
+                    Boolean(googleProv) &&
+                    (!q ||
+                      filteredLiveModels.length > 0 ||
+                      matches('gemini live only', 'live', 'auto failover'));
+
+                  return (
+                    <div className="border-b border-zinc-100 dark:border-zinc-800/80">
+                      <div className="px-2 py-1.5 border-b border-zinc-100 dark:border-zinc-800/70 flex items-center gap-1.5">
+                        <div className="relative flex-1 min-w-0">
+                          <Search className="w-3 h-3 text-zinc-400 absolute left-2 top-1.5" />
+                          <input
+                            type="text"
+                            value={modelQuery}
+                            onChange={(e) => setModelQuery(e.target.value)}
+                            placeholder="Filter models…"
+                            aria-label="Filter capsule models"
+                            className="w-full rounded-md bg-zinc-50 dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 pl-6 pr-2 py-1 text-[11px] text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 outline-none focus:border-sky-500/60"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenMenu('none');
+                            setDrawerOpen(false);
+                            onOpenSettings();
+                          }}
+                          title="Model settings"
+                          aria-label="Model settings"
+                          className="p-1.5 rounded-md text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-100 dark:hover:bg-zinc-800 shrink-0"
+                        >
+                          <Settings className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      <div className="px-2 py-1.5 max-h-56 overflow-y-auto space-y-0.5">
+                        {showLiveSection && (
+                          <div className="pb-1">
+                            <div className="px-1.5 py-1 flex items-center justify-between text-[9.5px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                              <span className="inline-flex items-center gap-1">
+                                <Radio className="w-2.5 h-2.5" />
+                                Live API
+                              </span>
+                              <span>{liveOnly ? 'ON' : 'OFF'}</span>
+                            </div>
+                            {(!q || matches('gemini live only', 'live', 'auto failover')) && (
+                              <button
+                                type="button"
+                                aria-pressed={liveOnly}
+                                onClick={() => void setLiveOnly(!liveOnly)}
+                                className={`w-full mb-0.5 px-2 py-1 rounded-lg border text-[11px] flex items-center justify-between gap-2 transition-colors ${
+                                  liveOnly
+                                    ? 'border-sky-500/40 bg-sky-50/80 dark:bg-sky-950/35 text-zinc-900 dark:text-zinc-100'
+                                    : 'border-zinc-200/80 dark:border-zinc-800 bg-zinc-50/60 dark:bg-zinc-900/50 text-zinc-700 dark:text-zinc-300'
+                                }`}
+                              >
+                                <span className="inline-flex items-center gap-1 font-medium">
+                                  <Zap
+                                    className={`w-3 h-3 ${
+                                      liveOnly
+                                        ? 'text-sky-600 dark:text-sky-400'
+                                        : 'text-zinc-400'
+                                    }`}
+                                  />
+                                  Gemini Live Only
+                                </span>
+                                <span
+                                  className={`rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                                    liveOnly
+                                      ? 'bg-sky-600 text-white'
+                                      : 'bg-zinc-200/80 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300'
+                                  }`}
+                                >
+                                  {liveOnly ? 'ON' : 'OFF'}
+                                </span>
+                              </button>
+                            )}
+                            {filteredLiveModels.map((m) => {
+                              const isCurrent = m.id === effectiveLiveModel;
+                              return (
+                                <button
+                                  key={`live:${m.id}`}
+                                  type="button"
+                                  onClick={async () => {
+                                    await selectLiveModel(m.id);
+                                    if (!liveOnly) await setLiveOnly(true);
+                                    setOpenMenu('none');
+                                  }}
+                                  className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-left text-xs transition-colors ${
+                                    isCurrent
+                                      ? 'bg-emerald-50/80 dark:bg-emerald-500/[0.1] text-zinc-900 dark:text-zinc-100 font-medium'
+                                      : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
+                                  }`}
+                                >
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    <span className="w-3 shrink-0 text-emerald-600 dark:text-emerald-400">
+                                      {isCurrent && <Check className="w-3 h-3" />}
+                                    </span>
+                                    <span className="truncate text-[11px]">{m.label || m.id}</span>
+                                  </span>
+                                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 shrink-0">
+                                    Live
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {agentRows.length > 0 && (
+                          <div>
+                            <div className="px-1.5 py-1 text-[9.5px] font-semibold uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                              Chat &amp; Computer Use
+                            </div>
+                            {agentRows.map(({ pid, prov, model: m }) => {
+                              const isCurrent =
+                                providerState.activeProvider === pid &&
+                                providerState.activeModel === m.id;
+                              return (
+                                <button
+                                  key={`${pid}:${m.id}`}
+                                  type="button"
+                                  onClick={async () => {
+                                    await selectModel(m.id, pid);
+                                    if (pid === 'google' && liveOnly) {
+                                      await setLiveOnly(false);
+                                    }
+                                    setOpenMenu('none');
+                                  }}
+                                  className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-left text-xs transition-colors ${
+                                    isCurrent
+                                      ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-medium'
+                                      : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
+                                  }`}
+                                >
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    <span className="w-3 shrink-0 text-zinc-900 dark:text-zinc-100">
+                                      {isCurrent && <Check className="w-3 h-3" />}
+                                    </span>
+                                    <span className="truncate text-[11px]">{m.label || m.id}</span>
+                                  </span>
+                                  <span className="text-[10px] text-zinc-400 shrink-0">
+                                    {prov.badge}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {!showLiveSection && agentRows.length === 0 && (
+                          <div className="px-2 py-3 text-center text-[11px] text-zinc-400">
+                            No matching models.
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    {PROVIDER_ORDER.map((pid) => {
-                      const prov = providerState.providers[pid];
-                      if (!prov) return null;
-                      return prov.models.slice(0, 4).map((m) => {
-                        const isCurrent =
-                          providerState.activeProvider === pid &&
-                          providerState.activeModel === m.id;
-                        return (
-                          <button
-                            key={`${pid}:${m.id}`}
-                            type="button"
-                            onClick={() => {
-                              void selectModel(m.id, pid);
-                              setOpenMenu('none');
-                            }}
-                            className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-left text-xs transition-colors ${
-                              isCurrent
-                                ? 'bg-zinc-100 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 font-medium'
-                                : 'text-zinc-700 dark:text-zinc-300 hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
-                            }`}
-                          >
-                            <span className="truncate">{m.label || m.id}</span>
-                            <span className="text-[10px] text-zinc-400 shrink-0">{prov.badge}</span>
-                          </button>
-                        );
-                      });
-                    })}
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* Inline Quick Controls */}
                 {openMenu === 'controls' && (

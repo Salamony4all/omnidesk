@@ -290,10 +290,24 @@ export function buildFloatingPillHtml(): string {
     cursor: pointer;
     padding: 2px 6px;
     border-radius: 7px;
-    max-width: 150px;
+    max-width: 185px;
   }
   .model-btn:hover { background: var(--surface-subtle); }
   .model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .model-live-badge {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    font-size: 9px;
+    line-height: 1;
+    padding: 2px 4px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.14);
+    color: var(--ok);
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .model-live-badge.show { display: inline-flex; }
   .target-btn {
     border: none;
     background: transparent;
@@ -314,6 +328,107 @@ export function buildFloatingPillHtml(): string {
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+  .pop-body.empty { display: none; padding: 0; }
+  .pop-body.models-mode {
+    padding: 0;
+    max-height: 262px;
+    overflow: hidden;
+    gap: 0;
+  }
+  .pop-search-wrap {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .pop-search {
+    width: 100%;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 5px 8px;
+    font-size: 11px;
+    font-family: inherit;
+    outline: none;
+    user-select: text;
+    -webkit-app-region: no-drag;
+  }
+  .pop-search:focus { border-color: rgba(14, 165, 233, 0.55); }
+  .pop-search::placeholder { color: var(--text-muted); }
+  .pop-models-scroll {
+    padding: 6px 8px 8px;
+    overflow-y: auto;
+    max-height: 218px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .pop-sec-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    padding: 5px 6px 3px;
+  }
+  .pop-sec-head.live { color: var(--ok); }
+  .live-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 7px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    width: 100%;
+    text-align: left;
+    margin-bottom: 3px;
+  }
+  .live-toggle-row.on {
+    border-color: rgba(14, 165, 233, 0.4);
+    background: rgba(14, 165, 233, 0.1);
+  }
+  .live-pill {
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1.5px 6px;
+    border-radius: 999px;
+    background: var(--surface-hover);
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  .live-toggle-row.on .live-pill {
+    background: #0284C7;
+    color: #FFFFFF;
+  }
+  .pop-row-left {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex: 1;
+  }
+  .pop-check {
+    width: 11px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--ok);
+    flex-shrink: 0;
+    text-align: center;
+  }
+  .pop-row-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .step-row {
     display: flex;
@@ -438,6 +553,9 @@ export function buildFloatingPillHtml(): string {
       <button class="micro-btn" id="expandBtn" title="Open full console">
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
       </button>
+      <button class="micro-btn" id="closeCapsuleBtn" title="Close capsule" aria-label="Close capsule">
+        <svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>
   </div>
 
@@ -452,7 +570,8 @@ export function buildFloatingPillHtml(): string {
     <div class="pop-head">
       <div class="pop-head-left">
         <button class="model-btn" id="modelBtn" title="Switch model">
-          <span class="model-name" id="modelLabel">gemini-2.5-flash</span>
+          <span class="model-live-badge" id="modelLiveBadge" title="Gemini Live active">⚡</span>
+          <span class="model-name" id="modelLabel">gemini-live-1</span>
           <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>
         </button>
         <button class="target-btn" id="targetBtn" title="Toggle PC / Phone">PC</button>
@@ -464,7 +583,7 @@ export function buildFloatingPillHtml(): string {
         <button class="micro-btn" id="controlsBtn" title="Quick controls">
           <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2" fill="currentColor"/><circle cx="15" cy="12" r="2" fill="currentColor"/><circle cx="10" cy="18" r="2" fill="currentColor"/></svg>
         </button>
-        <button class="micro-btn" id="hideBtn" title="Hide capsule">
+        <button class="micro-btn" id="hideBtn" title="Collapse" aria-label="Collapse popover">
           <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
@@ -477,6 +596,11 @@ export function buildFloatingPillHtml(): string {
 <script>
 (function() {
   var API = '';
+  var DEFAULT_LIVE_MODELS = [
+    { id: 'gemini-live-1', label: 'Gemini Live 1 (Highest Limits)' },
+    { id: 'gemini-4-live', label: 'Gemini 4 Live' },
+    { id: 'gemini-2.5-flash-native-audio-preview-12-2025', label: 'Gemini 2.5 Flash Live Audio' }
+  ];
   var state = {
     overlayState: 'idle',
     hardStopped: false,
@@ -484,7 +608,10 @@ export function buildFloatingPillHtml(): string {
     chatBusy: false,
     isInAction: false,
     targetDevice: 'pc',
-    runningModel: 'gemini-2.5-flash',
+    runningModel: 'gemini-live-1',
+    liveModel: 'gemini-live-1',
+    liveOnly: true,
+    liveModels: DEFAULT_LIVE_MODELS.slice(),
     taskPhase: 'idle',
     taskSummary: null,
     safetyPolicy: 'confirm_risky',
@@ -493,6 +620,8 @@ export function buildFloatingPillHtml(): string {
     providers: null
   };
   var openMode = 'none'; // 'none' | 'reply' | 'prompt' | 'models' | 'actions'
+  var lastResizeMode = 'none';
+  var modelQuery = '';
   var awaitingReplyFromCapsule = false;
   var lastAssistantMsgId = '';
   var inputFocused = false;
@@ -537,6 +666,7 @@ export function buildFloatingPillHtml(): string {
   var replyCloseBtn = document.getElementById('replyCloseBtn');
   var popBody = document.getElementById('popBody');
   var modelLabel = document.getElementById('modelLabel');
+  var modelLiveBadge = document.getElementById('modelLiveBadge');
   var targetBtn = document.getElementById('targetBtn');
   var promptInput = document.getElementById('promptInput');
 
@@ -550,54 +680,229 @@ export function buildFloatingPillHtml(): string {
   function escapeHtml(s) {
     return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
+  function hasPromptContent() {
+    var actions = Array.isArray(state.recentActions) ? state.recentActions : [];
+    if (actions.length > 0) return true;
+    var msgs = Array.isArray(state.recentMessages) ? state.recentMessages : [];
+    for (var i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i] && msgs[i].text && String(msgs[i].text).trim()) return true;
+    }
+    return false;
+  }
+  function resolveResizeMode() {
+    if (openMode === 'prompt' && !hasPromptContent()) return 'prompt-compact';
+    return openMode;
+  }
+  function syncWindowHeight() {
+    var nextResize = resolveResizeMode();
+    if (nextResize !== lastResizeMode) {
+      lastResizeMode = nextResize;
+      if (window.omnideskPill && typeof window.omnideskPill.setExpanded === 'function') {
+        window.omnideskPill.setExpanded(nextResize);
+      }
+    }
+  }
+  function isInteractiveLiveId(id) {
+    var clean = String(id || '').trim().toLowerCase();
+    if (!clean) return false;
+    if (!/(^|[-_/])live([-_/]|$)|native-audio/i.test(clean)) return false;
+    if (/(transcribe-live|live-translate|live-duplex|^gemini-2\.0-flash-live-001$|^gemini-live-2\.5-flash-preview$)/i.test(clean)) return false;
+    return true;
+  }
+  function getAvailableLiveModels() {
+    var source = Array.isArray(state.liveModels) && state.liveModels.length > 0
+      ? state.liveModels
+      : DEFAULT_LIVE_MODELS;
+    var seen = {};
+    var out = [];
+    source.forEach(function(m) {
+      if (!m || !m.id) return;
+      var k = String(m.id).trim().toLowerCase();
+      if (!k || seen[k] || !isInteractiveLiveId(k)) return;
+      seen[k] = true;
+      out.push({ id: m.id, label: m.label || m.id });
+    });
+    var prov = state.providers;
+    if (prov && Array.isArray(prov.items)) {
+      prov.items.forEach(function(p) {
+        if (p.id !== 'google' || !Array.isArray(p.models)) return;
+        p.models.forEach(function(m) {
+          var k = String(m.id || '').trim().toLowerCase();
+          if (!k || seen[k] || !isInteractiveLiveId(k)) return;
+          seen[k] = true;
+          out.push({ id: m.id, label: m.label || m.id });
+        });
+      });
+    }
+    return out;
+  }
 
   function setPanel(next, force) {
     openMode = (!force && openMode === next) ? 'none' : next;
     mainPopover.classList.toggle('open', openMode === 'prompt' || openMode === 'models' || openMode === 'actions');
     replyBar.classList.toggle('open', openMode === 'reply');
+    var nextResize = resolveResizeMode();
+    lastResizeMode = nextResize;
     if (window.omnideskPill && typeof window.omnideskPill.setExpanded === 'function') {
-      window.omnideskPill.setExpanded(openMode);
+      window.omnideskPill.setExpanded(nextResize);
     }
     if (openMode === 'prompt' || openMode === 'models' || openMode === 'actions') {
       renderBody();
     }
   }
 
-  function renderBody() {
-    if (openMode === 'none') return;
-    if (openMode === 'models') {
-      var prov = state.providers;
-      if (!prov || !Array.isArray(prov.items)) {
-        popBody.innerHTML = '<div class="pop-meta">No models loaded yet.</div>';
-        return;
+  function renderModelsList(listEl) {
+    if (!listEl) return;
+    var q = modelQuery.trim().toLowerCase();
+    var matches = function(id, label, extra) {
+      if (!q) return true;
+      return String(id || '').toLowerCase().indexOf(q) !== -1
+        || String(label || '').toLowerCase().indexOf(q) !== -1
+        || String(extra || '').toLowerCase().indexOf(q) !== -1;
+    };
+    var prov = state.providers;
+    var hasGoogle = !prov || !Array.isArray(prov.items) || prov.items.some(function(p) { return p.id === 'google'; });
+    var liveList = hasGoogle ? getAvailableLiveModels() : [];
+    var liveIdMap = {};
+    liveList.forEach(function(m) { liveIdMap[String(m.id).toLowerCase()] = true; });
+    var filteredLive = liveList.filter(function(m) { return matches(m.id, m.label, 'live api voice'); });
+    var activeLiveId = state.liveModel || 'gemini-live-1';
+    var html = '';
+
+    if (hasGoogle && (!q || filteredLive.length > 0 || matches('gemini live only', 'live', ''))) {
+      html += '<div class="pop-sec-head live"><span>Live API</span><span>' + (state.liveOnly ? 'ON' : 'OFF') + '</span></div>';
+      if (!q || matches('gemini live only', 'live', 'auto failover')) {
+        html += '<button class="live-toggle-row ' + (state.liveOnly ? 'on' : '') + '" id="pLiveOnlyToggle">'
+          + '<span>⚡ Gemini Live Only</span>'
+          + '<span class="live-pill">' + (state.liveOnly ? 'ON' : 'OFF') + '</span>'
+          + '</button>';
       }
-      var html = '';
-      prov.items.forEach(function(p) {
-        (p.models || []).slice(0, 4).forEach(function(m) {
+      filteredLive.forEach(function(m) {
+        var active = m.id === activeLiveId;
+        html += '<button class="pop-row ' + (active ? 'selected' : '') + '" data-live-mid="' + escapeHtml(m.id) + '">'
+          + '<span class="pop-row-left"><span class="pop-check">' + (active ? '✓' : '') + '</span><span class="pop-row-name">' + escapeHtml(m.label || m.id) + '</span></span>'
+          + '<span class="pop-meta">Live</span>'
+          + '</button>';
+      });
+    }
+
+    var agentHtml = '';
+    if (prov && Array.isArray(prov.items)) {
+      var ordered = prov.items.slice().sort(function(a, b) {
+        if (a.id === prov.activeProvider && b.id !== prov.activeProvider) return -1;
+        if (b.id === prov.activeProvider && a.id !== prov.activeProvider) return 1;
+        return 0;
+      });
+      ordered.forEach(function(p) {
+        var filtered = (p.models || []).filter(function(m) {
+          if (p.id === 'google' && liveIdMap[String(m.id || '').toLowerCase()]) return false;
+          return matches(m.id, m.label, (m.tags || []).join(' ') + ' ' + p.name + ' ' + p.badge);
+        });
+        var cap = q ? filtered.length : 16;
+        filtered.slice(0, cap).forEach(function(m) {
           var active = prov.activeProvider === p.id && prov.activeModel === m.id;
-          html += '<button class="pop-row ' + (active ? 'selected' : '') + '" data-pid="' + escapeHtml(p.id) + '" data-mid="' + escapeHtml(m.id) + '">'
-            + '<span>' + escapeHtml(m.label || m.id) + '</span>'
+          agentHtml += '<button class="pop-row ' + (active ? 'selected' : '') + '" data-pid="' + escapeHtml(p.id) + '" data-mid="' + escapeHtml(m.id) + '">'
+            + '<span class="pop-row-left"><span class="pop-check">' + (active ? '✓' : '') + '</span><span class="pop-row-name">' + escapeHtml(m.label || m.id) + '</span></span>'
             + '<span class="pop-meta">' + escapeHtml(p.badge || p.id) + '</span>'
             + '</button>';
         });
       });
-      popBody.innerHTML = html || '<div class="pop-meta">Configure a model in Settings.</div>';
-      popBody.querySelectorAll('.pop-row').forEach(function(btn) {
-        btn.addEventListener('click', function() {
-          var pid = btn.getAttribute('data-pid');
-          var mid = btn.getAttribute('data-mid');
-          fetch(API + '/api/providers', {
+    }
+
+    if (agentHtml) {
+      html += '<div class="pop-sec-head"><span>Chat &amp; Computer Use</span></div>' + agentHtml;
+    }
+
+    listEl.innerHTML = html || '<div class="pop-meta" style="padding:8px 6px">No matching models.</div>';
+
+    var liveToggle = document.getElementById('pLiveOnlyToggle');
+    if (liveToggle) {
+      liveToggle.addEventListener('click', function() {
+        var nextLiveOnly = !state.liveOnly;
+        state.liveOnly = nextLiveOnly;
+        fetch(API + '/api/settings', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ voice: { liveAutoDelegate: !nextLiveOnly } })
+        }).catch(function() {});
+        renderModelsList(listEl);
+        render(state);
+      });
+    }
+
+    listEl.querySelectorAll('[data-live-mid]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var mid = btn.getAttribute('data-live-mid');
+        if (!mid) return;
+        fetch(API + '/api/settings', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ voice: { liveModel: mid, liveAutoDelegate: false } })
+        }).catch(function() {});
+        state.liveModel = mid;
+        state.liveOnly = true;
+        state.runningModel = mid;
+        setPanel('none', true);
+        render(state);
+      });
+    });
+
+    listEl.querySelectorAll('[data-pid]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var pid = btn.getAttribute('data-pid');
+        var mid = btn.getAttribute('data-mid');
+        fetch(API + '/api/providers', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ activeProvider: pid, provider: pid, selectedModel: mid })
+        }).catch(function() {});
+        if (pid === 'google' && state.liveOnly) {
+          state.liveOnly = false;
+          fetch(API + '/api/settings', {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ activeProvider: pid, provider: pid, selectedModel: mid })
+            body: JSON.stringify({ voice: { liveAutoDelegate: true } })
           }).catch(function() {});
-          state.runningModel = mid;
-          setPanel('prompt');
-          render(state);
-        });
+        }
+        state.runningModel = mid;
+        if (state.providers) {
+          state.providers.activeProvider = pid;
+          state.providers.activeModel = mid;
+        }
+        setPanel('none', true);
+        render(state);
       });
+    });
+  }
+
+  function renderBody() {
+    if (openMode === 'none') return;
+    if (openMode === 'models') {
+      popBody.className = 'pop-body models-mode';
+      var searchEl = document.getElementById('modelSearchInput');
+      var listEl = document.getElementById('popModelsList');
+      if (!searchEl || !listEl) {
+        popBody.innerHTML = ''
+          + '<div class="pop-search-wrap">'
+          + '  <input id="modelSearchInput" class="pop-search" type="text" placeholder="Filter models…" autocomplete="off" />'
+          + '</div>'
+          + '<div class="pop-models-scroll" id="popModelsList"></div>';
+        searchEl = document.getElementById('modelSearchInput');
+        listEl = document.getElementById('popModelsList');
+        if (searchEl) {
+          searchEl.value = modelQuery;
+          searchEl.addEventListener('input', function() {
+            modelQuery = searchEl.value;
+            renderModelsList(listEl);
+          });
+          setTimeout(function() { try { searchEl.focus(); } catch (e) {} }, 10);
+        }
+      }
+      renderModelsList(listEl);
       return;
     }
+
+    popBody.className = 'pop-body';
 
     if (openMode === 'actions') {
       popBody.innerHTML = ''
@@ -669,9 +974,10 @@ export function buildFloatingPillHtml(): string {
       return;
     }
 
-    // Default 'prompt' mode: show latest 3 real-time activity steps
+    // Default 'prompt' mode: show latest 3 real-time activity steps; omit empty mock copy
     var actions = Array.isArray(state.recentActions) ? state.recentActions.slice(-3) : [];
     if (actions.length > 0) {
+      popBody.className = 'pop-body';
       popBody.innerHTML = actions.map(function(a) {
         var icon = a.status === 'running' ? '●' : a.status === 'error' ? '×' : '✓';
         var cls = a.status === 'running' ? 'running' : a.status === 'error' ? 'error' : 'completed';
@@ -686,8 +992,15 @@ export function buildFloatingPillHtml(): string {
       var lastMsg = Array.isArray(state.recentMessages) && state.recentMessages.length > 0
         ? state.recentMessages[state.recentMessages.length - 1]
         : null;
-      popBody.innerHTML = '<div class="pop-meta">' + escapeHtml(lastMsg && lastMsg.text ? lastMsg.text.slice(0, 96) : 'Ready · Type or speak a task') + '</div>';
+      if (lastMsg && lastMsg.text && String(lastMsg.text).trim()) {
+        popBody.className = 'pop-body';
+        popBody.innerHTML = '<div class="pop-meta">' + escapeHtml(String(lastMsg.text).slice(0, 96)) + '</div>';
+      } else {
+        popBody.className = 'pop-body empty';
+        popBody.innerHTML = '';
+      }
     }
+    syncWindowHeight();
   }
 
   function render(next) {
@@ -695,8 +1008,13 @@ export function buildFloatingPillHtml(): string {
       state = Object.assign({}, state, next);
     }
     var busy = Boolean(state.isInAction || state.chatBusy || state.overlayState !== 'idle');
-    var runningModel = state.runningModel || (state.providers && state.providers.activeModel) || 'gemini-2.5-flash';
+    var googleActive = !state.providers || state.providers.activeProvider === 'google';
+    var showLiveBadge = Boolean(googleActive && (state.liveOnly || liveVoiceState.voice));
+    var runningModel = showLiveBadge
+      ? (state.liveModel || 'gemini-live-1')
+      : (state.runningModel || (state.providers && state.providers.activeModel) || 'gemini-live-1');
     modelLabel.textContent = runningModel;
+    if (modelLiveBadge) modelLiveBadge.classList.toggle('show', showLiveBadge);
 
     var isPhone = state.targetDevice === 'phone';
     targetBtn.textContent = isPhone ? 'Phone' : 'PC';
@@ -842,7 +1160,14 @@ export function buildFloatingPillHtml(): string {
     awaitingReplyFromCapsule = false;
     setPanel('none', true);
   });
-  drawerBtn.addEventListener('click', function() { setPanel('prompt'); });
+  drawerBtn.addEventListener('click', function() {
+    if (openMode === 'none') {
+      var busy = Boolean(state.isInAction || state.chatBusy || state.overlayState !== 'idle');
+      setPanel((!busy && !hasPromptContent()) ? 'models' : 'prompt', true);
+    } else {
+      setPanel('none', true);
+    }
+  });
   document.getElementById('modelBtn').addEventListener('click', function() { setPanel('models'); });
   document.getElementById('controlsBtn').addEventListener('click', function() { setPanel('actions'); });
   document.getElementById('floatEmptyBtn').addEventListener('click', function() {
@@ -853,8 +1178,13 @@ export function buildFloatingPillHtml(): string {
     if (window.omnideskPill && window.omnideskPill.openConsole) window.omnideskPill.openConsole();
     else window.location.href = '/';
   });
-  document.getElementById('hideBtn').addEventListener('click', function() {
+  document.getElementById('closeCapsuleBtn').addEventListener('click', function() {
+    setPanel('none', true);
     if (window.omnideskPill && window.omnideskPill.hidePill) window.omnideskPill.hidePill();
+    else window.location.href = '/';
+  });
+  document.getElementById('hideBtn').addEventListener('click', function() {
+    setPanel('none', true);
   });
   targetBtn.addEventListener('click', function() {
     var next = state.targetDevice === 'phone' ? 'pc' : 'phone';
@@ -898,15 +1228,36 @@ export function buildFloatingPillHtml(): string {
       .then(function(boot) {
         var voiceCfg = (boot.settings && boot.settings.voice) || {};
         var isLiveOnly = Boolean(voiceCfg.liveAutoDelegate === false);
-        var liveModel = voiceCfg.liveModel || '';
+        var liveModel = voiceCfg.liveModel || 'gemini-live-1';
         var baseModel = (boot.providers && boot.providers.activeModel) || 'gemini-2.5-flash';
+        var providerOrder = ['google', 'anthropic', 'ollama', 'openrouter', 'nvidia', 'openai'];
+        var overlayProviders = null;
+        if (boot.providers && boot.providers.providers) {
+          overlayProviders = {
+            activeProvider: boot.providers.activeProvider,
+            activeModel: boot.providers.activeModel,
+            googleTierPreference: (boot.providers.providers.google && boot.providers.providers.google.googleTierPreference) || 'auto',
+            items: providerOrder.map(function(id) { return boot.providers.providers[id]; }).filter(Boolean).map(function(p) {
+              return {
+                id: p.id,
+                badge: p.badge,
+                name: p.name,
+                selectedModel: p.selectedModel,
+                models: (p.models || []).map(function(m) { return { id: m.id, label: m.label, tags: m.tags || [] }; })
+              };
+            })
+          };
+        }
         render({
           overlayState: boot.arbiter ? boot.arbiter.overlayState : 'idle',
           hardStopped: Boolean(boot.arbiter && boot.arbiter.hardStopped),
           hostPausedByUser: Boolean(boot.arbiter && boot.arbiter.hostPausedByUser),
           safetyPolicy: (boot.arbiter && boot.arbiter.safetyPolicy) || 'confirm_risky',
           chatBusy: Boolean(boot.arbiter && boot.arbiter.activeController === 'text_chat'),
+          liveOnly: isLiveOnly,
+          liveModel: liveModel,
           runningModel: (isLiveOnly && liveModel) ? liveModel : baseModel,
+          providers: overlayProviders,
           targetDevice: (boot.controlTarget && boot.controlTarget.activeTarget) || 'pc',
           recentMessages: (boot.messages || []).filter(function(m) { return m.role !== 'system'; }).slice(-4),
           recentActions: (boot.recentActions || []).slice(-6)

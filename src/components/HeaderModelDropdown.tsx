@@ -87,13 +87,22 @@ export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropd
         data-testid="header-model-dropdown-btn"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/[0.06] transition-colors max-w-[220px]"
+        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-xs text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/[0.06] transition-colors max-w-[270px]"
       >
         <span className="truncate font-medium">
           {isGoogle && liveTypedChatActive
-            ? liveModel || state.activeModel || 'gemini-4-live'
+            ? liveModel || state.activeModel || 'gemini-live-1'
             : state.activeModel || 'Model'}
         </span>
+        {isGoogle && liveTypedChatActive && (
+          <span
+            data-testid="header-live-badge"
+            className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[10px] font-semibold leading-none shrink-0"
+          >
+            <Zap className="w-2.5 h-2.5" />
+            Live
+          </span>
+        )}
         <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
       </button>
 
@@ -254,9 +263,9 @@ export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropd
                           <span>Gemini Live Only</span>
                         </div>
                         <div className="text-[10px] text-zinc-500">
-                          {liveOnly && state.activeTier === 'free'
-                            ? 'Free tier saves Live 4 for voice; typed chat uses standard model'
-                            : 'Direct fast actions · skip model delegation'}
+                          {liveOnly
+                            ? 'Live-first voice & text · auto failover across Live models'
+                            : 'Hybrid · Live voice + standard model delegation'}
                         </div>
                       </div>
                       <span

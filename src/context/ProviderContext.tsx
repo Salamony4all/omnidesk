@@ -49,7 +49,7 @@ export function ProviderStoreProvider({
   initialState,
   environment,
   externalState,
-  liveModel = 'gemini-4-live',
+  liveModel = 'gemini-live-1',
   liveOnly = false,
   liveTypedChatActive = false,
   onSelectLiveModel,

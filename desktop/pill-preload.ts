@@ -1,7 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('omnideskPill', {
-  setExpanded: (mode: boolean | 'none' | 'models' | 'prompt' | 'actions') => {
+  setExpanded: (
+    mode: boolean | 'none' | 'reply' | 'models' | 'prompt' | 'prompt-compact' | 'actions',
+  ) => {
     const normalized =
       typeof mode === 'string' ? mode : mode ? 'models' : 'none';
     ipcRenderer.send('omnidesk:pill-resize', normalized);

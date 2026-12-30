@@ -144,5 +144,10 @@ test('desktop capsule-placement chooses empty corner and snaps dragged edges', (
 test('buildFloatingPillHtml renders direct inline text chat without hardcoded Switching to caption', () => {
   const html = buildFloatingPillHtml();
   assert.match(html, /id="voiceBox"[\s\S]*id="promptInput"[\s\S]*class="inline-input"/);
+  assert.match(html, /id="voiceBox"[\s\S]*id="closeCapsuleBtn"[\s\S]*title="Close capsule"/);
   assert.doesNotMatch(html, /Switching to/i);
+  assert.doesNotMatch(html, /Ready · Type or speak a task/);
+  assert.match(html, /Live API/);
+  assert.match(html, /id="modelSearchInput"/);
+  assert.match(html, /Gemini Live Only/);
 });
