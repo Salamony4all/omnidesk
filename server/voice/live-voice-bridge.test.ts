@@ -1596,4 +1596,74 @@ test('attachLiveVoiceSession escapes hanging SDK connect() on early 1007 onclose
   assert.ok(sent.some((m) => m.type === 'status' && m.connected === true));
 });
 
+test('attachLiveVoiceSession skips seeding old text chat when freshSessionPerTask is true and seeds when false', async (t) => {
+  const runCase = async (freshSessionPerTask: boolean) => {
+    const arbiter = new PriorityArbiter('confirm_risky', 'direct');
+    const seedCalls: Array<Record<string, unknown>> = [];
+    const socket = Object.assign(new EventEmitter(), {
+      OPEN: 1,
+      readyState: 1,
+      send() {},
+      close() {
+        this.readyState = 3;
+        socket.emit('close');
+      },
+    });
+    t.after(() => socket.close());
+
+    const runtime = {
+      arbiter,
+      sessionStore: {
+        prepareModelContext: () => ({
+          history: [
+            { role: 'user' as const, text: 'Old task request' },
+            { role: 'assistant' as const, text: 'Old task answer' },
+          ],
+          memoryBlock: 'Earlier summary: old task.',
+        }),
+      },
+      getSettings: () => ({
+        freshSessionPerTask,
+        voice: {
+          liveModel: 'gemini-4-live',
+          idleTimeoutSec: 60,
+          liveToolControl: true,
+          liveAutoDelegate: false,
+          liveHistorySeeding: true,
+        },
+      }),
+      windowsDriver: {
+        getRuntimeMode: () => 'windows-host',
+        hasNativeCaptureProvider: () => false,
+      },
+      pushSystemMessage() {},
+      pushVoiceTranscript() {},
+      executeTool: async () => ({ ok: true }),
+    } as unknown as OmniDeskRuntime;
+
+    const ai = {
+      live: {
+        connect: async () => ({
+          close() {},
+          sendClientContent: (payload: Record<string, unknown>) => seedCalls.push(payload),
+          sendToolResponse() {},
+          sendRealtimeInput() {},
+        }),
+      },
+    } as unknown as GoogleGenAI;
+
+    await attachLiveVoiceSession(socket as unknown as WebSocket, runtime, ai);
+    socket.emit('message', JSON.stringify({ type: 'voice', enabled: true }));
+    await new Promise((r) => setTimeout(r, 15));
+    return seedCalls;
+  };
+
+  const freshSeeds = await runCase(true);
+  assert.equal(freshSeeds.length, 0);
+
+  const persistentSeeds = await runCase(false);
+  assert.equal(persistentSeeds.length, 1);
+  assert.equal(persistentSeeds[0].turnComplete, false);
+});
+
 

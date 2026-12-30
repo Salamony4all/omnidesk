@@ -416,9 +416,28 @@ export function buildFloatingPillHtml(): string {
     providers: null
   };
   var openMode = 'none'; // 'none' | 'prompt' | 'models' | 'actions'
-  var recognition = null;
-  var listening = false;
-  var theme = localStorage.getItem('omnidesk-theme') || 'dark';
+  var liveVoiceState = { voice: false, voicePending: false, outputMuted: false, screen: false, setup: null };
+  var controlChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('omni-desktop-controls') : null;
+  var theme = localStorage.getItem('omnidesk_theme') === 'dark' ? 'dark' : 'light';
+
+  if (controlChannel) {
+    controlChannel.onmessage = function(ev) {
+      var data = ev && ev.data;
+      if (data && data.type === 'state' && data.state) {
+        liveVoiceState = Object.assign({}, liveVoiceState, data.state);
+        render(state);
+      }
+    };
+    try { controlChannel.postMessage({ type: 'request-state' }); } catch (e) {}
+  }
+
+  window.addEventListener('storage', function(ev) {
+    if (ev.key === 'omnidesk_theme' && (ev.newValue === 'dark' || ev.newValue === 'light')) {
+      theme = ev.newValue;
+      applyTheme();
+      if (openMode !== 'none') renderBody();
+    }
+  });
 
   var wrapEl = document.getElementById('wrap');
   var voiceBox = document.getElementById('voiceBox');
@@ -481,9 +500,9 @@ export function buildFloatingPillHtml(): string {
           var pid = btn.getAttribute('data-pid');
           var mid = btn.getAttribute('data-mid');
           fetch(API + '/api/providers', {
-            method: 'POST',
+            method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ activeProvider: pid, activeModel: mid })
+            body: JSON.stringify({ activeProvider: pid, provider: pid, selectedModel: mid })
           }).catch(function() {});
           state.runningModel = mid;
           setPanel('prompt');
@@ -494,13 +513,13 @@ export function buildFloatingPillHtml(): string {
     }
 
     if (openMode === 'actions') {
-      var isPhone = state.targetDevice === 'phone';
       popBody.innerHTML = ''
         + '<div class="pop-grid">'
         + '  <button class="ctrl-btn" id="pPause">' + (state.hostPausedByUser ? 'Resume AI' : 'Pause AI') + '</button>'
         + '  <button class="ctrl-btn" id="pTheme">' + (theme === 'dark' ? 'Light theme' : 'Dark theme') + '</button>'
         + '  <button class="ctrl-btn" id="pSettings">Settings</button>'
-        + '  <button class="ctrl-btn danger" id="pHardStop">Hard Stop</button>'
+        + '  <button class="ctrl-btn ' + (state.hardStopped ? '' : 'danger') + '" id="pHardStop">' + (state.hardStopped ? 'Resume Stop' : 'Hard Stop') + '</button>'
+        + (liveVoiceState.voice ? '  <button class="ctrl-btn" id="pMuteAi" style="grid-column:span 2">' + (liveVoiceState.outputMuted ? 'Unmute AI Voice' : 'Mute AI Voice') + '</button>' : '')
         + '</div>'
         + '<select class="pop-select" id="pPolicy">'
         + '  <option value="full">Full Auto</option>'
@@ -512,20 +531,36 @@ export function buildFloatingPillHtml(): string {
       if (pol && state.safetyPolicy) pol.value = state.safetyPolicy;
       if (pol) pol.addEventListener('change', function() {
         fetch(API + '/api/settings', {
-          method: 'POST',
+          method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ safetyPolicy: pol.value })
         }).catch(function() {});
       });
       document.getElementById('pPause').addEventListener('click', function() {
-        fetch(API + (state.hostPausedByUser ? '/api/arbiter/resume' : '/api/arbiter/pause-host'), { method: 'POST' }).catch(function() {});
+        fetch(API + '/api/arbiter/pause-host', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ paused: !state.hostPausedByUser })
+        }).catch(function() {});
         setPanel('none');
       });
       document.getElementById('pTheme').addEventListener('click', function() {
         theme = theme === 'dark' ? 'light' : 'dark';
-        localStorage.setItem('omnidesk-theme', theme);
+        try { localStorage.setItem('omnidesk_theme', theme); } catch (e) {}
         applyTheme();
+        fetch(API + '/api/settings', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uiTheme: theme })
+        }).catch(function() {});
         renderBody();
+      });
+      var muteBtn = document.getElementById('pMuteAi');
+      if (muteBtn) muteBtn.addEventListener('click', function() {
+        if (controlChannel) {
+          try { controlChannel.postMessage({ type: 'toggle-output-mute' }); } catch (e) {}
+        }
+        setPanel('none');
       });
       document.getElementById('pSettings').addEventListener('click', function() {
         setPanel('none');
@@ -533,11 +568,15 @@ export function buildFloatingPillHtml(): string {
         else window.location.href = '/?tab=settings';
       });
       document.getElementById('pHardStop').addEventListener('click', function() {
-        fetch(API + '/api/arbiter/hard-stop', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ reason: 'Stopped from Micro-Capsule' })
-        }).catch(function() {});
+        if (state.hardStopped) {
+          fetch(API + '/api/arbiter/resume', { method: 'POST' }).catch(function() {});
+        } else {
+          fetch(API + '/api/arbiter/hard-stop', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: 'Stopped from Micro-Capsule' })
+          }).catch(function() {});
+        }
         setPanel('none');
       });
       return;
@@ -586,11 +625,13 @@ export function buildFloatingPillHtml(): string {
     var latestStep = runningStep || (actions.length > 0 ? actions[actions.length - 1] : null);
 
     // Kinetic left icon
+    var voiceActive = Boolean(liveVoiceState.voice);
+    var voicePending = Boolean(liveVoiceState.voicePending);
     if (state.hardStopped || state.taskPhase === 'failed') {
       kineticIcon.innerHTML = '<span class="dot err"></span>';
     } else if (busy) {
       kineticIcon.innerHTML = '<span class="spinner"></span>';
-    } else if (listening) {
+    } else if (voiceActive || voicePending) {
       kineticIcon.innerHTML = '<span class="wave"><i></i><i></i><i></i></span>';
     } else if (state.hostPausedByUser) {
       kineticIcon.innerHTML = '<span class="dot warn"></span>';
@@ -605,8 +646,10 @@ export function buildFloatingPillHtml(): string {
     var dur = '';
     if (state.hardStopped) {
       caption = 'Stopped';
-    } else if (listening) {
-      caption = 'Listening…';
+    } else if (voicePending) {
+      caption = 'Connecting…';
+    } else if (voiceActive) {
+      caption = latestStep && latestStep.status === 'running' ? (latestStep.label || latestStep.toolName) : 'Listening…';
     } else if (latestStep && (busy || latestStep.status === 'running' || latestStep.status === 'error' || latestStep.status === 'completed')) {
       caption = latestStep.label || latestStep.toolName;
       dur = formatDur(latestStep.durationMs);
@@ -618,14 +661,14 @@ export function buildFloatingPillHtml(): string {
     }
     tickerDur.textContent = dur;
 
-    // Primary button: Stop when busy, Mic otherwise
+    // Primary button: Stop when busy, Live Voice toggle otherwise
     if (busy) {
       primaryBtn.className = 'micro-btn stop';
       primaryBtn.title = 'Stop active task';
       primaryBtn.innerHTML = '<svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>';
     } else {
-      primaryBtn.className = 'micro-btn' + (listening ? ' listening' : '');
-      primaryBtn.title = listening ? 'Stop listening' : 'Speak a task';
+      primaryBtn.className = 'micro-btn' + (voiceActive || voicePending ? ' listening' : '');
+      primaryBtn.title = voiceActive ? 'Stop Live Voice' : 'Toggle Live Voice';
       primaryBtn.innerHTML = '<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
     }
 
@@ -646,41 +689,14 @@ export function buildFloatingPillHtml(): string {
     }).catch(function() {});
   }
 
-  function toggleVoiceDictation() {
-    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SR) {
-      if (window.omnideskPill && window.omnideskPill.openConsole) window.omnideskPill.openConsole();
-      return;
+  function toggleLiveVoice() {
+    if (controlChannel) {
+      try {
+        controlChannel.postMessage({ type: 'toggle-voice' });
+        return;
+      } catch (e) {}
     }
-    if (listening && recognition) {
-      try { recognition.stop(); } catch (e) {}
-      listening = false;
-      render(state);
-      return;
-    }
-    recognition = new SR();
-    recognition.lang = navigator.language || 'en-US';
-    recognition.interimResults = true;
-    recognition.maxAlternatives = 1;
-    listening = true;
-    render(state);
-    recognition.onresult = function(ev) {
-      var transcript = '';
-      var isFinal = false;
-      for (var i = ev.resultIndex; i < ev.results.length; i++) {
-        transcript += ev.results[i][0].transcript;
-        if (ev.results[i].isFinal) isFinal = true;
-      }
-      promptInput.value = transcript;
-      tickerText.textContent = transcript || 'Listening…';
-      if (isFinal && transcript.trim()) {
-        listening = false;
-        sendPrompt();
-      }
-    };
-    recognition.onerror = function() { listening = false; render(state); };
-    recognition.onend = function() { listening = false; render(state); };
-    try { recognition.start(); } catch (e) { listening = false; }
+    if (window.omnideskPill && window.omnideskPill.openConsole) window.omnideskPill.openConsole();
   }
 
   primaryBtn.addEventListener('click', function() {
@@ -688,7 +704,7 @@ export function buildFloatingPillHtml(): string {
     if (busy) {
       fetch(API + '/api/arbiter/abort', { method: 'POST' }).catch(function() {});
     } else {
-      toggleVoiceDictation();
+      toggleLiveVoice();
     }
   });
   drawerBtn.addEventListener('click', function() { setPanel('prompt'); });

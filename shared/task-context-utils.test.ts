@@ -128,3 +128,56 @@ test('detectRequestedNonChromeBrowser catches Brave/Edge/Firefox requests and re
   assert.equal(detectRequestedNonChromeBrowser('Open music.youtube.com in Chrome'), null);
   assert.equal(detectRequestedNonChromeBrowser('Open notepad'), null);
 });
+
+test('short confirmations after an assistant question stay in context while greetings stay isolated', () => {
+  const historyWithQuestion = [
+    { role: 'user' as const, text: 'Can you open Spotify?' },
+    { role: 'assistant' as const, text: 'Spotify is not installed. Would you like me to open the web player?' },
+  ];
+
+  // Confirmation answering assistant question keeps context and is NOT treated as pure greeting
+  assert.equal(isPureConversationalPrompt('Yes', historyWithQuestion[1].text), false);
+  assert.equal(isPureConversationalPrompt('ok', historyWithQuestion[1].text), false);
+  assert.equal(isPureConversationalPrompt('sure', historyWithQuestion[1].text), false);
+  const confirmCtx = selectTaskHistory({
+    history: historyWithQuestion,
+    memoryBlock: '',
+    prompt: 'Yes',
+    freshSessionPerTask: true,
+  });
+  assert.equal(confirmCtx.isolated, false);
+  assert.equal(confirmCtx.history.length, 2);
+
+  // Without a prior question, "ok" stays pure conversational
+  assert.equal(isPureConversationalPrompt('ok'), true);
+  const standaloneOk = selectTaskHistory({
+    history: [{ role: 'assistant', text: 'Done opening Notepad.' }],
+    memoryBlock: '',
+    prompt: 'ok',
+    freshSessionPerTask: true,
+  });
+  assert.equal(standaloneOk.isolated, true);
+  assert.deepEqual(standaloneOk.history, []);
+
+  // Natural follow-ups keep recent context
+  assert.equal(isFollowUpPrompt('What about Claude?'), true);
+  assert.equal(isFollowUpPrompt('Make it shorter'), true);
+  assert.equal(isFollowUpPrompt('recheck'), true);
+});
+
+test('sanitizeHistoryForModel scrubs BROWSER_MISMATCH, HTTP 429, and timeout errors', () => {
+  const cleaned = sanitizeHistoryForModel([
+    { role: 'user', text: 'Open Brave' },
+    { role: 'assistant', text: 'Opened Brave.' },
+    { role: 'user', text: 'Use brave shortcut' },
+    { role: 'assistant', text: 'BROWSER_MISMATCH: User explicitly requested Brave' },
+    { role: 'user', text: 'Check quota' },
+    { role: 'assistant', text: 'Request failed (HTTP 429).' },
+    { role: 'user', text: 'Navigate page' },
+    { role: 'assistant', text: 'CDP command timed out: Page.navigate' },
+  ]);
+  assert.deepEqual(cleaned, [
+    { role: 'user', text: 'Open Brave' },
+    { role: 'assistant', text: 'Opened Brave.' },
+  ]);
+});

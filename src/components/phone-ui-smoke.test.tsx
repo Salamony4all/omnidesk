@@ -162,12 +162,61 @@ test('PhoneControlsDrawer renders paired Quick tab with Live Only switch and med
         updatedAt: '2026-12-29T00:00:00.000Z',
       }}
       onResetLiveQuota={() => {}}
+      activeProvider="google"
+      activeTier="free"
+      remoteProviders={[
+        {
+          id: 'google',
+          name: 'Google AI',
+          badge: 'G',
+          verified: true,
+          configured: true,
+          selectedModel: 'gemini-2.5-flash',
+        },
+      ]}
+      onSelectProvider={() => {}}
+      onSelectGoogleTier={() => {}}
+      safetyPolicy="confirm_risky"
+      onChangeSafetyPolicy={() => {}}
+      hostPaused={false}
+      onTogglePauseHost={() => {}}
+      onHardStop={() => {}}
+      onResumeHardStop={() => {}}
+      sessions={[
+        {
+          id: 'sess_1',
+          title: 'Main session',
+          createdAt: '2026-12-29T00:00:00.000Z',
+          updatedAt: '2026-12-29T00:00:00.000Z',
+          messageCount: 2,
+          preview: 'Hello',
+          rollingSummary: '',
+          contextStats: {
+            estimatedTokens: 120,
+            budgetTokens: 4000,
+            utilizationPercent: 3,
+            activeTurns: 1,
+            compactedTurns: 0,
+            savedTokens: 0,
+            hasSummary: false,
+            lastAutoCompactedAt: null,
+          },
+        },
+      ]}
+      activeSessionId="sess_1"
+      onCreateSession={() => {}}
+      onSwitchSession={() => {}}
     />,
   );
 
   assert.match(html, /phone-quick-live-only-toggle/);
   assert.match(html, /phone-quick-clear-chat-btn/);
   assert.match(html, /phone-live-quota-meter/);
+  assert.match(html, /phone-provider-switcher/);
+  assert.match(html, /phone-google-tier-toggle/);
+  assert.match(html, /phone-sessions-section/);
+  assert.match(html, /phone-safety-section/);
+  assert.match(html, /phone-safety-policy-select/);
   assert.match(html, /Live Only/);
   assert.match(html, /Play or pause media/);
   assert.match(html, /Phone Keys/);

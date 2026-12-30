@@ -337,6 +337,57 @@ test(
     });
     assert.equal((await resumeRes.json()).arbiter.hardStopped, false);
 
+    // 12.5. Full PC parity endpoints: settings sync (uiTheme + safetyPolicy), pause-host, sessions, attachment validation
+    const patchSettingsRes = await fetch(`${bridgeBase}/api/remote/settings`, {
+      method: 'PATCH',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uiTheme: 'dark', safetyPolicy: 'guide' }),
+    });
+    assert.equal(patchSettingsRes.status, 200);
+    const patchedSettings = await patchSettingsRes.json();
+    assert.equal(patchedSettings.settings.uiTheme, 'dark');
+    assert.equal(patchedSettings.settings.safetyPolicy, 'guide');
+
+    const pauseRes = await fetch(`${bridgeBase}/api/remote/pause-host`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paused: true }),
+    });
+    assert.equal((await pauseRes.json()).arbiter.hostPausedByUser, true);
+    const unpauseRes = await fetch(`${bridgeBase}/api/remote/pause-host`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paused: false }),
+    });
+    assert.equal((await unpauseRes.json()).arbiter.hostPausedByUser, false);
+
+    const createSessRes = await fetch(`${bridgeBase}/api/remote/sessions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'Phone E2E Session' }),
+    });
+    assert.equal(createSessRes.status, 200);
+    const createdSess = await createSessRes.json();
+    assert.equal(createdSess.ok, true);
+    const listSessRes = await fetch(`${bridgeBase}/api/remote/sessions`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const listSess = await listSessRes.json();
+    assert.ok(listSess.sessions.some((s) => s.title === 'Phone E2E Session'));
+    const activateRes = await fetch(
+      `${bridgeBase}/api/remote/sessions/${encodeURIComponent(listSess.sessions[0].id)}/activate`,
+      { method: 'POST', headers: { Authorization: `Bearer ${token}` } },
+    );
+    assert.equal(activateRes.status, 200);
+
+    // Attachment-only prompt is accepted (no longer 400 empty message) — check validation rejects invalid non-image
+    const badAttachRes = await fetch(`${bridgeBase}/api/remote/chat`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: '', attachments: [{ id: 'bad', name: 'x.txt', mimeType: 'text/plain', dataUrl: 'data:text/plain;base64,AA==' }] }),
+    });
+    assert.equal(badAttachRes.status, 400);
+
     // 13. Cross-origin Origin header blocked on loopback admin endpoint
     const csrfRes = await fetch(`${base}/api/remote-admin/rtc-signal`, {
       method: 'POST',

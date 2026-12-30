@@ -1,3 +1,13 @@
+## OmniDesk MCP v2.0.31
+
+### Full PC Feature Parity & Synced Theme on Phone, Clean Chat Context Isolation & Live-Activity Floating Capsule (Android 0.5.31)
+
+- **Full PC feature parity on Phone App & synced Light/Dark theme:** 1-tap Light/Dark theme toggle synced live between PC Console, Floating Capsule, and Phone App (including native Android WebView & status/navigation bars); synced Sessions list/switch/new/compact/delete; composer screenshot/image attachments; Provider switcher & Google Free/Billed tier toggle; Safety Policy, Pause/Resume AI, Hard Stop/Clear Stop, and No Vision controls; full Live Voice controls (AI mute, Thinking depth, Google Search, Proactive Watch) in both paired and standalone modes; and non-native mobile browser/PWA Voice Orb support.
+- **Clean chat context isolation & zero model conflict:** Provider, model, and Live-model switches mark a non-destructive `contextBoundaryIndex` (keeping chat history visible while preventing stale context from conflicting with the new model); enforces `freshSessionPerTask` across PC REST, Live Voice (`live-voice-bridge`), paired sync, and standalone Phone; preserves natural follow-ups and confirmations (`"yes"`, `"ok"`, `"sure"`) after an assistant question; and sanitizes stale error blocks (`BROWSER_MISMATCH`, CDP/HTTP timeouts).
+- **Compact live-activity Desktop Floating Capsule & build/runtime hardening:** Redesigned floating micro-capsule with smart corner/edge placement (`desktop/capsule-placement.ts`), persistent Hide & zero startup flash, fixed capsule provider/settings/pause/resume API calls and `BroadcastChannel` Live Voice + AI Mute sync, honest active Live model & quota tracking across PC and standalone Phone, fixed `BROWSER_MISMATCH` interpolation, and Android `AutoControlService` / `FloatingVoiceOrbOverlay` concurrency & off-thread obstacle-rect caching.
+- **Android 0.5.31 / v2.0.31:** versionCode 42, versionName `0.5.31-omni`.
+
+### Included from v2.0.30
 ## OmniDesk MCP v2.0.30
 
 ### Strict PC/Phone Separation, Zero Text Deduction, Permanent Accessibility Fix & Zero-Refresh Updates (Android 0.5.30)

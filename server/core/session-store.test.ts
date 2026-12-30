@@ -297,4 +297,54 @@ test('Computer Use image pruning keeps valid image/png placeholders on older nat
   assert.equal(firstFnResp.parts[0].inlineData.data, PRUNED_COMPUTER_USE_PNG_BASE64);
 });
 
+test('SessionStore markModelContextBoundary isolates old text chat from new models without hiding visible messages', () => {
+  const dir = makeTempDir();
+  try {
+    const store = new SessionStore(dir);
+    store.appendMessage({
+      id: 'u1',
+      timestamp: new Date().toISOString(),
+      role: 'user',
+      text: 'Old model question',
+    });
+    store.appendMessage({
+      id: 'a1',
+      timestamp: new Date().toISOString(),
+      role: 'assistant',
+      text: 'Old model reply',
+    });
+
+    store.markModelContextBoundary();
+
+    // Visible chat transcript stays 100% intact for PC & Phone sync
+    assert.equal(store.getActiveMessages().length, 2);
+
+    // Model context with respectModelBoundary starts completely fresh
+    const boundedBefore = store.prepareModelContext({ respectModelBoundary: true });
+    assert.deepEqual(boundedBefore.history, []);
+    assert.equal(boundedBefore.memoryBlock, '');
+
+    // Without respectModelBoundary, full history is still available
+    const unbounded = store.prepareModelContext({ respectModelBoundary: false });
+    assert.equal(unbounded.history.length, 2);
+
+    // New turns after boundary appear in bounded context
+    store.appendMessage({
+      id: 'u2',
+      timestamp: new Date().toISOString(),
+      role: 'user',
+      text: 'New model question',
+    });
+    const boundedAfter = store.prepareModelContext({ respectModelBoundary: true });
+    assert.deepEqual(boundedAfter.history, [{ role: 'user', text: 'New model question' }]);
+
+    // Clearing resets boundary cleanly
+    store.clearActiveSession();
+    assert.equal(store.getActiveSession().contextBoundaryIndex, 0);
+    assert.equal(store.getActiveMessages().length, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 

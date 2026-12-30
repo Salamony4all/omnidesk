@@ -1691,6 +1691,52 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
         public boolean returnToApp() {
             return AutoControlService.returnToOmniApp(OmniActivity.this);
         }
+
+        @android.webkit.JavascriptInterface
+        public void setTheme(final String theme) {
+            final boolean isDark = "dark".equalsIgnoreCase(theme);
+            try {
+                getSharedPreferences("omni_fast_flags", MODE_PRIVATE)
+                        .edit()
+                        .putString("uiTheme", isDark ? "dark" : "light")
+                        .apply();
+            } catch (Throwable ignored) {
+            }
+            runOnUiThread(() -> applyNativeTheme(isDark));
+        }
+    }
+
+    private boolean resolveSavedIsDarkTheme() {
+        try {
+            String saved = getSharedPreferences("omni_fast_flags", MODE_PRIVATE)
+                    .getString("uiTheme", null);
+            if ("dark".equalsIgnoreCase(saved)) return true;
+            if ("light".equalsIgnoreCase(saved)) return false;
+        } catch (Throwable ignored) {
+        }
+        int night = getResources().getConfiguration().uiMode
+                & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        return night == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private void applyNativeTheme(boolean isDark) {
+        try {
+            int bg = isDark ? Color.parseColor("#09090B") : Color.WHITE;
+            if (chatWebView != null) {
+                chatWebView.setBackgroundColor(bg);
+            }
+            if (getWindow() != null) {
+                getWindow().setStatusBarColor(bg);
+                getWindow().setNavigationBarColor(bg);
+                WindowInsetsControllerCompat controller =
+                        WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+                if (controller != null) {
+                    controller.setAppearanceLightStatusBars(!isDark);
+                    controller.setAppearanceLightNavigationBars(!isDark);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private synchronized boolean startNativeMicCapture() {
@@ -2325,7 +2371,7 @@ public class OmniActivity extends AppCompatActivity implements OmniLink.Listener
 
     private void configureChatWebView(WebView view) {
         if (view == null) return;
-        view.setBackgroundColor(Color.parseColor("#09090B"));
+        applyNativeTheme(resolveSavedIsDarkTheme());
         WebSettings settings = view.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);

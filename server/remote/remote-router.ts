@@ -12,7 +12,13 @@ import {
 } from '../../shared/custom-automations.ts';
 import { resolveAndroidAppPackage } from '../drivers/android-adb-driver.ts';
 import { clearPhoneBridge, setPhoneBridge } from './phone-bridge-registry.ts';
-import { listRemoteAgentModels, selectRemoteAgentModel, selectRemoteLiveModel } from './remote-models.ts';
+import { sanitizeChatAttachments } from '../../shared/composer-utils.ts';
+import {
+  listRemoteAgentModels,
+  selectRemoteAgentModel,
+  selectRemoteLiveModel,
+  selectRemoteProvider,
+} from './remote-models.ts';
 
 interface AuthenticatedRemoteRequest extends Request {
   remoteDevice?: PairedRemoteDevice;
@@ -239,23 +245,54 @@ export function createRemoteControlRouter(
       if (type === 'settings' && data && typeof data === 'object') {
         const s = data as {
           noVision?: unknown;
+          safetyPolicy?: unknown;
+          hostMode?: unknown;
+          autoCompactSessions?: unknown;
           freshSessionPerTask?: unknown;
+          coSupportCursor?: unknown;
+          uiTheme?: unknown;
           customAutomations?: unknown;
-          voice?: { liveAutoDelegate?: unknown };
+          voice?: {
+            liveAutoDelegate?: unknown;
+            liveModel?: unknown;
+            liveOutputMuted?: unknown;
+            liveThinkingLevel?: unknown;
+            liveGoogleSearch?: unknown;
+            liveProactiveVideo?: unknown;
+          };
         };
         sendEvent('remote_settings', {
           noVision: Boolean(s.noVision),
+          ...(typeof s.safetyPolicy === 'string' ? { safetyPolicy: s.safetyPolicy } : {}),
+          ...(s.hostMode === 'direct' || s.hostMode === 'delegate' ? { hostMode: s.hostMode } : {}),
+          autoCompactSessions: s.autoCompactSessions !== false,
           freshSessionPerTask: s.freshSessionPerTask !== false,
+          coSupportCursor: s.coSupportCursor !== false,
+          ...(s.uiTheme === 'light' || s.uiTheme === 'dark' ? { uiTheme: s.uiTheme } : {}),
           customAutomations: Array.isArray(s.customAutomations) ? s.customAutomations : [],
           liveAutoDelegate: Boolean(s.voice?.liveAutoDelegate),
+          ...(typeof s.voice?.liveModel === 'string' ? { liveModel: s.voice.liveModel } : {}),
+          ...(typeof s.voice?.liveOutputMuted === 'boolean'
+            ? { liveOutputMuted: s.voice.liveOutputMuted }
+            : {}),
+          ...(typeof s.voice?.liveThinkingLevel === 'string'
+            ? { liveThinkingLevel: s.voice.liveThinkingLevel }
+            : {}),
+          ...(typeof s.voice?.liveGoogleSearch === 'boolean'
+            ? { liveGoogleSearch: s.voice.liveGoogleSearch }
+            : {}),
+          ...(typeof s.voice?.liveProactiveVideo === 'boolean'
+            ? { liveProactiveVideo: s.voice.liveProactiveVideo }
+            : {}),
         });
         return;
       }
       if (type === 'providers' && data && typeof data === 'object') {
-        const pub = data as { activeModel?: unknown; activeProvider?: unknown };
+        const pub = data as { activeModel?: unknown; activeProvider?: unknown; activeTier?: unknown };
         sendEvent('model', {
           activeModel: typeof pub.activeModel === 'string' ? pub.activeModel : '',
           activeProvider: typeof pub.activeProvider === 'string' ? pub.activeProvider : '',
+          activeTier: typeof pub.activeTier === 'string' ? pub.activeTier : 'free',
         });
         return;
       }
@@ -311,12 +348,19 @@ export function createRemoteControlRouter(
       environment: boot.environment,
       activeModel: boot.providers.activeModel,
       activeProvider: boot.providers.activeProvider,
+      activeTier: boot.providers.activeTier,
       noVision: boot.settings.noVision,
       pcScreenLocked: activity.screenLocked,
       pcSuspended: activity.systemSuspended,
       safetyPolicy: boot.arbiter.safetyPolicy,
+      hostMode: boot.settings.hostMode,
+      coSupportCursor: boot.settings.coSupportCursor !== false,
+      autoCompactSessions: boot.settings.autoCompactSessions !== false,
+      uiTheme: boot.settings.uiTheme,
       arbiter: boot.arbiter,
+      activeSessionId: boot.activeSessionId,
       activeSessionTitle: activeSession?.title ?? 'Session',
+      sessions: boot.sessions,
       messages: boot.messages.slice(-60),
       recentActions: boot.recentActions.slice(-12),
       visionStats: boot.visionStats,
@@ -324,10 +368,113 @@ export function createRemoteControlRouter(
       androidBridge: boot.androidBridge,
       phoneControl: boot.phoneControl,
       customAutomations: boot.settings.customAutomations ?? [],
+      liveModel: boot.settings.voice.liveModel,
       liveAutoDelegate: Boolean(boot.settings.voice.liveAutoDelegate),
+      liveOutputMuted: Boolean(boot.settings.voice.liveOutputMuted),
+      liveThinkingLevel: boot.settings.voice.liveThinkingLevel ?? 'minimal',
+      liveGoogleSearch: boot.settings.voice.liveGoogleSearch !== false,
+      liveProactiveVideo: Boolean(boot.settings.voice.liveProactiveVideo),
       freshSessionPerTask: boot.settings.freshSessionPerTask !== false,
       liveQuota: boot.liveQuota ?? runtime.getLiveQuotaSnapshot(),
     });
+  });
+
+  // Safe allow-listed settings patch synced live across PC & paired phones (zero secrets)
+  router.patch('/settings', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const current = runtime.getSettings();
+      const patch: Record<string, unknown> = {};
+      if (
+        body.safetyPolicy === 'full' ||
+        body.safetyPolicy === 'confirm_risky' ||
+        body.safetyPolicy === 'guide' ||
+        body.safetyPolicy === 'dry_run' ||
+        body.safetyPolicy === 'read_only'
+      ) {
+        patch.safetyPolicy = body.safetyPolicy;
+      }
+      if (body.hostMode === 'direct' || body.hostMode === 'delegate') {
+        patch.hostMode = body.hostMode;
+      }
+      if (typeof body.autoCompactSessions === 'boolean') {
+        patch.autoCompactSessions = body.autoCompactSessions;
+      }
+      if (typeof body.freshSessionPerTask === 'boolean') {
+        patch.freshSessionPerTask = body.freshSessionPerTask;
+      }
+      if (typeof body.noVision === 'boolean') {
+        patch.noVision = body.noVision;
+      }
+      if (typeof body.coSupportCursor === 'boolean') {
+        patch.coSupportCursor = body.coSupportCursor;
+      }
+      if (body.uiTheme === 'light' || body.uiTheme === 'dark') {
+        patch.uiTheme = body.uiTheme;
+      }
+      if (body.voice && typeof body.voice === 'object') {
+        const v = body.voice as Record<string, unknown>;
+        const nextVoice = { ...current.voice };
+        if (typeof v.liveAutoDelegate === 'boolean') nextVoice.liveAutoDelegate = v.liveAutoDelegate;
+        if (typeof v.liveOutputMuted === 'boolean') nextVoice.liveOutputMuted = v.liveOutputMuted;
+        if (
+          v.liveThinkingLevel === 'minimal' ||
+          v.liveThinkingLevel === 'low' ||
+          v.liveThinkingLevel === 'medium' ||
+          v.liveThinkingLevel === 'high'
+        ) {
+          nextVoice.liveThinkingLevel = v.liveThinkingLevel;
+        }
+        if (typeof v.liveGoogleSearch === 'boolean') nextVoice.liveGoogleSearch = v.liveGoogleSearch;
+        if (typeof v.liveProactiveVideo === 'boolean') nextVoice.liveProactiveVideo = v.liveProactiveVideo;
+        patch.voice = nextVoice;
+      }
+      const updated = runtime.updateSettings(patch);
+      res.json({ ok: true, settings: updated });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to update settings.',
+      });
+    }
+  });
+
+  // Pause / resume AI host control from paired phone
+  router.post('/pause-host', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    const paused = Boolean(req.body?.paused);
+    const state = runtime.arbiter.forcePauseHost(paused);
+    res.json({ ok: true, arbiter: state });
+  });
+
+  // Synced session management matching PC console
+  router.get('/sessions', requireRemoteAuth, (_req, res) => {
+    res.json({ ok: true, ...runtime.listSessions() });
+  });
+
+  router.post('/sessions', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    const title = typeof req.body?.title === 'string' ? req.body.title : undefined;
+    const created = runtime.createSession(title);
+    res.json({ ok: true, ...created });
+  });
+
+  router.post('/sessions/:id/activate', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    const result = runtime.switchSession(String(req.params.id || ''));
+    if (!result) {
+      res.status(404).json({ ok: false, error: 'Session not found.' });
+      return;
+    }
+    res.json({ ok: true, ...result });
+  });
+
+  router.post('/sessions/:id/compact', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    const force = req.body?.force !== false;
+    const result = runtime.compactSession(String(req.params.id || ''), force);
+    res.json({ ok: true, ...result });
+  });
+
+  router.delete('/sessions/:id', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    const result = runtime.deleteSession(String(req.params.id || ''));
+    res.json({ ok: true, ...result });
   });
 
   // Clear active chat history for both paired phone and PC console
@@ -482,6 +629,22 @@ export function createRemoteControlRouter(
     res.json({ ok: true, ...listRemoteAgentModels(runtime) });
   });
 
+  // Change active provider or Google tier from paired phone
+  router.post('/provider', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
+    try {
+      const next = selectRemoteProvider(runtime, {
+        activeProvider: req.body?.activeProvider,
+        googleTierPreference: req.body?.googleTierPreference,
+      });
+      res.json({ ok: true, ...next });
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Could not change provider.',
+      });
+    }
+  });
+
   // Change the PC agent model from a paired phone (LAN, Tailscale, or HTTPS tunnel).
   router.post('/model', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
     try {
@@ -585,8 +748,9 @@ export function createRemoteControlRouter(
   // Send an AI task from the phone (non-blocking 202 Accepted so mobile HTTP never times out)
   router.post('/chat', requireRemoteAuth, (req: AuthenticatedRemoteRequest, res) => {
     const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
-    if (!prompt) {
-      res.status(400).json({ ok: false, error: 'Message cannot be empty.' });
+    const attachments = sanitizeChatAttachments(req.body?.attachments);
+    if (!prompt && attachments.length === 0) {
+      res.status(400).json({ ok: false, error: 'Message or screenshot attachment is required.' });
       return;
     }
     if (prompt.length > 8000) {
@@ -646,7 +810,7 @@ export function createRemoteControlRouter(
       }
       // Preserve the full original prompt text so "on my PC" is never deducted from chat history.
       void runtime
-        .handleConsoleChat(prompt, [], { lockedTarget: phrase.explicitDevice ?? undefined })
+        .handleConsoleChat(prompt, attachments, { lockedTarget: phrase.explicitDevice ?? undefined })
         .catch(() => {});
       res.status(202).json({
         ok: true,
@@ -669,7 +833,7 @@ export function createRemoteControlRouter(
       }
       // Preserve the full original prompt text so "on my phone" is never deducted from chat history.
       void runtime
-        .handleConsoleChat(prompt, [], { lockedTarget: phrase.explicitDevice ?? undefined })
+        .handleConsoleChat(prompt, attachments, { lockedTarget: phrase.explicitDevice ?? undefined })
         .catch(() => {});
       res.status(202).json({
         ok: true,
@@ -682,7 +846,7 @@ export function createRemoteControlRouter(
 
     // Dispatch asynchronously; all chat messages and step progress stream live over SSE
     void runtime
-      .handleConsoleChat(prompt, [], { lockedTarget: phrase.explicitDevice ?? undefined })
+      .handleConsoleChat(prompt, attachments, { lockedTarget: phrase.explicitDevice ?? undefined })
       .catch(() => {
         // Errors are surfaced via runtime chat stream SSE
       });

@@ -1,13 +1,19 @@
 import {
   ArrowLeft,
   Minimize2,
+  Monitor,
+  Moon,
   OctagonX,
   PanelLeft,
   Plus,
   Settings,
+  Smartphone,
+  Sun,
 } from 'lucide-react';
 import type {
   ArbiterState,
+  ControlTarget,
+  ControlTargetState,
   RuntimeMode,
   UpdateState,
 } from '../../shared/types.ts';
@@ -19,6 +25,11 @@ export type ThemeMode = 'light' | 'dark';
 interface TopBarProps {
   activeTab: ConsoleTab;
   onSelectTab: (tab: ConsoleTab) => void;
+  theme?: ThemeMode;
+  onToggleTheme?: () => void;
+  controlTarget?: ControlTargetState;
+  phonePaired?: boolean;
+  onSwapControlTarget?: (target: ControlTarget) => void;
   onEnterCapsuleMode: () => void;
   sessionsOpen: boolean;
   onToggleSessions: () => void;
@@ -35,6 +46,11 @@ interface TopBarProps {
 export function TopBar({
   activeTab,
   onSelectTab,
+  theme = 'light',
+  onToggleTheme,
+  controlTarget,
+  phonePaired = false,
+  onSwapControlTarget,
   onEnterCapsuleMode,
   sessionsOpen,
   onToggleSessions,
@@ -47,6 +63,9 @@ export function TopBar({
   onOpenSettings,
   onPrefetchSettings,
 }: TopBarProps) {
+  const showTargetPill =
+    Boolean(onSwapControlTarget) &&
+    (Boolean(controlTarget?.androidConnected) || phonePaired || controlTarget?.activeTarget === 'phone');
   const inSettings = activeTab === 'settings' || activeTab === 'connect';
   const hasUpdate = updateState.status === 'downloaded' || updateState.status === 'available';
 
@@ -135,8 +154,46 @@ export function TopBar({
           )}
         </div>
 
-        {/* Right: Contextual Stop (only when active), Voice Box, Unified Settings */}
+        {/* Right: Target Pill (when paired), Contextual Stop, Voice Box, Theme, Unified Settings */}
         <div className="flex items-center gap-1 shrink-0">
+          {!inSettings && showTargetPill && onSwapControlTarget && (
+            <div
+              role="group"
+              aria-label="Active control target"
+              data-testid="topbar-target-switcher"
+              className="hidden sm:inline-flex items-center rounded-lg border border-zinc-200/80 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] p-0.5 mr-1"
+            >
+              <button
+                type="button"
+                aria-pressed={(controlTarget?.activeTarget ?? 'pc') === 'pc'}
+                onClick={() => onSwapControlTarget('pc')}
+                title="Control Windows PC"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                  (controlTarget?.activeTarget ?? 'pc') === 'pc'
+                    ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                    : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white'
+                }`}
+              >
+                <Monitor className="w-3 h-3" />
+                <span>PC</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={controlTarget?.activeTarget === 'phone'}
+                onClick={() => onSwapControlTarget('phone')}
+                title="Control paired Android Phone"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                  controlTarget?.activeTarget === 'phone'
+                    ? 'bg-teal-600 text-white'
+                    : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white'
+                }`}
+              >
+                <Smartphone className="w-3 h-3" />
+                <span>Phone</span>
+              </button>
+            </div>
+          )}
+
           {isActiveAutomation && (
             <button
               type="button"
@@ -160,6 +217,19 @@ export function TopBar({
               className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
             >
               <Minimize2 className="w-4 h-4" />
+            </button>
+          )}
+
+          {onToggleTheme && (
+            <button
+              type="button"
+              data-testid="topbar-theme-toggle-btn"
+              onClick={onToggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors shrink-0"
+            >
+              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
           )}
 

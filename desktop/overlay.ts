@@ -4,7 +4,7 @@ import {
   chooseBestCapsulePosition,
   snapDraggedPosition,
   type CapsulePoint,
-} from '../shared/capsule-placement';
+} from './capsule-placement.js';
 
 export interface OverlayProviderItem {
   id: string;
@@ -109,6 +109,7 @@ export interface DesktopOverlayOptions {
   onOpenProviderSettings?: () => void;
   onOpenConsole?: () => void;
   onPillVisibilityChanged?: (visible: boolean) => void;
+  onUserHidePill?: () => void;
   onDoubleEscape?: () => void;
 }
 
@@ -819,6 +820,7 @@ export function createDesktopOverlayController(
     if (pillWindow.isDestroyed() || event.sender !== pillWindow.webContents) return;
     stopCompactAnimation();
     pillWindow.hide();
+    options.onUserHidePill?.();
     options.onPillVisibilityChanged?.(false);
   };
 

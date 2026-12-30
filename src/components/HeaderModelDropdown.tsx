@@ -28,8 +28,17 @@ function matchesQuery(m: DiscoveredModel, rawQuery: string): boolean {
 }
 
 export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropdownProps) {
-  const { state, busyKey, liveModel, liveOnly, selectModel, selectLiveModel, setLiveOnly, refreshActiveModels } =
-    useProviders();
+  const {
+    state,
+    busyKey,
+    liveModel,
+    liveOnly,
+    liveTypedChatActive,
+    selectModel,
+    selectLiveModel,
+    setLiveOnly,
+    refreshActiveModels,
+  } = useProviders();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -81,7 +90,7 @@ export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropd
         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-zinc-500 hover:text-zinc-950 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/[0.06] transition-colors max-w-[220px]"
       >
         <span className="truncate font-medium">
-          {isGoogle && liveOnly
+          {isGoogle && liveTypedChatActive
             ? liveModel || state.activeModel || 'gemini-4-live'
             : state.activeModel || 'Model'}
         </span>
@@ -245,7 +254,9 @@ export function HeaderModelDropdown({ onOpenProviderSettings }: HeaderModelDropd
                           <span>Gemini Live Only</span>
                         </div>
                         <div className="text-[10px] text-zinc-500">
-                          Direct fast actions · skip model delegation
+                          {liveOnly && state.activeTier === 'free'
+                            ? 'Free tier saves Live 4 for voice; typed chat uses standard model'
+                            : 'Direct fast actions · skip model delegation'}
                         </div>
                       </div>
                       <span

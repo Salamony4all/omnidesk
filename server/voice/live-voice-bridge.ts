@@ -1262,15 +1262,22 @@ export async function attachLiveVoiceSession(
     );
   let lastAutomationsSig = computeAutomationsSig();
 
-  const historySeedingEnabled = runtime.getSettings()?.voice?.liveHistorySeeding !== false;
+  const curBridgeSettings = runtime.getSettings();
+  const historySeedingEnabled = curBridgeSettings?.voice?.liveHistorySeeding !== false;
   let seededSessionCtx: { history: Array<{ role: 'user' | 'assistant'; text: string }>; memoryBlock: string } | undefined;
-  if (options?.silentChatTurn?.seededContext) {
+  if (options?.silentChatTurn) {
     seededSessionCtx = options.silentChatTurn.seededContext;
-  } else if (historySeedingEnabled) {
+  } else if (historySeedingEnabled && curBridgeSettings?.freshSessionPerTask !== true) {
     try {
-      const ctx = runtime.sessionStore?.prepareModelContext?.({ autoCompact: false });
+      const ctx = runtime.sessionStore?.prepareModelContext?.({
+        autoCompact: false,
+        respectModelBoundary: true,
+      });
       if (ctx) {
-        seededSessionCtx = { history: ctx.history ?? [], memoryBlock: ctx.memoryBlock ?? '' };
+        seededSessionCtx = {
+          history: (ctx.history ?? []).slice(-4),
+          memoryBlock: ctx.memoryBlock ?? '',
+        };
       }
     } catch {
       seededSessionCtx = undefined;

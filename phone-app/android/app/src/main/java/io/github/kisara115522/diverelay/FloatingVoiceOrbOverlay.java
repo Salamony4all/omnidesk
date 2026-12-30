@@ -58,7 +58,7 @@ public final class FloatingVoiceOrbOverlay {
     private ValueAnimator glideAnimator;
 
     private Callbacks callbacks;
-    private boolean attached;
+    private volatile boolean attached;
     private boolean hasUserPosition;
     private int savedX;
     private int savedY;

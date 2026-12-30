@@ -1,11 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type {
-  ArbiterState,
-  ControlTarget,
-  ControlTargetState,
-  LiveVoiceQuotaSnapshot,
-  SafetyPolicy,
-} from '../../shared/types.ts';
+import type { ArbiterState } from '../../shared/types.ts';
 import { controlLabel } from '../../shared/control-status.ts';
 
 export interface LiveControls {
@@ -41,12 +35,6 @@ export function ControlStrip({
 }: {
   arbiter: ArbiterState;
   live: LiveControls;
-  compact?: boolean;
-  controlTarget?: ControlTargetState;
-  liveQuota?: LiveVoiceQuotaSnapshot | null;
-  onOpenVoiceSettings?: () => void;
-  onSwapControlTarget?: (target: ControlTarget) => void;
-  onChangeSafetyPolicy?: (policy: SafetyPolicy) => void;
 }) {
   const policy = {
     full: 'Full',

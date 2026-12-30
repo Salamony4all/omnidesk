@@ -1,6 +1,15 @@
-import type { DiscoveredModel, ProviderId } from '../../shared/types.ts';
+import type { DiscoveredModel, GoogleTierPreference, ProviderId } from '../../shared/types.ts';
 import { partitionGoogleModels } from '../../shared/google-models.ts';
 import type { OmniDeskRuntime } from '../core/runtime.ts';
+
+const ALL_PROVIDER_ORDER: ProviderId[] = [
+  'google',
+  'anthropic',
+  'ollama',
+  'openrouter',
+  'nvidia',
+  'openai',
+];
 
 export interface RemoteModelOption {
   id: string;
@@ -8,11 +17,23 @@ export interface RemoteModelOption {
   tags: string[];
 }
 
+export interface RemoteProviderSummary {
+  id: ProviderId;
+  name: string;
+  badge: string;
+  verified: boolean;
+  configured: boolean;
+  selectedModel: string;
+  googleTierPreference?: GoogleTierPreference;
+}
+
 export interface RemoteModelList {
   activeProvider: ProviderId;
   activeProviderName: string;
+  activeTier: 'free' | 'billed' | 'auto';
   activeModel: string;
   activeLiveModel: string;
+  providers: RemoteProviderSummary[];
   models: RemoteModelOption[];
   liveModels: RemoteModelOption[];
 }
@@ -55,14 +76,64 @@ export function listRemoteAgentModels(runtime: OmniDeskRuntime): RemoteModelList
     });
   }
 
+  const providers: RemoteProviderSummary[] = ALL_PROVIDER_ORDER
+    .map((id) => pub.providers[id])
+    .filter((p): p is NonNullable<typeof p> => Boolean(p))
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      badge: p.badge,
+      verified: Boolean(p.verified),
+      configured: Boolean(
+        p.verified ||
+          (p.slots && Object.values(p.slots).some((s) => Boolean(s?.configured))) ||
+          p.id === 'ollama',
+      ),
+      selectedModel: p.selectedModel,
+      ...(p.googleTierPreference ? { googleTierPreference: p.googleTierPreference } : {}),
+    }));
+
+  const activeTier: 'free' | 'billed' | 'auto' =
+    pub.activeTier === 'billed' ? 'billed' : pub.activeTier === 'auto' ? 'auto' : 'free';
+
   return {
     activeProvider: pub.activeProvider,
     activeProviderName: provider.name,
+    activeTier,
     activeModel: pub.activeModel,
     activeLiveModel,
+    providers,
     models,
     liveModels,
   };
+}
+
+export function selectRemoteProvider(
+  runtime: OmniDeskRuntime,
+  params: { activeProvider?: unknown; googleTierPreference?: unknown },
+): RemoteModelList {
+  const activeProvider =
+    typeof params.activeProvider === 'string' &&
+    ALL_PROVIDER_ORDER.includes(params.activeProvider as ProviderId)
+      ? (params.activeProvider as ProviderId)
+      : undefined;
+  const googleTierPreference =
+    params.googleTierPreference === 'free' ||
+    params.googleTierPreference === 'billed' ||
+    params.googleTierPreference === 'auto'
+      ? (params.googleTierPreference as GoogleTierPreference)
+      : undefined;
+
+  if (!activeProvider && !googleTierPreference) {
+    throw new Error('Provide activeProvider or googleTierPreference.');
+  }
+
+  runtime.providerStore.updateConfig({
+    ...(activeProvider ? { activeProvider, provider: activeProvider } : {}),
+    ...(googleTierPreference ? { provider: 'google', googleTierPreference } : {}),
+  });
+  runtime.notifyProvidersChanged();
+  return listRemoteAgentModels(runtime);
 }
 
 export function selectRemoteAgentModel(runtime: OmniDeskRuntime, rawModelId: unknown): RemoteModelList {

@@ -6,6 +6,7 @@ import {
   parseLaunchTarget,
   tokenizeLaunchCommand,
 } from './desktop-helpers.ts';
+import { chooseBestCapsulePosition, snapDraggedPosition } from './capsule-placement.ts';
 
 test('tokenizeLaunchCommand splits quoted and unquoted arguments safely', () => {
   assert.deepEqual(
@@ -116,4 +117,25 @@ test('compositeBgraBitmaps blits multiple monitor tiles cleanly onto virtual can
   // Right-tile pixel (x=2, y=0) should be Green
   const rightOffset = 2 * 4;
   assert.deepEqual(Array.from(canvas.slice(rightOffset, rightOffset + 4)), [0, 255, 0, 255]);
+});
+
+test('desktop capsule-placement chooses empty corner and snaps dragged edges', () => {
+  const best = chooseBestCapsulePosition({
+    workArea: { x: 0, y: 0, width: 1280, height: 720 },
+    capsuleSize: { width: 248, height: 36 },
+    margin: { top: 14, right: 14, bottom: 14, left: 14 },
+  });
+  assert.equal(best.anchor, 'top-right');
+  assert.equal(best.x, 1280 - 248 - 14);
+  assert.equal(best.y, 14);
+
+  const snapped = snapDraggedPosition(
+    { x: 20, y: 300 },
+    { x: 0, y: 0, width: 1280, height: 720 },
+    { width: 248, height: 36 },
+    { top: 14, right: 14, bottom: 14, left: 14 },
+    24,
+  );
+  assert.equal(snapped.x, 14);
+  assert.equal(snapped.y, 300);
 });

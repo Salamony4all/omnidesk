@@ -244,6 +244,7 @@ export class OmniDeskRuntime extends EventEmitter {
   private pendingAutoRestoreTimer: ReturnType<typeof setTimeout> | null = null;
   private activeRunningModel: string | null = null;
   private lastTaskLifecycle: TaskLifecycleEvent | null = null;
+  private lastProviderModelKey = '';
   private systemActivityProvider:
     | (() => { idleSeconds: number; screenLocked: boolean; systemSuspended: boolean })
     | null = null;
@@ -256,6 +257,8 @@ export class OmniDeskRuntime extends EventEmitter {
     this.providerStore = new ProviderStore();
     this.sessionStore = new SessionStore();
     this.liveQuotaStore = new LiveQuotaStore();
+    const initialPub = this.providerStore.getPublicState();
+    this.lastProviderModelKey = `${initialPub.activeProvider}:${initialPub.activeModel}`;
     const initial = this.settingsStore.get();
 
     this.arbiter = new PriorityArbiter(
@@ -871,7 +874,12 @@ export class OmniDeskRuntime extends EventEmitter {
   }
 
   updateSettings(patch: Parameters<SettingsStore['update']>[0]): WorkerSettings {
+    const prevLiveModel = this.settingsStore.get().voice?.liveModel || '';
     const updated = this.settingsStore.update(patch);
+    const nextLiveModel = updated.voice?.liveModel || '';
+    if (prevLiveModel && nextLiveModel && prevLiveModel !== nextLiveModel) {
+      this.sessionStore.markModelContextBoundary();
+    }
     this.arbiter.setSafetyPolicy(updated.safetyPolicy);
     this.arbiter.setHostMode(updated.hostMode);
     this.processManager.setAllowedPorts(updated.allowedLocalhostPorts);
@@ -900,6 +908,11 @@ export class OmniDeskRuntime extends EventEmitter {
       this.arbiter.abortActive('Switched model');
     }
     const pub = this.providerStore.getPublicState();
+    const nextModelKey = `${pub.activeProvider}:${pub.activeModel}`;
+    if (this.lastProviderModelKey && this.lastProviderModelKey !== nextModelKey) {
+      this.sessionStore.markModelContextBoundary();
+    }
+    this.lastProviderModelKey = nextModelKey;
     this.broadcast('providers', pub);
     this.emit('providers_changed', pub);
   }
@@ -1148,11 +1161,12 @@ export class OmniDeskRuntime extends EventEmitter {
     const prov = this.providerStore.getPublicState();
     const liveOnly = settings.voice?.liveAutoDelegate === false;
     const liveQuota = this.getLiveQuotaSnapshot();
-    const liveQuotaExhausted = Boolean(
-      liveQuota && (liveQuota.status === 'exhausted' || liveQuota.modelExhausted),
-    );
     return resolveRunningModelLabel({
-      liveActive: hasActiveLiveSession(this) || (liveOnly && !liveQuotaExhausted),
+      liveActive: shouldUseSilentLiveForTypedChat({
+        quota: liveQuota,
+        liveOnlyEnabled: liveOnly,
+        hasActiveVoiceSession: hasActiveLiveSession(this),
+      }),
       liveModel: settings.voice?.liveModel,
       activeModel: prov.activeModel || settings.geminiModel,
       fallbackModel: settings.geminiModel,
@@ -2353,9 +2367,9 @@ export class OmniDeskRuntime extends EventEmitter {
               ok: false,
               controlAvailable: false,
               errorCode: 'BROWSER_MISMATCH',
-              requestedBrowser: requestedNonChrome,
-              title: `BROWSER_MISMATCH: User explicitly requested ${requestedNonChrome} (not Chrome). Do NOT use browser_cdp_control (Chrome CDP) and do NOT claim Chrome is ${requestedNonChrome}. Use desktop_action(action="open_url", browser="${requestedNonChrome}", url=...) or desktop_action(action="list_apps" | "launch_app") or click the ${requestedNonChrome} taskbar shortcut directly.`,
-              summary: `Skipped Chrome CDP because the user requested ${requestedNonChrome}.`,
+              requestedBrowser: requestedNonChrome.browser,
+              title: `BROWSER_MISMATCH: User explicitly requested ${requestedNonChrome.label} (not Chrome). Do NOT use browser_cdp_control (Chrome CDP) and do NOT claim Chrome is ${requestedNonChrome.label}. Use desktop_action(action="open_url", browser="${requestedNonChrome.browser}", url=...) or desktop_action(action="list_apps" | "launch_app") or click the ${requestedNonChrome.label} taskbar shortcut directly.`,
+              summary: `Skipped Chrome CDP because the user requested ${requestedNonChrome.label}.`,
             };
             break;
           }
@@ -3901,19 +3915,27 @@ export class OmniDeskRuntime extends EventEmitter {
     // before appending the new user message. With freshSessionPerTask enabled (default), each new
     // independent task runs with isolated context so stale failed turns never leak into new tasks.
     const currentSettings = this.getSettings();
+    const freshPerTask = currentSettings.freshSessionPerTask !== false;
     const sessionCtx = this.sessionStore.prepareModelContext({
       autoCompact: currentSettings.autoCompactSessions,
+      respectModelBoundary: freshPerTask,
     });
+    const lastHistoryTurn =
+      sessionCtx.history.length > 0
+        ? sessionCtx.history[sessionCtx.history.length - 1]
+        : undefined;
+    const lastAssistantText =
+      lastHistoryTurn?.role === 'assistant' ? lastHistoryTurn.text : undefined;
     const isolated = selectTaskHistory({
       history: sessionCtx.history,
       memoryBlock: sessionCtx.memoryBlock,
       prompt: rawTrimmed,
-      freshSessionPerTask: currentSettings.freshSessionPerTask !== false,
+      freshSessionPerTask: freshPerTask,
     });
     const history: ConversationTurn[] = isolated.history;
     const sessionMemory = isolated.memoryBlock;
     const isPureConversation =
-      attachments.length === 0 && isPureConversationalPrompt(rawTrimmed);
+      attachments.length === 0 && isPureConversationalPrompt(rawTrimmed, lastAssistantText);
 
     this.pushMessage({
       role: 'user',

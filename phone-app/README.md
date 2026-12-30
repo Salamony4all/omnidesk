@@ -4,18 +4,18 @@ Native Android client for OmniDesk. It reuses the PC app's existing pairing, Web
 stream, input, voice and target-swap protocols; it does not define a new remote protocol.
 
 - Package: `com.omnidesk.phone`
-- Version: `0.5.30-omni` (versionCode 41)
+- Version: `0.5.31-omni` (versionCode 42)
 - minSdk 29 / targetSdk 36 / compileSdk 36
 - App label: `OmniDesk Phone`
 
 ## Download / install
 
-The v2.0.30 GitHub release attaches these APKs:
+The v2.0.31 GitHub release attaches these APKs:
 
-- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.30/OmniDeskPhone-0.5.30-omni-release.apk`
-- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.30/OmniDeskPhone-0.5.30-omni-debug.apk`
+- Release: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.31/OmniDeskPhone-0.5.31-omni-release.apk`
+- Debug: `https://github.com/Salamony4all/omnidesk/releases/download/v2.0.31/OmniDeskPhone-0.5.31-omni-debug.apk`
 
-For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.30 release APK, enable Accessibility when asked, and pair again from the PC QR. In-place upgrades automatically clear stale WebView/ServiceWorker caches from older versions with no manual refresh needed while preserving settings, API keys, and pairing.
+For a clean reinstall, uninstall the old OmniDesk Phone, install the 0.5.31 release APK, enable Accessibility when asked, and pair again from the PC QR. In-place upgrades automatically clear stale WebView/ServiceWorker caches from older versions with no manual refresh needed while preserving settings, API keys, and pairing.
 
 Install with a file manager (allow unknown sources) or `adb install -r <apk>`.
 The debug and release APKs are signed with different keys: uninstall one before

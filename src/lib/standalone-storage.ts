@@ -29,6 +29,7 @@ const MAX_STORED_TEXT_CHARS = 4000;
 export interface StandalonePhoneSettings {
   chatModel: string;
   liveModel: string;
+  googleTier: 'free' | 'billed';
   liveOnly: boolean;
   freshSessionPerTask: boolean;
   liveThinkingLevel: LiveThinkingLevel;
@@ -41,6 +42,7 @@ export interface StandalonePhoneSettings {
 export const DEFAULT_STANDALONE_SETTINGS: StandalonePhoneSettings = {
   chatModel: 'gemini-2.5-flash',
   liveModel: 'gemini-4-live',
+  googleTier: 'free',
   liveOnly: true,
   freshSessionPerTask: true,
   liveThinkingLevel: 'minimal',
@@ -80,6 +82,7 @@ function normalizeSettings(raw: unknown): StandalonePhoneSettings {
   return {
     chatModel,
     liveModel,
+    googleTier: obj.googleTier === 'billed' ? 'billed' : 'free',
     liveOnly: obj.liveOnly !== false,
     freshSessionPerTask: obj.freshSessionPerTask !== false,
     liveThinkingLevel:
@@ -295,14 +298,15 @@ export function clearStandaloneMessages(): void {
   saveStandaloneMessages([]);
 }
 
-function loadStandaloneLiveQuotaState(): LiveVoiceQuotaState {
-  if (typeof window === 'undefined') return createDefaultLiveQuotaState(Date.now(), 'free');
+function loadStandaloneLiveQuotaState(tierOverride?: 'free' | 'billed'): LiveVoiceQuotaState {
+  const tier = tierOverride ?? loadStandaloneSettings().googleTier;
+  if (typeof window === 'undefined') return createDefaultLiveQuotaState(Date.now(), tier);
   try {
     const raw = window.localStorage.getItem(STANDALONE_LIVE_QUOTA_STORAGE);
-    if (!raw || !raw.trim()) return createDefaultLiveQuotaState(Date.now(), 'free');
-    return normalizeLiveQuotaState(JSON.parse(raw));
+    if (!raw || !raw.trim()) return createDefaultLiveQuotaState(Date.now(), tier);
+    return normalizeLiveQuotaState(JSON.parse(raw), Date.now(), tier);
   } catch {
-    return createDefaultLiveQuotaState(Date.now(), 'free');
+    return createDefaultLiveQuotaState(Date.now(), tier);
   }
 }
 
@@ -315,18 +319,28 @@ function saveStandaloneLiveQuotaState(state: LiveVoiceQuotaState): void {
   }
 }
 
-export function getStandaloneLiveQuotaSnapshot(liveModel = 'gemini-4-live'): LiveVoiceQuotaSnapshot {
-  return getLiveQuotaSnapshot(loadStandaloneLiveQuotaState(), liveModel);
+export function getStandaloneLiveQuotaSnapshot(
+  liveModel = 'gemini-4-live',
+  tier?: 'free' | 'billed',
+): LiveVoiceQuotaSnapshot {
+  return getLiveQuotaSnapshot(loadStandaloneLiveQuotaState(tier), liveModel);
 }
 
-export function recordStandaloneLiveStart(liveModel: string): LiveVoiceQuotaSnapshot {
-  const next = recordLiveSessionStart(loadStandaloneLiveQuotaState(), liveModel);
+export function recordStandaloneLiveStart(
+  liveModel: string,
+  tier?: 'free' | 'billed',
+): LiveVoiceQuotaSnapshot {
+  const next = recordLiveSessionStart(loadStandaloneLiveQuotaState(tier), liveModel);
   saveStandaloneLiveQuotaState(next);
   return getLiveQuotaSnapshot(next, liveModel);
 }
 
-export function recordStandaloneLiveUsage(liveModel: string, seconds: number): LiveVoiceQuotaSnapshot {
-  const next = recordLiveUsageSeconds(loadStandaloneLiveQuotaState(), seconds);
+export function recordStandaloneLiveUsage(
+  liveModel: string,
+  seconds: number,
+  tier?: 'free' | 'billed',
+): LiveVoiceQuotaSnapshot {
+  const next = recordLiveUsageSeconds(loadStandaloneLiveQuotaState(tier), seconds);
   saveStandaloneLiveQuotaState(next);
   return getLiveQuotaSnapshot(next, liveModel);
 }
@@ -334,14 +348,18 @@ export function recordStandaloneLiveUsage(liveModel: string, seconds: number): L
 export function markStandaloneLiveExhausted(
   liveModel: string,
   rawError: string,
+  tier?: 'free' | 'billed',
 ): LiveVoiceQuotaSnapshot {
-  const next = markLiveModelQuotaExhausted(loadStandaloneLiveQuotaState(), liveModel, rawError);
+  const next = markLiveModelQuotaExhausted(loadStandaloneLiveQuotaState(tier), liveModel, rawError);
   saveStandaloneLiveQuotaState(next);
   return getLiveQuotaSnapshot(next, liveModel);
 }
 
-export function resetStandaloneLiveQuota(liveModel = 'gemini-4-live'): LiveVoiceQuotaSnapshot {
-  const next = resetLiveQuotaState(loadStandaloneLiveQuotaState());
+export function resetStandaloneLiveQuota(
+  liveModel = 'gemini-4-live',
+  tier?: 'free' | 'billed',
+): LiveVoiceQuotaSnapshot {
+  const next = resetLiveQuotaState(loadStandaloneLiveQuotaState(tier));
   saveStandaloneLiveQuotaState(next);
   return getLiveQuotaSnapshot(next, liveModel);
 }

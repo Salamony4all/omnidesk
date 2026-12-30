@@ -11,5 +11,5 @@
     "resolveJsonModule": true,
     "types": ["node"]
   },
-  "include": ["main.ts", "updater.ts", "overlay.ts", "pill-preload.ts", "desktop-helpers.ts"]
+  "include": ["main.ts", "updater.ts", "overlay.ts", "pill-preload.ts", "desktop-helpers.ts", "capsule-placement.ts"]
 }

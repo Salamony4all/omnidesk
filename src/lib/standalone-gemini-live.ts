@@ -971,6 +971,7 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
   liveModel: string;
   chatModel?: string;
   liveOnly?: boolean;
+  freshSessionPerTask?: boolean;
   thinkingLevel?: LiveThinkingLevel;
   googleSearch?: boolean;
   history: readonly ChatStreamItem[];
@@ -1047,7 +1048,7 @@ export async function runStandaloneGeminiLiveTextTurn(options: {
     history: rawHistory,
     memoryBlock: '',
     prompt,
-    freshSessionPerTask: true,
+    freshSessionPerTask: options.freshSessionPerTask !== false,
   }).history;
 
   const tryEphemeralLiveTurn = async (

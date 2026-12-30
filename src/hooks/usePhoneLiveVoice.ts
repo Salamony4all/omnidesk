@@ -4,7 +4,18 @@ import type {
   ControlTargetState,
   CustomAutomation,
   LiveThinkingLevel,
+  LiveVoiceQuotaSnapshot,
 } from '../../shared/types.ts';
+import {
+  formatLiveQuotaErrorMessage,
+  isLiveQuotaError,
+} from '../../shared/live-quota.ts';
+import {
+  getStandaloneLiveQuotaSnapshot,
+  markStandaloneLiveExhausted,
+  recordStandaloneLiveStart,
+  recordStandaloneLiveUsage,
+} from '../lib/standalone-storage.ts';
 import {
   computeSpeechRms,
   createSilentPcm16Base64,
@@ -24,6 +35,7 @@ export interface StandaloneLiveVoiceOptions {
   enabled: boolean;
   apiKey: string;
   liveModel: string;
+  googleTier?: 'free' | 'billed';
   chatModel?: string;
   liveOnly?: boolean;
   thinkingLevel?: LiveThinkingLevel;
@@ -33,6 +45,7 @@ export interface StandaloneLiveVoiceOptions {
   customAutomations: CustomAutomation[];
   onTranscriptMessage?: (role: 'user' | 'assistant', text: string) => void;
   onToolMessage?: (name: string, status: 'completed' | 'error', text: string) => void;
+  onQuotaChange?: (quota: LiveVoiceQuotaSnapshot) => void;
 }
 
 interface UsePhoneLiveVoiceOptions {
@@ -120,6 +133,8 @@ export function usePhoneLiveVoice({
 
   const wsRef = useRef<WebSocket | null>(null);
   const standaloneSessionRef = useRef<StandaloneGeminiLiveSession | null>(null);
+  const standaloneConnectedAtRef = useRef<number | null>(null);
+  const standaloneConnectedModelRef = useRef<string>('gemini-4-live');
   const standaloneRef = useRef<StandaloneLiveVoiceOptions | undefined>(standalone);
   standaloneRef.current = standalone;
   const generationRef = useRef(0);
@@ -284,6 +299,19 @@ export function usePhoneLiveVoice({
   const closeSocketOnly = useCallback(() => {
     const sa = standaloneSessionRef.current;
     standaloneSessionRef.current = null;
+    if (standaloneConnectedAtRef.current !== null) {
+      const elapsedSec = Math.max(
+        1,
+        Math.round((Date.now() - standaloneConnectedAtRef.current) / 1000),
+      );
+      standaloneConnectedAtRef.current = null;
+      const snap = recordStandaloneLiveUsage(
+        standaloneConnectedModelRef.current,
+        elapsedSec,
+        standaloneRef.current?.googleTier,
+      );
+      standaloneRef.current?.onQuotaChange?.(snap);
+    }
     if (sa) sa.close();
     const socket = wsRef.current;
     wsRef.current = null;
@@ -594,12 +622,21 @@ export function usePhoneLiveVoice({
         if (!saOpts.apiKey.trim()) {
           throw new Error('Add your Gemini API key in Settings → AI to start Live Voice.');
         }
+        const saModel = saOpts.liveModel || 'gemini-4-live';
+        const saTier = saOpts.googleTier ?? 'free';
+        const preQuota = getStandaloneLiveQuotaSnapshot(saModel, saTier);
+        if (preQuota.modelExhausted) {
+          saOpts.onQuotaChange?.(preQuota);
+          throw new Error(
+            formatLiveQuotaErrorMessage(saModel, preQuota.lastError || 'quota exceeded', saTier),
+          );
+        }
         await ensureMicPipeline();
         if (generation !== generationRef.current) return;
 
         const session = new StandaloneGeminiLiveSession({
           apiKey: saOpts.apiKey,
-          model: saOpts.liveModel || 'gemini-4-live',
+          model: saModel,
           chatModel: saOpts.chatModel,
           liveOnly: saOpts.liveOnly,
           thinkingLevel: saOpts.thinkingLevel,
@@ -612,6 +649,10 @@ export function usePhoneLiveVoice({
               if (standaloneSessionRef.current !== session) return;
               connectingRef.current = false;
               setConnecting(false);
+              standaloneConnectedAtRef.current = Date.now();
+              standaloneConnectedModelRef.current = saModel;
+              const startSnap = recordStandaloneLiveStart(saModel, standaloneRef.current?.googleTier);
+              standaloneRef.current?.onQuotaChange?.(startSnap);
               onStatus('Listening · Phone standalone');
               const buffered = preRollRef.current.splice(0, preRollRef.current.length);
               for (const chunk of buffered) {
@@ -649,10 +690,43 @@ export function usePhoneLiveVoice({
             },
             onError: (message) => {
               if (standaloneSessionRef.current !== session) return;
+              if (isLiveQuotaError(message)) {
+                const snap = markStandaloneLiveExhausted(
+                  saModel,
+                  message,
+                  standaloneRef.current?.googleTier,
+                );
+                standaloneRef.current?.onQuotaChange?.(snap);
+                onError(
+                  formatLiveQuotaErrorMessage(saModel, message, standaloneRef.current?.googleTier),
+                );
+                return;
+              }
               onError(message);
             },
-            onClose: () => {
+            onClose: (_code, reason) => {
               if (standaloneSessionRef.current !== session) return;
+              if (reason && isLiveQuotaError(reason)) {
+                const snap = markStandaloneLiveExhausted(
+                  saModel,
+                  reason,
+                  standaloneRef.current?.googleTier,
+                );
+                standaloneRef.current?.onQuotaChange?.(snap);
+              }
+              if (standaloneConnectedAtRef.current !== null) {
+                const elapsedSec = Math.max(
+                  1,
+                  Math.round((Date.now() - standaloneConnectedAtRef.current) / 1000),
+                );
+                standaloneConnectedAtRef.current = null;
+                const usageSnap = recordStandaloneLiveUsage(
+                  standaloneConnectedModelRef.current,
+                  elapsedSec,
+                  standaloneRef.current?.googleTier,
+                );
+                standaloneRef.current?.onQuotaChange?.(usageSnap);
+              }
               standaloneSessionRef.current = null;
               stop(false, handsFreeRef.current, true);
             },

@@ -64,6 +64,7 @@ public class AutoControlService extends AccessibilityService {
     private AccessibilityWsRelay wsRelay;
     private ExecutorService screenshotExecutor;
     private ExecutorService overlayPlacementExecutor;
+    private volatile List<android.graphics.Rect> cachedObstacleRects = java.util.Collections.emptyList();
     private volatile long lastOverlayFloatScanAtMs;
     private volatile CountDownLatch activeGestureLatch;
     private volatile boolean activeGestureCancelled;
@@ -286,6 +287,7 @@ public class AutoControlService extends AccessibilityService {
         try {
             ensureOverlayPlacementExecutor().execute(() -> {
                 final java.util.List<android.graphics.Rect> rects = collectInteractiveObstacleRects();
+                cachedObstacleRects = rects;
                 mainHandler.post(() -> {
                     try {
                         if (instance == AutoControlService.this && overlay.isAttached()) {
@@ -320,7 +322,7 @@ public class AutoControlService extends AccessibilityService {
                 if (node == null) continue;
                 visited++;
                 try {
-                    if (isOverlayNode(node)) continue;
+                    if (isVoiceOverlayNode(node)) continue;
                     boolean important = node.isClickable() || node.isEditable() || node.isCheckable();
                     if (important && node.isVisibleToUser()) {
                         android.graphics.Rect r = new android.graphics.Rect();
@@ -1079,7 +1081,7 @@ public class AutoControlService extends AccessibilityService {
         FloatingVoiceOrbOverlay activeOverlay = voiceOverlay;
         if (activeOverlay != null && activeOverlay.isAttached()) {
             activeOverlay.floatToEmptyArea(
-                    collectInteractiveObstacleRects(),
+                    cachedObstacleRects,
                     (sx + ex) * 0.5f,
                     (sy + ey) * 0.5f,
                     true);

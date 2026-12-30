@@ -2,7 +2,12 @@ import {
   CURATED_GOOGLE_LIVE_MODELS,
   partitionGoogleModels,
 } from '../../shared/google-models.ts';
-import type { ChatStreamItem, CustomAutomation, DiscoveredModel } from '../../shared/types.ts';
+import type {
+  ChatImageAttachment,
+  ChatStreamItem,
+  CustomAutomation,
+  DiscoveredModel,
+} from '../../shared/types.ts';
 import { detectExplicitUtteranceDevice } from '../../shared/custom-automations.ts';
 import { isSafetyBlockError, selectTaskHistory } from '../../shared/task-context-utils.ts';
 import {
@@ -371,10 +376,12 @@ export async function fetchStandaloneGoogleModels(
 
 export async function runStandaloneGeminiChat(options: {
   prompt: string;
+  attachments?: readonly ChatImageAttachment[];
   apiKey: string;
   model: string;
   history: readonly ChatStreamItem[];
   customAutomations: readonly CustomAutomation[];
+  freshSessionPerTask?: boolean;
   includeScreenshot?: boolean;
   onToolEvent?: (event: StandaloneToolEvent) => void;
   caller?: StandaloneBridgeCaller;
@@ -382,7 +389,8 @@ export async function runStandaloneGeminiChat(options: {
   signal?: AbortSignal;
 }): Promise<StandaloneGeminiChatResult> {
   const prompt = options.prompt.trim();
-  if (!prompt) {
+  const attachments = options.attachments ?? [];
+  if (!prompt && attachments.length === 0) {
     return { ok: false, reply: '', toolSteps: [], error: 'Message is empty.' };
   }
 
@@ -441,7 +449,7 @@ export async function runStandaloneGeminiChat(options: {
     history: rawHistory,
     memoryBlock: '',
     prompt,
-    freshSessionPerTask: true,
+    freshSessionPerTask: options.freshSessionPerTask !== false,
   });
 
   let contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [];
@@ -451,7 +459,20 @@ export async function runStandaloneGeminiChat(options: {
       parts: [{ text: item.text }],
     });
   }
-  contents.push({ role: 'user', parts: [{ text: prompt }] });
+  const currentParts: Array<Record<string, unknown>> = [];
+  if (prompt) currentParts.push({ text: prompt });
+  for (const att of attachments) {
+    const match = /^data:([^;,]+);base64,(.+)$/i.exec(att.dataUrl || '');
+    if (match) {
+      currentParts.push({
+        inlineData: {
+          mimeType: match[1] || att.mimeType || 'image/jpeg',
+          data: match[2],
+        },
+      });
+    }
+  }
+  contents.push({ role: 'user', parts: currentParts });
 
   const tools = [{ functionDeclarations: buildStandalonePhoneToolDeclarations() }];
   const systemInstruction = {

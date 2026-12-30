@@ -705,6 +705,8 @@ export interface WorkerSettings {
   autoCompactSessions: boolean;
   /** When true (default), each new independent task starts with a fresh isolated model context. */
   freshSessionPerTask?: boolean;
+  /** Optional synced UI appearance theme shared between desktop console, floating capsule, and paired phone. */
+  uiTheme?: 'light' | 'dark';
     hardStopped: boolean;
     maxSteps: number;
     /** When false, the run_plan tool is still advertised but returns a disabled result. */

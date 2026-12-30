@@ -1,12 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
+  ImagePlus,
   Link2,
   MessageSquare,
   Mic,
   MicOff,
   Monitor,
   MonitorOff,
+  Moon,
   OctagonX,
   Play,
   Plus,
@@ -17,26 +19,40 @@ import {
   ShieldAlert,
   Smartphone,
   SplitSquareHorizontal,
+  Sun,
   X,
   Zap,
 } from 'lucide-react';
 import type {
   AndroidAdbStatus,
   AndroidPhoneKey,
+  ChatImageAttachment,
+  ChatSessionSummary,
   PhoneControlStatus,
   ArbiterState,
   ChatStreamItem,
   ControlTarget,
   ControlTargetState,
   CustomAutomation,
+  GoogleTierPreference,
+  HostOperatingMode,
   LiveActionStep,
+  LiveThinkingLevel,
   MediaControlAction,
   PairedRemoteDevice,
+  ProviderId,
   RemoteStreamMode,
   RuntimeMode,
+  SafetyPolicy,
   ScreenAnnotation,
   VisionSavingsStats,
 } from '../../shared/types.ts';
+import type { PhoneRemoteProviderSummary } from './phone/PhoneControlsDrawer.tsx';
+import {
+  extractClipboardImageFiles,
+  readImageFilesToAttachments,
+} from '../utils/image-attachments.ts';
+import { MAX_CHAT_ATTACHMENTS } from '../../shared/composer-utils.ts';
 import {
   TalkPressGuard,
   swapControlTarget,
@@ -117,6 +133,7 @@ import {
   runLocalCustomAutomation,
   stopLocalPhoneGesture,
   syncNativeTaskOverlay,
+  syncNativeTheme,
 } from '../lib/standalone-phone-bridge.ts';
 import {
   fetchStandaloneGoogleModels,
@@ -131,12 +148,19 @@ interface RemoteBootstrapPayload {
   environment: RuntimeMode;
   activeModel: string;
   activeProvider: string;
+  activeTier?: 'free' | 'billed' | 'auto';
   noVision: boolean;
   pcScreenLocked?: boolean;
   pcSuspended?: boolean;
   safetyPolicy: string;
+  hostMode?: HostOperatingMode;
+  coSupportCursor?: boolean;
+  autoCompactSessions?: boolean;
+  uiTheme?: 'light' | 'dark';
   arbiter: ArbiterState;
+  activeSessionId?: string;
   activeSessionTitle: string;
+  sessions?: ChatSessionSummary[];
   messages: ChatStreamItem[];
   recentActions: LiveActionStep[];
   visionStats: VisionSavingsStats;
@@ -144,7 +168,12 @@ interface RemoteBootstrapPayload {
   androidBridge?: AndroidAdbStatus;
   phoneControl?: PhoneControlStatus;
   customAutomations?: CustomAutomation[];
+  liveModel?: string;
   liveAutoDelegate?: boolean;
+  liveOutputMuted?: boolean;
+  liveThinkingLevel?: LiveThinkingLevel;
+  liveGoogleSearch?: boolean;
+  liveProactiveVideo?: boolean;
   freshSessionPerTask?: boolean;
   liveQuota?: import('../../shared/types.ts').LiveVoiceQuotaSnapshot;
 }
@@ -388,7 +417,12 @@ export function PhoneRemoteView() {
   const [remoteLiveModels, setRemoteLiveModels] = useState<
     Array<{ id: string; label: string; tags: string[] }>
   >([]);
+  const [remoteProviders, setRemoteProviders] = useState<PhoneRemoteProviderSummary[]>([]);
   const [activeLiveModel, setActiveLiveModel] = useState('gemini-4-live');
+  const [composerAttachments, setComposerAttachments] = useState<ChatImageAttachment[]>([]);
+  const composerFileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastSyncedThemeRef = useRef<RemoteTheme | null>(null);
+  const standaloneContextBoundaryRef = useRef<number>(0);
   const [modelProviderName, setModelProviderName] = useState('');
   const [modelBusy, setModelBusy] = useState(false);
   const [modelLoading, setModelLoading] = useState(false);
@@ -584,6 +618,7 @@ export function PhoneRemoteView() {
     document.documentElement.classList.toggle('dark', isDark);
     document.documentElement.style.backgroundColor = isDark ? '#09090B' : '#FFFFFF';
     document.documentElement.style.color = isDark ? '#F4F4F5' : '#18181B';
+    syncNativeTheme(theme);
     try {
       window.localStorage.setItem(REMOTE_THEME_KEY, theme);
     } catch {
@@ -972,6 +1007,13 @@ export function PhoneRemoteView() {
       const res = await remoteFetch('/api/remote/bootstrap');
       const data = (await res.json()) as RemoteBootstrapPayload;
       if (data.ok) {
+        if (data.uiTheme === 'light' || data.uiTheme === 'dark') {
+          lastSyncedThemeRef.current = data.uiTheme;
+          setTheme(data.uiTheme);
+        }
+        if (typeof data.liveModel === 'string' && data.liveModel) {
+          setActiveLiveModel(data.liveModel);
+        }
         setBoot(data);
         if (data.device) {
           setDevice(data.device);
@@ -1041,15 +1083,18 @@ export function PhoneRemoteView() {
   }, [standaloneMessages]);
 
   const [standaloneLiveQuota, setStandaloneLiveQuota] = useState(() =>
-    getStandaloneLiveQuotaSnapshot(standaloneSettings.liveModel),
+    getStandaloneLiveQuotaSnapshot(standaloneSettings.liveModel, standaloneSettings.googleTier),
   );
 
   useEffect(() => {
-    setStandaloneLiveQuota(getStandaloneLiveQuotaSnapshot(standaloneSettings.liveModel));
-  }, [standaloneSettings.liveModel]);
+    setStandaloneLiveQuota(
+      getStandaloneLiveQuotaSnapshot(standaloneSettings.liveModel, standaloneSettings.googleTier),
+    );
+  }, [standaloneSettings.liveModel, standaloneSettings.googleTier]);
 
   const handleClearStandaloneChat = useCallback(() => {
     clearStandaloneMessages();
+    standaloneContextBoundaryRef.current = 0;
     setStandaloneMessages([]);
   }, []);
 
@@ -1070,7 +1115,9 @@ export function PhoneRemoteView() {
 
   const handleResetLiveQuota = useCallback(async () => {
     if (standaloneModeRef.current && !tokenRef.current) {
-      setStandaloneLiveQuota(resetStandaloneLiveQuota(standaloneSettings.liveModel));
+      setStandaloneLiveQuota(
+        resetStandaloneLiveQuota(standaloneSettings.liveModel, standaloneSettings.googleTier),
+      );
       return;
     }
     try {
@@ -1082,7 +1129,76 @@ export function PhoneRemoteView() {
     } catch {
       setActionError('Unable to reach PC to reset Live 4 meter.');
     }
-  }, [remoteFetch, standaloneSettings.liveModel]);
+  }, [remoteFetch, standaloneSettings.liveModel, standaloneSettings.googleTier]);
+
+  const handlePatchRemoteSettings = useCallback(
+    async (patch: Record<string, unknown>) => {
+      try {
+        const res = await remoteFetch('/api/remote/settings', {
+          method: 'PATCH',
+          body: JSON.stringify(patch),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok) {
+          setActionError(data?.error || 'Could not update PC settings.');
+          return;
+        }
+        const s = data.settings;
+        if (s && typeof s === 'object') {
+          setBoot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  noVision: typeof s.noVision === 'boolean' ? s.noVision : prev.noVision,
+                  safetyPolicy: typeof s.safetyPolicy === 'string' ? s.safetyPolicy : prev.safetyPolicy,
+                  hostMode: s.hostMode === 'direct' || s.hostMode === 'delegate' ? s.hostMode : prev.hostMode,
+                  autoCompactSessions:
+                    typeof s.autoCompactSessions === 'boolean'
+                      ? s.autoCompactSessions
+                      : prev.autoCompactSessions,
+                  freshSessionPerTask:
+                    typeof s.freshSessionPerTask === 'boolean'
+                      ? s.freshSessionPerTask
+                      : prev.freshSessionPerTask,
+                  uiTheme: s.uiTheme === 'light' || s.uiTheme === 'dark' ? s.uiTheme : prev.uiTheme,
+                  liveAutoDelegate:
+                    typeof s.voice?.liveAutoDelegate === 'boolean'
+                      ? s.voice.liveAutoDelegate
+                      : prev.liveAutoDelegate,
+                  liveOutputMuted:
+                    typeof s.voice?.liveOutputMuted === 'boolean'
+                      ? s.voice.liveOutputMuted
+                      : prev.liveOutputMuted,
+                  liveThinkingLevel: s.voice?.liveThinkingLevel ?? prev.liveThinkingLevel,
+                  liveGoogleSearch:
+                    typeof s.voice?.liveGoogleSearch === 'boolean'
+                      ? s.voice.liveGoogleSearch
+                      : prev.liveGoogleSearch,
+                  liveProactiveVideo:
+                    typeof s.voice?.liveProactiveVideo === 'boolean'
+                      ? s.voice.liveProactiveVideo
+                      : prev.liveProactiveVideo,
+                }
+              : prev,
+          );
+        }
+      } catch {
+        setActionError('Unable to reach PC to update settings.');
+      }
+    },
+    [remoteFetch],
+  );
+
+  const handleToggleThemeSynced = useCallback(() => {
+    setTheme((prev) => {
+      const next: RemoteTheme = prev === 'dark' ? 'light' : 'dark';
+      lastSyncedThemeRef.current = next;
+      if (!standaloneModeRef.current && tokenRef.current) {
+        void handlePatchRemoteSettings({ uiTheme: next });
+      }
+      return next;
+    });
+  }, [handlePatchRemoteSettings]);
 
   const handleToggleFreshSessionPerTask = useCallback(
     async (nextVal: boolean) => {
@@ -1229,35 +1345,100 @@ export function PhoneRemoteView() {
       setBoot((prev) => (prev ? { ...prev, messages: messages.slice(-60) } : prev));
     } else if (eventName === 'chat_cleared') {
       setBoot((prev) => (prev ? { ...prev, messages: [], recentActions: [] } : prev));
+    } else if (eventName === 'sessions' && data && typeof data === 'object') {
+      const payload = data as {
+        activeSessionId?: string;
+        sessions?: ChatSessionSummary[];
+      };
+      setBoot((prev) => {
+        if (!prev) return prev;
+        const nextSessions = Array.isArray(payload.sessions) ? payload.sessions : prev.sessions;
+        const nextActiveId =
+          typeof payload.activeSessionId === 'string'
+            ? payload.activeSessionId
+            : prev.activeSessionId;
+        const activeTitle =
+          nextSessions?.find((s) => s.id === nextActiveId)?.title ?? prev.activeSessionTitle;
+        return {
+          ...prev,
+          activeSessionId: nextActiveId,
+          activeSessionTitle: activeTitle,
+          sessions: nextSessions,
+        };
+      });
     } else if (eventName === 'live_quota' && data && typeof data === 'object') {
       const liveQuota = data as import('../../shared/types.ts').LiveVoiceQuotaSnapshot;
       setBoot((prev) => (prev ? { ...prev, liveQuota } : prev));
     } else if (eventName === 'remote_settings' && data && typeof data === 'object') {
       const next = data as {
         noVision?: boolean;
+        safetyPolicy?: string;
+        hostMode?: HostOperatingMode;
+        autoCompactSessions?: boolean;
         freshSessionPerTask?: boolean;
+        coSupportCursor?: boolean;
+        uiTheme?: 'light' | 'dark';
         customAutomations?: CustomAutomation[];
+        liveModel?: string;
         liveAutoDelegate?: boolean;
+        liveOutputMuted?: boolean;
+        liveThinkingLevel?: LiveThinkingLevel;
+        liveGoogleSearch?: boolean;
+        liveProactiveVideo?: boolean;
       };
+      if (
+        (next.uiTheme === 'light' || next.uiTheme === 'dark') &&
+        next.uiTheme !== lastSyncedThemeRef.current
+      ) {
+        lastSyncedThemeRef.current = next.uiTheme;
+        setTheme(next.uiTheme);
+      }
+      if (typeof next.liveModel === 'string' && next.liveModel) {
+        setActiveLiveModel(next.liveModel);
+      }
       setBoot((prev) =>
         prev
           ? {
               ...prev,
               ...(typeof next.noVision === 'boolean' ? { noVision: next.noVision } : {}),
+              ...(typeof next.safetyPolicy === 'string' ? { safetyPolicy: next.safetyPolicy } : {}),
+              ...(next.hostMode === 'direct' || next.hostMode === 'delegate'
+                ? { hostMode: next.hostMode }
+                : {}),
+              ...(typeof next.autoCompactSessions === 'boolean'
+                ? { autoCompactSessions: next.autoCompactSessions }
+                : {}),
               ...(typeof next.freshSessionPerTask === 'boolean'
                 ? { freshSessionPerTask: next.freshSessionPerTask }
+                : {}),
+              ...(typeof next.coSupportCursor === 'boolean'
+                ? { coSupportCursor: next.coSupportCursor }
+                : {}),
+              ...(next.uiTheme === 'light' || next.uiTheme === 'dark'
+                ? { uiTheme: next.uiTheme }
                 : {}),
               ...(Array.isArray(next.customAutomations)
                 ? { customAutomations: next.customAutomations }
                 : {}),
+              ...(typeof next.liveModel === 'string' ? { liveModel: next.liveModel } : {}),
               ...(typeof next.liveAutoDelegate === 'boolean'
                 ? { liveAutoDelegate: next.liveAutoDelegate }
+                : {}),
+              ...(typeof next.liveOutputMuted === 'boolean'
+                ? { liveOutputMuted: next.liveOutputMuted }
+                : {}),
+              ...(next.liveThinkingLevel ? { liveThinkingLevel: next.liveThinkingLevel } : {}),
+              ...(typeof next.liveGoogleSearch === 'boolean'
+                ? { liveGoogleSearch: next.liveGoogleSearch }
+                : {}),
+              ...(typeof next.liveProactiveVideo === 'boolean'
+                ? { liveProactiveVideo: next.liveProactiveVideo }
                 : {}),
             }
           : prev,
       );
     } else if (eventName === 'model' && data && typeof data === 'object') {
-      const next = data as { activeModel?: unknown; activeProvider?: unknown };
+      const next = data as { activeModel?: unknown; activeProvider?: unknown; activeTier?: unknown };
       setBoot((prev) =>
         prev
           ? {
@@ -1265,6 +1446,9 @@ export function PhoneRemoteView() {
               activeModel: typeof next.activeModel === 'string' ? next.activeModel : prev.activeModel,
               activeProvider:
                 typeof next.activeProvider === 'string' ? next.activeProvider : prev.activeProvider,
+              ...(next.activeTier === 'free' || next.activeTier === 'billed' || next.activeTier === 'auto'
+                ? { activeTier: next.activeTier }
+                : {}),
             }
           : prev,
       );
@@ -1853,6 +2037,7 @@ export function PhoneRemoteView() {
           'message',
           'messages_replaced',
           'chat_cleared',
+          'sessions',
           'live_quota',
           'actions',
           'vision_stats',
@@ -2091,6 +2276,9 @@ export function PhoneRemoteView() {
       }
       setRemoteModels(Array.isArray(data.models) ? data.models : []);
       setRemoteLiveModels(Array.isArray(data.liveModels) ? data.liveModels : []);
+      if (Array.isArray(data.providers)) {
+        setRemoteProviders(data.providers);
+      }
       if (typeof data.activeLiveModel === 'string' && data.activeLiveModel) {
         setActiveLiveModel(data.activeLiveModel);
       }
@@ -2103,6 +2291,9 @@ export function PhoneRemoteView() {
                 activeModel: data.activeModel,
                 activeProvider:
                   typeof data.activeProvider === 'string' ? data.activeProvider : prev.activeProvider,
+                ...(data.activeTier === 'free' || data.activeTier === 'billed' || data.activeTier === 'auto'
+                  ? { activeTier: data.activeTier }
+                  : {}),
               }
             : prev,
         );
@@ -2152,9 +2343,82 @@ export function PhoneRemoteView() {
     setStandaloneMode(false);
   }, []);
 
+  const handleSelectRemoteProvider = async (providerId: ProviderId) => {
+    if (modelBusy || isStandalone) return;
+    setModelBusy(true);
+    setModelError(null);
+    try {
+      const res = await remoteFetch('/api/remote/provider', {
+        method: 'POST',
+        body: JSON.stringify({ activeProvider: providerId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setModelError(data.error || 'Could not switch provider.');
+        return;
+      }
+      setRemoteModels(Array.isArray(data.models) ? data.models : []);
+      setRemoteLiveModels(Array.isArray(data.liveModels) ? data.liveModels : []);
+      if (Array.isArray(data.providers)) setRemoteProviders(data.providers);
+      if (typeof data.activeLiveModel === 'string') setActiveLiveModel(data.activeLiveModel);
+      setBoot((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeProvider: data.activeProvider ?? prev.activeProvider,
+              activeModel: data.activeModel ?? prev.activeModel,
+              activeTier: data.activeTier ?? prev.activeTier,
+            }
+          : prev,
+      );
+    } catch (err) {
+      if (err instanceof Error && err.message !== 'Unauthorized') {
+        setModelError(err.message);
+      }
+    } finally {
+      setModelBusy(false);
+    }
+  };
+
+  const handleSelectRemoteGoogleTier = async (tier: GoogleTierPreference) => {
+    if (modelBusy || isStandalone) return;
+    setModelBusy(true);
+    setModelError(null);
+    try {
+      const res = await remoteFetch('/api/remote/provider', {
+        method: 'POST',
+        body: JSON.stringify({ googleTierPreference: tier }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setModelError(data.error || 'Could not switch Gemini tier.');
+        return;
+      }
+      setRemoteModels(Array.isArray(data.models) ? data.models : []);
+      setRemoteLiveModels(Array.isArray(data.liveModels) ? data.liveModels : []);
+      if (Array.isArray(data.providers)) setRemoteProviders(data.providers);
+      setBoot((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeModel: data.activeModel ?? prev.activeModel,
+              activeTier: data.activeTier ?? prev.activeTier,
+            }
+          : prev,
+      );
+    } catch (err) {
+      if (err instanceof Error && err.message !== 'Unauthorized') {
+        setModelError(err.message);
+      }
+    } finally {
+      setModelBusy(false);
+    }
+  };
+
   const handleSelectRemoteModel = async (modelId: string) => {
     if (!modelId || modelBusy) return;
     if (isStandalone) {
+      standaloneContextBoundaryRef.current = standaloneMessages.length;
       const saved = saveStandaloneSettings({ ...standaloneSettings, chatModel: modelId });
       setStandaloneSettings(saved);
       setModelMenuOpen(false);
@@ -2200,6 +2464,7 @@ export function PhoneRemoteView() {
   const handleSelectRemoteLiveModel = async (modelId: string) => {
     if (!modelId || modelBusy) return;
     if (isStandalone) {
+      standaloneContextBoundaryRef.current = standaloneMessages.length;
       const saved = saveStandaloneSettings({ ...standaloneSettings, liveModel: modelId });
       setStandaloneSettings(saved);
       setActiveLiveModel(modelId);
@@ -2231,13 +2496,121 @@ export function PhoneRemoteView() {
     }
   };
 
+  const handleCreateRemoteSession = useCallback(async () => {
+    if (standaloneModeRef.current && !tokenRef.current) {
+      handleClearStandaloneChat();
+      return;
+    }
+    try {
+      const res = await remoteFetch('/api/remote/sessions', { method: 'POST', body: JSON.stringify({}) });
+      const data = await res.json();
+      if (res.ok && data?.ok) {
+        setBoot((prev) =>
+          prev
+            ? {
+                ...prev,
+                activeSessionId: data.activeSessionId ?? prev.activeSessionId,
+                sessions: data.sessions ?? prev.sessions,
+                messages: [],
+                recentActions: [],
+              }
+            : prev,
+        );
+      }
+    } catch {
+      setActionError('Unable to create session.');
+    }
+  }, [handleClearStandaloneChat, remoteFetch]);
+
+  const handleSwitchRemoteSession = useCallback(
+    async (id: string) => {
+      try {
+        const res = await remoteFetch(`/api/remote/sessions/${encodeURIComponent(id)}/activate`, {
+          method: 'POST',
+        });
+        const data = await res.json();
+        if (res.ok && data?.ok) {
+          setBoot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  activeSessionId: data.activeSessionId ?? id,
+                  sessions: data.sessions ?? prev.sessions,
+                  messages: Array.isArray(data.messages) ? data.messages.slice(-60) : prev.messages,
+                }
+              : prev,
+          );
+        }
+      } catch {
+        setActionError('Unable to switch session.');
+      }
+    },
+    [remoteFetch],
+  );
+
+  const handleCompactRemoteSession = useCallback(
+    async (id: string) => {
+      try {
+        const res = await remoteFetch(`/api/remote/sessions/${encodeURIComponent(id)}/compact`, {
+          method: 'POST',
+        });
+        if (res.ok) showQuickFeedback('Session compacted');
+      } catch {
+        setActionError('Unable to compact session.');
+      }
+    },
+    [remoteFetch],
+  );
+
+  const handleDeleteRemoteSession = useCallback(
+    async (id: string) => {
+      try {
+        const res = await remoteFetch(`/api/remote/sessions/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        });
+        const data = await res.json();
+        if (res.ok && data?.ok) {
+          setBoot((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  activeSessionId: data.activeSessionId ?? prev.activeSessionId,
+                  sessions: data.sessions ?? prev.sessions,
+                  messages: Array.isArray(data.messages) ? data.messages.slice(-60) : prev.messages,
+                }
+              : prev,
+          );
+        }
+      } catch {
+        setActionError('Unable to delete session.');
+      }
+    },
+    [remoteFetch],
+  );
+
+  const handleAppendComposerImages = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return;
+      const { added, warning } = await readImageFilesToAttachments(files, composerAttachments.length);
+      if (added.length > 0) {
+        setComposerAttachments((prev) => [...prev, ...added].slice(0, MAX_CHAT_ATTACHMENTS));
+      }
+      if (warning) setActionError(warning);
+    },
+    [composerAttachments.length],
+  );
+
   const handleSendPrompt = async (customPrompt?: string) => {
     const text = (customPrompt ?? promptInput).trim();
-    if (!text || sendingPrompt) return;
+    const outgoingAttachments = customPrompt ? [] : composerAttachments;
+    if ((!text && outgoingAttachments.length === 0) || sendingPrompt) return;
     setSendingPrompt(true);
     setActionError(null);
     recentInteractionUntilRef.current = Date.now() + 5000;
-    if (!customPrompt) setPromptInput('');
+    if (!customPrompt) {
+      setPromptInput('');
+      setComposerAttachments([]);
+    }
 
     if (isStandalone) {
       const userItem: ChatStreamItem = {
@@ -2245,9 +2618,11 @@ export function PhoneRemoteView() {
         timestamp: new Date().toISOString(),
         role: 'user',
         text,
+        ...(outgoingAttachments.length > 0 ? { attachments: outgoingAttachments } : {}),
       };
-      const priorHistory =
-        standaloneSettings.freshSessionPerTask !== false ? [] : standaloneMessages;
+      const boundedHistory = standaloneMessages.slice(standaloneContextBoundaryRef.current);
+      const freshPerTask = standaloneSettings.freshSessionPerTask !== false;
+      const priorHistory = boundedHistory;
       setStandaloneMessages((prev) => [...prev.slice(-79), userItem]);
       setStandaloneRunningLabel('Thinking…');
       const controller = new AbortController();
@@ -2256,12 +2631,17 @@ export function PhoneRemoteView() {
       let taskSucceeded = false;
       let activeModelName = standaloneSettings.chatModel;
       try {
-        const latestQuota = getStandaloneLiveQuotaSnapshot(standaloneSettings.liveModel);
-        const useLiveText = shouldUseSilentLiveForTypedChat({
-          quota: latestQuota,
-          liveOnlyEnabled: standaloneSettings.liveOnly,
-          hasActiveVoiceSession: phoneLive.active,
-        });
+        const latestQuota = getStandaloneLiveQuotaSnapshot(
+          standaloneSettings.liveModel,
+          standaloneSettings.googleTier,
+        );
+        const useLiveText =
+          outgoingAttachments.length === 0 &&
+          shouldUseSilentLiveForTypedChat({
+            quota: latestQuota,
+            liveOnlyEnabled: standaloneSettings.liveOnly,
+            hasActiveVoiceSession: phoneLive.active,
+          });
         activeModelName = useLiveText ? standaloneSettings.liveModel : standaloneSettings.chatModel;
         const onToolEvent = (ev: { name: string; status: 'running' | 'completed' | 'error'; summary: string }) => {
           phoneToolRan = true;
@@ -2298,6 +2678,7 @@ export function PhoneRemoteView() {
               liveModel: standaloneSettings.liveModel,
               chatModel: standaloneSettings.chatModel,
               liveOnly: standaloneSettings.liveOnly,
+              freshSessionPerTask: freshPerTask,
               thinkingLevel: standaloneSettings.liveThinkingLevel,
               googleSearch: standaloneSettings.liveGoogleSearch,
               history: priorHistory,
@@ -2308,16 +2689,23 @@ export function PhoneRemoteView() {
             })
           : await runStandaloneGeminiChat({
               prompt: text,
+              attachments: outgoingAttachments,
               apiKey: standaloneApiKey,
               model: standaloneSettings.chatModel,
               history: priorHistory,
+              freshSessionPerTask: freshPerTask,
               customAutomations: standaloneSettings.customAutomations,
               includeScreenshot: standaloneSettings.includeScreenshotInChat,
               signal: controller.signal,
               onToolEvent,
             });
         taskSucceeded = Boolean(result.ok);
-        setStandaloneLiveQuota(getStandaloneLiveQuotaSnapshot(standaloneSettings.liveModel));
+        setStandaloneLiveQuota(
+          getStandaloneLiveQuotaSnapshot(
+            standaloneSettings.liveModel,
+            standaloneSettings.googleTier,
+          ),
+        );
         if (!result.ok && result.error && result.error !== 'Stopped') {
           setActionError(result.error);
         }
@@ -2353,7 +2741,10 @@ export function PhoneRemoteView() {
       return;
     }
 
-    const optimistic = createOptimisticUserMessage(text);
+    const optimistic = createOptimisticUserMessage(
+      text,
+      outgoingAttachments.length > 0 ? outgoingAttachments : undefined,
+    );
     setBoot((prev) =>
       prev ? { ...prev, messages: [...prev.messages.slice(-79), optimistic] } : prev,
     );
@@ -2365,7 +2756,10 @@ export function PhoneRemoteView() {
     }> => {
       const res = await remoteFetch('/api/remote/chat', {
         method: 'POST',
-        body: JSON.stringify({ prompt: text }),
+        body: JSON.stringify({
+          prompt: text,
+          ...(outgoingAttachments.length > 0 ? { attachments: outgoingAttachments } : {}),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       return {
@@ -2922,21 +3316,29 @@ export function PhoneRemoteView() {
           enabled: true,
           apiKey: standaloneApiKey,
           liveModel: standaloneSettings.liveModel,
+          googleTier: standaloneSettings.googleTier,
           chatModel: standaloneSettings.chatModel,
           liveOnly: standaloneSettings.liveOnly,
           thinkingLevel: standaloneSettings.liveThinkingLevel,
           googleSearch: standaloneSettings.liveGoogleSearch,
           proactiveVideo: standaloneSettings.liveProactiveVideo,
-          history: standaloneMessages
-            .filter(
-              (m): m is ChatStreamItem & { role: 'user' | 'assistant' } =>
-                (m.role === 'user' || m.role === 'assistant') && !m.toolCall && Boolean(m.text.trim()),
-            )
-            .slice(-8)
-            .map((m) => ({ role: m.role, text: m.text })),
+          history:
+            standaloneSettings.freshSessionPerTask !== false
+              ? []
+              : standaloneMessages
+                  .slice(standaloneContextBoundaryRef.current)
+                  .filter(
+                    (m): m is ChatStreamItem & { role: 'user' | 'assistant' } =>
+                      (m.role === 'user' || m.role === 'assistant') &&
+                      !m.toolCall &&
+                      Boolean(m.text.trim()),
+                  )
+                  .slice(-4)
+                  .map((m) => ({ role: m.role, text: m.text })),
           customAutomations: standaloneSettings.customAutomations,
           onTranscriptMessage: handleStandaloneTranscript,
           onToolMessage: handleStandaloneToolMessage,
+          onQuotaChange: setStandaloneLiveQuota,
         }
       : undefined,
   });
@@ -3283,8 +3685,36 @@ export function PhoneRemoteView() {
     return () => window.clearInterval(timer);
   }, [anyTaskActive]);
 
+  const activeLiveQuota = isStandalone ? standaloneLiveQuota : (boot?.liveQuota ?? null);
   const isGoogleRemote = isStandalone || boot?.activeProvider === 'google';
-  const isPhoneLiveExecution = isGoogleRemote && (liveOnly || phoneLive.active);
+  const fallbackPhoneQuota = {
+    dateKey: new Date().toISOString().slice(0, 10),
+    tier:
+      (isStandalone ? standaloneSettings.googleTier : boot?.activeTier) === 'billed'
+        ? ('billed' as const)
+        : ('free' as const),
+    activeModel: activeLiveModel || standaloneSettings.liveModel || 'gemini-4-live',
+    dailyMinuteLimit: 15,
+    dailySessionLimit: 20,
+    usedMinutes: 0,
+    remainingMinutes: 15,
+    sessionsToday: 0,
+    usedPercent: 0,
+    remainingPercent: 100,
+    modelExhausted: false,
+    cooldownRemainingSec: 0,
+    status: 'ok' as const,
+    statusLabel: '',
+    lastError: null,
+    updatedAt: new Date().toISOString(),
+  };
+  const isPhoneLiveExecution =
+    isGoogleRemote &&
+    shouldUseSilentLiveForTypedChat({
+      quota: activeLiveQuota ?? fallbackPhoneQuota,
+      liveOnlyEnabled: liveOnly,
+      hasActiveVoiceSession: phoneLive.active,
+    });
   const effectiveWorkingModel = isPhoneLiveExecution
     ? activeLiveModel || (isStandalone ? standaloneSettings.liveModel : 'gemini-4-live')
     : isStandalone
@@ -3689,9 +4119,54 @@ export function PhoneRemoteView() {
           e.preventDefault();
           void handleSendPrompt();
         }}
-        className="px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        className="px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-1.5"
       >
-        <div className="flex items-center gap-1.5 rounded-2xl border border-zinc-200/90 dark:border-white/[0.12] bg-zinc-50/90 dark:bg-white/[0.04] p-1 focus-within:border-zinc-400 dark:focus-within:border-white/25 transition-colors">
+        {composerAttachments.length > 0 && (
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {composerAttachments.map((att) => (
+              <div
+                key={att.id}
+                className="relative shrink-0 rounded-xl border border-zinc-200 dark:border-white/[0.12] overflow-hidden bg-white dark:bg-[#111114]"
+              >
+                <img src={att.dataUrl} alt={att.name} className="w-12 h-12 object-cover block" />
+                <button
+                  type="button"
+                  aria-label={`Remove ${att.name}`}
+                  onClick={() =>
+                    setComposerAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                  }
+                  className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-zinc-950/80 text-white flex items-center justify-center"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+        <input
+          ref={composerFileInputRef}
+          data-testid="phone-attach-file-input"
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            e.target.value = '';
+            void handleAppendComposerImages(files);
+          }}
+        />
+        <div className="flex items-center gap-1 rounded-2xl border border-zinc-200/90 dark:border-white/[0.12] bg-zinc-50/90 dark:bg-white/[0.04] p-1 focus-within:border-zinc-400 dark:focus-within:border-white/25 transition-colors">
+          <button
+            type="button"
+            data-testid="phone-attach-image-btn"
+            disabled={composerAttachments.length >= MAX_CHAT_ATTACHMENTS || hardStopped}
+            onClick={() => composerFileInputRef.current?.click()}
+            aria-label="Attach screenshot or image"
+            className="min-h-[42px] min-w-[38px] inline-flex items-center justify-center rounded-xl text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white disabled:opacity-35 transition-colors shrink-0"
+          >
+            <ImagePlus className="w-4 h-4" />
+          </button>
           <button
             type="button"
             data-testid="phone-live-mic-btn"
@@ -3734,6 +4209,13 @@ export function PhoneRemoteView() {
             type="text"
             value={promptInput}
             onChange={(e) => setPromptInput(e.target.value)}
+            onPaste={(e) => {
+              const imgs = extractClipboardImageFiles(e.clipboardData);
+              if (imgs.length > 0) {
+                e.preventDefault();
+                void handleAppendComposerImages(imgs);
+              }
+            }}
             placeholder={
               activeControlTarget === 'phone' ? 'Ask anything…' : 'Message PC…'
             }
@@ -3756,7 +4238,7 @@ export function PhoneRemoteView() {
           ) : (
             <button
               type="submit"
-              disabled={sendingPrompt || hardStopped || !promptInput.trim()}
+              disabled={sendingPrompt || hardStopped || (!promptInput.trim() && composerAttachments.length === 0)}
               aria-label="Send task"
               className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-950 dark:hover:bg-white disabled:opacity-30 transition-colors shrink-0"
             >
@@ -3802,9 +4284,7 @@ export function PhoneRemoteView() {
                 Omni
               </span>
               <span className="text-[11px] text-zinc-400 dark:text-zinc-500 truncate max-w-[160px]">
-                {standaloneSettings.liveOnly
-                  ? standaloneSettings.liveModel
-                  : standaloneSettings.chatModel}
+                {effectiveWorkingModel}
               </span>
             </button>
           ) : (
@@ -3883,6 +4363,29 @@ export function PhoneRemoteView() {
               <span>Stop</span>
             </button>
           ) : null}
+
+          <button
+            type="button"
+            data-testid="phone-header-theme-btn"
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            onClick={handleToggleThemeSynced}
+            className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+          >
+            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
+
+          {(!isStandalone || standaloneMessages.length > 0) && (
+            <button
+              type="button"
+              data-testid="phone-header-new-chat-btn"
+              aria-label="New chat"
+              title="New chat"
+              onClick={() => void handleCreateRemoteSession()}
+              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -4009,31 +4512,55 @@ export function PhoneRemoteView() {
                 reviveFeedback={reviveFeedback}
                 onRevive={() => void reviveConnection({ silent: false })}
                 theme={theme}
-                onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                onToggleTheme={handleToggleThemeSynced}
                 onDisconnect={() => void handleDisconnect()}
                 standaloneMode={isStandalone}
                 standaloneApiKey={standaloneApiKey}
                 standaloneKeyBusy={standaloneKeyBusy}
                 standaloneKeyFeedback={standaloneKeyFeedback}
                 onSaveStandaloneApiKey={handleSaveStandaloneApiKey}
-                standaloneThinkingLevel={standaloneSettings.liveThinkingLevel}
-                onChangeStandaloneThinkingLevel={(level) =>
-                  setStandaloneSettings((prev) =>
-                    saveStandaloneSettings({ ...prev, liveThinkingLevel: level }),
-                  )
+                standaloneThinkingLevel={
+                  isStandalone
+                    ? standaloneSettings.liveThinkingLevel
+                    : (boot?.liveThinkingLevel ?? 'minimal')
                 }
-                standaloneGoogleSearch={standaloneSettings.liveGoogleSearch}
-                onToggleStandaloneGoogleSearch={(next) =>
-                  setStandaloneSettings((prev) =>
-                    saveStandaloneSettings({ ...prev, liveGoogleSearch: next }),
-                  )
+                onChangeStandaloneThinkingLevel={(level) => {
+                  if (isStandalone) {
+                    setStandaloneSettings((prev) =>
+                      saveStandaloneSettings({ ...prev, liveThinkingLevel: level }),
+                    );
+                  } else {
+                    void handlePatchRemoteSettings({ voice: { liveThinkingLevel: level } });
+                  }
+                }}
+                standaloneGoogleSearch={
+                  isStandalone
+                    ? standaloneSettings.liveGoogleSearch
+                    : (boot?.liveGoogleSearch ?? true)
                 }
-                standaloneProactiveVideo={standaloneSettings.liveProactiveVideo}
-                onToggleStandaloneProactiveVideo={(next) =>
-                  setStandaloneSettings((prev) =>
-                    saveStandaloneSettings({ ...prev, liveProactiveVideo: next }),
-                  )
+                onToggleStandaloneGoogleSearch={(next) => {
+                  if (isStandalone) {
+                    setStandaloneSettings((prev) =>
+                      saveStandaloneSettings({ ...prev, liveGoogleSearch: next }),
+                    );
+                  } else {
+                    void handlePatchRemoteSettings({ voice: { liveGoogleSearch: next } });
+                  }
+                }}
+                standaloneProactiveVideo={
+                  isStandalone
+                    ? standaloneSettings.liveProactiveVideo
+                    : Boolean(boot?.liveProactiveVideo)
                 }
+                onToggleStandaloneProactiveVideo={(next) => {
+                  if (isStandalone) {
+                    setStandaloneSettings((prev) =>
+                      saveStandaloneSettings({ ...prev, liveProactiveVideo: next }),
+                    );
+                  } else {
+                    void handlePatchRemoteSettings({ voice: { liveProactiveVideo: next } });
+                  }
+                }}
                 onConnectPc={handleConnectPcFromStandalone}
                 canClearChat={
                   isStandalone
@@ -4047,8 +4574,60 @@ export function PhoneRemoteView() {
                     : boot?.freshSessionPerTask !== false
                 }
                 onToggleFreshSessionPerTask={(next) => void handleToggleFreshSessionPerTask(next)}
-                liveQuota={isStandalone ? standaloneLiveQuota : (boot?.liveQuota ?? null)}
+                liveQuota={activeLiveQuota}
                 onResetLiveQuota={() => void handleResetLiveQuota()}
+                displayedModel={effectiveWorkingModel}
+                googleTierStandalone={standaloneSettings.googleTier}
+                onChangeStandaloneTier={(tier) => {
+                  setStandaloneSettings((prev) =>
+                    saveStandaloneSettings({ ...prev, googleTier: tier }),
+                  );
+                }}
+                activeProvider={boot?.activeProvider}
+                activeTier={boot?.activeTier}
+                remoteProviders={remoteProviders}
+                onSelectProvider={(p) => void handleSelectRemoteProvider(p)}
+                onSelectGoogleTier={(t) => void handleSelectRemoteGoogleTier(t)}
+                liveOutputMuted={
+                  isStandalone ? phoneLive.aiMuted : Boolean(boot?.liveOutputMuted)
+                }
+                onToggleLiveOutputMuted={(next) => {
+                  if (isStandalone) {
+                    if (phoneLive.aiMuted !== next) phoneLive.toggleAiMute();
+                  } else {
+                    void handlePatchRemoteSettings({ voice: { liveOutputMuted: next } });
+                  }
+                }}
+                autoCompactSessions={boot?.autoCompactSessions !== false}
+                onToggleAutoCompactSessions={(next) =>
+                  void handlePatchRemoteSettings({ autoCompactSessions: next })
+                }
+                safetyPolicy={(boot?.arbiter?.safetyPolicy ?? 'confirm_risky') as SafetyPolicy}
+                onChangeSafetyPolicy={(policy) =>
+                  void handlePatchRemoteSettings({ safetyPolicy: policy })
+                }
+                hostPaused={Boolean(boot?.arbiter?.hostPausedByUser)}
+                onTogglePauseHost={() => {
+                  void remoteFetch('/api/remote/pause-host', {
+                    method: 'POST',
+                    body: JSON.stringify({ paused: !boot?.arbiter?.hostPausedByUser }),
+                  });
+                }}
+                onHardStop={() => {
+                  void remoteFetch('/api/remote/abort', {
+                    method: 'POST',
+                    body: JSON.stringify({ hardStop: true }),
+                  });
+                }}
+                onResumeHardStop={() => void handleResume()}
+                noVision={Boolean(boot?.noVision)}
+                onToggleNoVision={(next) => void handlePatchRemoteSettings({ noVision: next })}
+                sessions={boot?.sessions ?? []}
+                activeSessionId={boot?.activeSessionId ?? ''}
+                onCreateSession={() => void handleCreateRemoteSession()}
+                onSwitchSession={(id) => void handleSwitchRemoteSession(id)}
+                onCompactSession={(id) => void handleCompactRemoteSession(id)}
+                onDeleteSession={(id) => void handleDeleteRemoteSession(id)}
               />
             </Suspense>
           </div>
@@ -4162,9 +4741,12 @@ export function PhoneRemoteView() {
         </div>
       )}
 
-      {/* Floating capsule stays hidden while Phone console is open (native Android overlay displays when backgrounded) */}
+      {/* Floating micro-capsule stays hidden in native Android app (OS overlay owns background), active for mobile browser/PWA */}
       <PhoneVoiceOrb
-        visible={false}
+        visible={
+          !getNativePhoneHost() &&
+          (phoneLive.active || phoneLive.connecting || phoneLive.handsFree || anyTaskActive)
+        }
         active={phoneLive.active}
         connecting={phoneLive.connecting}
         handsFree={phoneLive.handsFree}

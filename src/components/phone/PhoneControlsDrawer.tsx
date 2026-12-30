@@ -3,18 +3,23 @@ import {
   Check,
   ChevronDown,
   Copy,
+  EyeOff,
   Gauge,
   Home,
   KeyRound,
   LayoutGrid,
   Link2,
   LogOut,
+  Minimize2,
   Monitor,
   Moon,
+  OctagonX,
+  Pause,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   SkipBack,
   SkipForward,
   Sparkles,
@@ -28,12 +33,16 @@ import {
 } from 'lucide-react';
 import type {
   AndroidPhoneKey,
+  ChatSessionSummary,
   ControlTarget,
   CustomAutomation,
+  GoogleTierPreference,
   InstalledBrowserOption,
   LiveThinkingLevel,
   LiveVoiceQuotaSnapshot,
   MediaControlAction,
+  ProviderId,
+  SafetyPolicy,
 } from '../../../shared/types.ts';
 import { maskApiKey } from '../../lib/standalone-storage.ts';
 import { CustomAutomationsPanel } from '../CustomAutomationsPanel.tsx';
@@ -43,6 +52,16 @@ export interface PhoneRemoteModelOption {
   id: string;
   label: string;
   tags: string[];
+}
+
+export interface PhoneRemoteProviderSummary {
+  id: ProviderId;
+  name: string;
+  badge: string;
+  verified: boolean;
+  configured: boolean;
+  selectedModel: string;
+  googleTierPreference?: GoogleTierPreference;
 }
 
 export interface PhoneControlsDrawerProps {
@@ -107,6 +126,33 @@ export interface PhoneControlsDrawerProps {
   onToggleFreshSessionPerTask?: (next: boolean) => void;
   liveQuota?: LiveVoiceQuotaSnapshot | null;
   onResetLiveQuota?: () => void;
+  // Full PC parity controls
+  activeProvider?: string;
+  activeTier?: 'free' | 'billed' | 'auto';
+  remoteProviders?: PhoneRemoteProviderSummary[];
+  onSelectProvider?: (provider: ProviderId) => void;
+  onSelectGoogleTier?: (tier: GoogleTierPreference) => void;
+  liveOutputMuted?: boolean;
+  onToggleLiveOutputMuted?: (next: boolean) => void;
+  autoCompactSessions?: boolean;
+  onToggleAutoCompactSessions?: (next: boolean) => void;
+  safetyPolicy?: SafetyPolicy;
+  onChangeSafetyPolicy?: (policy: SafetyPolicy) => void;
+  hostPaused?: boolean;
+  onTogglePauseHost?: () => void;
+  onHardStop?: () => void;
+  onResumeHardStop?: () => void;
+  noVision?: boolean;
+  onToggleNoVision?: (next: boolean) => void;
+  sessions?: ChatSessionSummary[];
+  activeSessionId?: string;
+  onCreateSession?: () => void;
+  onSwitchSession?: (id: string) => void;
+  onCompactSession?: (id: string) => void;
+  onDeleteSession?: (id: string) => void;
+  displayedModel?: string;
+  googleTierStandalone?: 'free' | 'billed';
+  onChangeStandaloneTier?: (tier: 'free' | 'billed') => void;
 }
 
 export function PhoneControlsDrawer({
@@ -167,6 +213,32 @@ export function PhoneControlsDrawer({
   onToggleFreshSessionPerTask,
   liveQuota = null,
   onResetLiveQuota,
+  activeProvider,
+  activeTier = 'free',
+  remoteProviders = [],
+  onSelectProvider,
+  onSelectGoogleTier,
+  liveOutputMuted = false,
+  onToggleLiveOutputMuted,
+  autoCompactSessions = true,
+  onToggleAutoCompactSessions,
+  safetyPolicy = 'confirm_risky',
+  onChangeSafetyPolicy,
+  hostPaused = false,
+  onTogglePauseHost,
+  onHardStop,
+  onResumeHardStop,
+  noVision = false,
+  onToggleNoVision,
+  sessions = [],
+  activeSessionId = '',
+  onCreateSession,
+  onSwitchSession,
+  onCompactSession,
+  onDeleteSession,
+  displayedModel,
+  googleTierStandalone = 'free',
+  onChangeStandaloneTier,
 }: PhoneControlsDrawerProps) {
   const [keyDraft, setKeyDraft] = useState(standaloneApiKey);
   const [editingActions, setEditingActions] = useState(controlsTab === 'automations');
@@ -277,6 +349,80 @@ export function PhoneControlsDrawer({
             </form>
           )}
 
+          {/* Provider Switcher Pills (paired) */}
+          {!standaloneMode && remoteProviders.length > 0 && onSelectProvider && (
+            <div
+              data-testid="phone-provider-switcher"
+              className="grid grid-cols-6 gap-1"
+            >
+              {remoteProviders.map((prov) => {
+                const selected = prov.id === activeProvider;
+                return (
+                  <button
+                    key={prov.id}
+                    type="button"
+                    disabled={modelBusy}
+                    aria-pressed={selected}
+                    title={prov.name}
+                    onClick={() => onSelectProvider(prov.id)}
+                    className={`relative min-h-[32px] rounded-lg font-mono text-[10.5px] font-semibold border transition-colors ${
+                      selected
+                        ? 'bg-zinc-900 text-white border-zinc-900 dark:bg-zinc-100 dark:text-zinc-950 dark:border-zinc-100'
+                        : 'border-zinc-200/80 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    {prov.badge}
+                    {prov.configured && (
+                      <span
+                        className="absolute top-1 right-1 w-1 h-1 rounded-full bg-emerald-500"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Google Tier Toggle (Free / Billed) */}
+          {(standaloneMode ? Boolean(onChangeStandaloneTier) : activeProvider === 'google' && Boolean(onSelectGoogleTier)) && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Gemini Tier
+              </span>
+              <div
+                role="group"
+                aria-label="Gemini billing tier"
+                data-testid="phone-google-tier-toggle"
+                className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] p-0.5"
+              >
+                {(['free', 'billed'] as const).map((tier) => {
+                  const active = standaloneMode
+                    ? googleTierStandalone === tier
+                    : activeTier === tier;
+                  return (
+                    <button
+                      key={tier}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        if (standaloneMode) onChangeStandaloneTier?.(tier);
+                        else onSelectGoogleTier?.(tier);
+                      }}
+                      className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-medium capitalize transition-colors ${
+                        active
+                          ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                          : 'text-zinc-500 dark:text-zinc-400'
+                      }`}
+                    >
+                      {tier}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Unified Agent Model + Live Only Toggle */}
           <div className="flex items-center gap-1.5">
             <button
@@ -290,9 +436,7 @@ export function PhoneControlsDrawer({
             >
               <span className="font-mono text-xs text-zinc-900 dark:text-zinc-100 truncate">
                 {hasBoot
-                  ? liveOnly
-                    ? activeLiveModel || activeModel || 'gemini-4-live'
-                    : activeModel || 'Choose model'
+                  ? displayedModel || activeModel || (liveOnly ? activeLiveModel : 'Choose model')
                   : 'Connecting…'}
               </span>
               <ChevronDown
@@ -398,7 +542,7 @@ export function PhoneControlsDrawer({
             </div>
           )}
 
-          {/* Session & Standalone Intelligence Toggles */}
+          {/* Session & Live Intelligence Toggles (Paired & Standalone) */}
           <div className="space-y-1.5 pt-0.5">
             {onToggleFreshSessionPerTask && (
               <label
@@ -420,61 +564,254 @@ export function PhoneControlsDrawer({
               </label>
             )}
 
-            {standaloneMode && (
+            {!standaloneMode && onToggleAutoCompactSessions && (
+              <label
+                htmlFor="phone-auto-compact-sessions"
+                className="flex items-center justify-between gap-2 py-1 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                  <Minimize2 className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  Auto-compact sessions
+                </span>
+                <input
+                  id="phone-auto-compact-sessions"
+                  type="checkbox"
+                  checked={autoCompactSessions}
+                  onChange={(e) => onToggleAutoCompactSessions(e.target.checked)}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                />
+              </label>
+            )}
+
+            {onToggleLiveOutputMuted && (
+              <label
+                htmlFor="phone-live-output-muted"
+                className="flex items-center justify-between gap-2 py-1 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
+                  {liveOutputMuted ? (
+                    <VolumeX className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                  )}
+                  Mute AI voice output
+                </span>
+                <input
+                  id="phone-live-output-muted"
+                  type="checkbox"
+                  checked={liveOutputMuted}
+                  onChange={(e) => onToggleLiveOutputMuted(e.target.checked)}
+                  className="w-4 h-4 accent-zinc-900 dark:accent-zinc-100 shrink-0"
+                />
+              </label>
+            )}
+
+            {(onChangeStandaloneThinkingLevel || onToggleStandaloneGoogleSearch || onToggleStandaloneProactiveVideo) && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex items-center gap-2">
-                  <label
-                    htmlFor="standalone-live-thinking"
-                    className="text-[11px] text-zinc-500 dark:text-zinc-400"
-                  >
-                    Thinking
-                  </label>
-                  <select
-                    id="standalone-live-thinking"
-                    value={standaloneThinkingLevel}
-                    onChange={(e) =>
-                      onChangeStandaloneThinkingLevel?.(e.target.value as LiveThinkingLevel)
-                    }
-                    className="rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] px-2 py-1 text-[11px] text-zinc-900 dark:text-zinc-100"
-                  >
-                    <option value="minimal">Minimal</option>
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                  </select>
-                </div>
+                {onChangeStandaloneThinkingLevel && (
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="standalone-live-thinking"
+                      className="text-[11px] text-zinc-500 dark:text-zinc-400"
+                    >
+                      Thinking
+                    </label>
+                    <select
+                      id="standalone-live-thinking"
+                      value={standaloneThinkingLevel}
+                      onChange={(e) =>
+                        onChangeStandaloneThinkingLevel(e.target.value as LiveThinkingLevel)
+                      }
+                      className="rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] px-2 py-1 text-[11px] text-zinc-900 dark:text-zinc-100"
+                    >
+                      <option value="minimal">Minimal</option>
+                      <option value="low">Low</option>
+                      <option value="medium">Medium</option>
+                      <option value="high">High</option>
+                    </select>
+                  </div>
+                )}
                 <div className="flex items-center gap-3">
-                  <label
-                    htmlFor="standalone-live-search"
-                    className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
-                  >
-                    <input
-                      id="standalone-live-search"
-                      type="checkbox"
-                      checked={standaloneGoogleSearch}
-                      onChange={(e) => onToggleStandaloneGoogleSearch?.(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100"
-                    />
-                    Web Search
-                  </label>
-                  <label
-                    htmlFor="standalone-live-watch"
-                    className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
-                  >
-                    <input
-                      id="standalone-live-watch"
-                      type="checkbox"
-                      checked={standaloneProactiveVideo}
-                      onChange={(e) => onToggleStandaloneProactiveVideo?.(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100"
-                    />
-                    Watch
-                  </label>
+                  {onToggleStandaloneGoogleSearch && (
+                    <label
+                      htmlFor="standalone-live-search"
+                      className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                    >
+                      <input
+                        id="standalone-live-search"
+                        type="checkbox"
+                        checked={standaloneGoogleSearch}
+                        onChange={(e) => onToggleStandaloneGoogleSearch(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100"
+                      />
+                      Web Search
+                    </label>
+                  )}
+                  {onToggleStandaloneProactiveVideo && (
+                    <label
+                      htmlFor="standalone-live-watch"
+                      className="inline-flex items-center gap-1.5 text-[11px] text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                    >
+                      <input
+                        id="standalone-live-watch"
+                        type="checkbox"
+                        checked={standaloneProactiveVideo}
+                        onChange={(e) => onToggleStandaloneProactiveVideo(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-zinc-900 dark:accent-zinc-100"
+                      />
+                      Watch
+                    </label>
+                  )}
                 </div>
               </div>
             )}
           </div>
         </section>
+
+        {/* Synced Sessions Section (Paired Mode) */}
+        {!standaloneMode && onCreateSession && (
+          <section data-testid="phone-sessions-section" className="py-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                Sessions
+              </h2>
+              <div className="flex items-center gap-1">
+                {onCompactSession && activeSessionId && (
+                  <button
+                    type="button"
+                    onClick={() => onCompactSession(activeSessionId)}
+                    className="min-h-[28px] inline-flex items-center gap-1 px-2 rounded-lg border border-zinc-200 dark:border-white/[0.1] text-[11px] text-zinc-600 dark:text-zinc-300"
+                  >
+                    <Minimize2 className="w-3 h-3" />
+                    Compact
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="phone-new-session-btn"
+                  onClick={onCreateSession}
+                  className="min-h-[28px] inline-flex items-center gap-1 px-2 rounded-lg bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950 text-[11px] font-medium"
+                >
+                  <Plus className="w-3 h-3" />
+                  New
+                </button>
+              </div>
+            </div>
+            {sessions.length > 0 && (
+              <div className="max-h-28 overflow-y-auto space-y-1 pr-0.5">
+                {sessions.slice(0, 8).map((s) => {
+                  const isActive = s.id === activeSessionId;
+                  return (
+                    <div
+                      key={s.id}
+                      className={`flex items-center justify-between gap-1.5 rounded-lg px-2 py-1 text-[11px] ${
+                        isActive
+                          ? 'bg-zinc-100 dark:bg-white/[0.08] font-medium text-zinc-950 dark:text-white'
+                          : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSwitchSession?.(s.id)}
+                        className="flex-1 min-w-0 text-left truncate"
+                      >
+                        {s.title}
+                      </button>
+                      <span className="text-[10px] font-mono opacity-60 shrink-0">
+                        {s.messageCount}
+                      </span>
+                      {sessions.length > 1 && onDeleteSession && (
+                        <button
+                          type="button"
+                          aria-label={`Delete ${s.title}`}
+                          onClick={() => onDeleteSession(s.id)}
+                          className="p-0.5 text-zinc-400 hover:text-red-500 shrink-0"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Safety & PC Controls (Paired Mode) */}
+        {!standaloneMode && onChangeSafetyPolicy && (
+          <section data-testid="phone-safety-section" className="py-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 inline-flex items-center gap-1.5">
+                <ShieldCheck className="w-3.5 h-3.5 text-zinc-500" />
+                Safety &amp; Control
+              </h2>
+              <select
+                aria-label="Automation safety policy"
+                data-testid="phone-safety-policy-select"
+                value={safetyPolicy}
+                onChange={(e) => onChangeSafetyPolicy(e.target.value as SafetyPolicy)}
+                className="rounded-lg border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-white/[0.04] px-2 py-1 text-[11px] font-medium text-zinc-900 dark:text-zinc-100 outline-none"
+              >
+                <option value="full" className="bg-white dark:bg-[#111114]">Full access</option>
+                <option value="confirm_risky" className="bg-white dark:bg-[#111114]">Confirm risky</option>
+                <option value="guide" className="bg-white dark:bg-[#111114]">Guide only</option>
+                <option value="dry_run" className="bg-white dark:bg-[#111114]">Dry run</option>
+                <option value="read_only" className="bg-white dark:bg-[#111114]">Read only</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {onTogglePauseHost && (
+                <button
+                  type="button"
+                  data-testid="phone-pause-host-btn"
+                  onClick={onTogglePauseHost}
+                  className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl border text-[11px] font-medium ${
+                    hostPaused
+                      ? 'border-amber-400/50 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200'
+                      : 'border-zinc-200 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-700 dark:text-zinc-200'
+                  }`}
+                >
+                  {hostPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+                  {hostPaused ? 'Resume AI' : 'Pause AI'}
+                </button>
+              )}
+              {(onHardStop || onResumeHardStop) && (
+                <button
+                  type="button"
+                  data-testid="phone-hard-stop-btn"
+                  onClick={() => {
+                    if (hardStopped) onResumeHardStop?.();
+                    else onHardStop?.();
+                  }}
+                  className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl border text-[11px] font-medium ${
+                    hardStopped
+                      ? 'border-emerald-500/40 bg-emerald-600 text-white'
+                      : 'border-red-200 dark:border-red-500/30 text-red-600 dark:text-red-400'
+                  }`}
+                >
+                  {hardStopped ? <Play className="w-3 h-3" /> : <OctagonX className="w-3 h-3" />}
+                  {hardStopped ? 'Clear Stop' : 'Hard Stop'}
+                </button>
+              )}
+              {onToggleNoVision && (
+                <button
+                  type="button"
+                  aria-pressed={noVision}
+                  onClick={() => onToggleNoVision(!noVision)}
+                  className={`min-h-[36px] inline-flex items-center justify-center gap-1 rounded-xl border text-[11px] font-medium ${
+                    noVision
+                      ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-950'
+                      : 'border-zinc-200 dark:border-white/[0.1] bg-zinc-50/70 dark:bg-white/[0.03] text-zinc-700 dark:text-zinc-200'
+                  }`}
+                >
+                  <EyeOff className="w-3 h-3" />
+                  {noVision ? 'Blind On' : 'No Vision'}
+                </button>
+              )}
+            </div>
+          </section>
+        )}
 
         {/* Section 2: Quick Device Controls (Media & Phone Keys) */}
         <section className="py-3.5 space-y-2.5">

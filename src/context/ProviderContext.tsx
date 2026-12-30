@@ -24,6 +24,7 @@ interface ProviderContextValue {
   lastError: string | null;
   liveModel: string;
   liveOnly: boolean;
+  liveTypedChatActive: boolean;
   selectProvider: (provider: ProviderId) => Promise<void>;
   selectModel: (modelId: string, provider?: ProviderId) => Promise<void>;
   selectLiveModel: (modelId: string) => Promise<void>;
@@ -50,6 +51,7 @@ export function ProviderStoreProvider({
   externalState,
   liveModel = 'gemini-4-live',
   liveOnly = false,
+  liveTypedChatActive = false,
   onSelectLiveModel,
   onSetLiveOnly,
   children,
@@ -59,6 +61,7 @@ export function ProviderStoreProvider({
   externalState: ProvidersPublicState;
   liveModel?: string;
   liveOnly?: boolean;
+  liveTypedChatActive?: boolean;
   onSelectLiveModel?: (modelId: string) => Promise<void>;
   onSetLiveOnly?: (enabled: boolean) => Promise<void>;
   children: ReactNode;
@@ -261,6 +264,7 @@ export function ProviderStoreProvider({
         lastError,
         liveModel,
         liveOnly,
+        liveTypedChatActive,
         selectProvider,
         selectModel,
         selectLiveModel,

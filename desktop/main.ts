@@ -68,6 +68,8 @@ let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let overlayController: DesktopOverlayController | null = null;
 let isQuitting = false;
+let mainWindowRevealed = false;
+let userHidCapsule = false;
 let embeddedServer: {
   runtime: {
     arbiter: {
@@ -117,12 +119,18 @@ let embeddedServer: {
     };
     getSettings: () => {
       hostMode: 'direct' | 'delegate';
+      geminiModel?: string;
       safetyPolicy?: 'full' | 'confirm_risky' | 'guide' | 'dry_run' | 'read_only';
       calmPreClickGuard?: boolean;
       excludeOverlayFromCapture?: boolean;
       coSupportCursor?: boolean;
       noVision?: boolean;
       keyStatus?: { visionForcedDisabledByEnv?: boolean };
+      voice?: {
+        liveModel?: string;
+        liveAutoDelegate?: boolean;
+        liveOutputMuted?: boolean;
+      };
       updates: {
         channel: 'stable' | 'beta';
         launchAtStartup: boolean;
@@ -130,6 +138,15 @@ let embeddedServer: {
         autoInstallUpdates?: boolean;
       };
     };
+    getLastTaskLifecycle?: () => {
+      phase: 'idle' | 'running' | 'completed' | 'failed';
+      model: string;
+      summary: string;
+      autoRestore: boolean;
+      phoneTouched?: boolean;
+      timestamp: string;
+    } | null;
+    getRunningModelName?: () => string;
     getRecentMessages?: (limit?: number) => Array<{
       id: string;
       role: string;
@@ -320,6 +337,8 @@ function showMainConsole(): void {
       });
     }
     if (mainWindow.isMinimized()) mainWindow.restore();
+    userHidCapsule = false;
+    mainWindowRevealed = true;
     mainWindow.show();
     mainWindow.focus();
     overlayController?.setPillVisible(false);
@@ -327,6 +346,7 @@ function showMainConsole(): void {
 }
 
 function hideMainConsoleToCapsule(): void {
+  userHidCapsule = false;
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (!mainWindow.isMinimized()) mainWindow.minimize();
     mainWindow.hide();
@@ -390,10 +410,13 @@ function createMainWindow(startMinimized = false): void {
     const revealOnce = () => {
       if (shown || !mainWindow || mainWindow.isDestroyed()) return;
       shown = true;
+      mainWindowRevealed = true;
       mainWindow.show();
     };
     mainWindow.once('ready-to-show', revealOnce);
     setTimeout(revealOnce, 1500);
+  } else {
+    mainWindowRevealed = true;
   }
 
   let lastMainEscAt = 0;
@@ -1040,6 +1063,9 @@ app.whenReady().then(async () => {
         tray.setContextMenu(buildTrayMenu(trayUpdateActions));
       }
     },
+    onUserHidePill: () => {
+      userHidCapsule = true;
+    },
     onDoubleEscape: () => {
       embeddedServer?.runtime.triggerHardStop?.('Double-Escape instant stop');
     },
@@ -1156,6 +1182,9 @@ app.whenReady().then(async () => {
             }
           : undefined,
       });
+      if (isInAction && userHidCapsule) {
+        userHidCapsule = false;
+      }
       const consoleOpen = Boolean(
         mainWindow &&
           !mainWindow.isDestroyed() &&
@@ -1164,7 +1193,12 @@ app.whenReady().then(async () => {
       );
       if (consoleOpen && overlayController.isPillVisible()) {
         overlayController.setPillVisible(false);
-      } else if (!consoleOpen && !overlayController.isPillVisible()) {
+      } else if (
+        !consoleOpen &&
+        !overlayController.isPillVisible() &&
+        (mainWindowRevealed || startMinimized) &&
+        (!userHidCapsule || isInAction)
+      ) {
         overlayController.setPillVisible(true);
       }
     }

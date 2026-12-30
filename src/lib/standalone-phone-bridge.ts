@@ -130,9 +130,31 @@ export function stopLocalPhoneGesture(caller?: StandaloneBridgeCaller): { ok: bo
 interface ExtendedNativePhoneBridge extends StandaloneBridgeCaller {
   returnToApp?: () => boolean;
   onTaskOverlayState?: (model: string, caption: string, running: boolean, targetName: string) => void;
+  setTheme?: (theme: 'light' | 'dark') => void;
+}
+
+function defaultLiveNativeHost(): ExtendedNativePhoneBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as Window & { OmniPhoneLiveNative?: ExtendedNativePhoneBridge }).OmniPhoneLiveNative;
+}
+
+export function syncNativeTheme(theme: 'light' | 'dark'): void {
+  try {
+    defaultLiveNativeHost()?.setTheme?.(theme);
+  } catch {
+    // Ignore on older APK builds or browser contexts
+  }
 }
 
 export function returnToOmniPhoneApp(caller?: StandaloneBridgeCaller): boolean {
+  const liveHost = defaultLiveNativeHost();
+  try {
+    if (liveHost && typeof liveHost.returnToApp === 'function') {
+      return Boolean(liveHost.returnToApp());
+    }
+  } catch {
+    // Fall through
+  }
   const target = (caller ?? defaultBridgeCaller()) as ExtendedNativePhoneBridge | undefined;
   try {
     if (target && typeof target.returnToApp === 'function') {
@@ -149,10 +171,19 @@ export function syncNativeTaskOverlay(
   params: { model?: string; caption: string; running: boolean; target?: 'pc' | 'phone' },
   caller?: StandaloneBridgeCaller,
 ): void {
-  const target = (caller ?? defaultBridgeCaller()) as ExtendedNativePhoneBridge | undefined;
   const model = (params.model ?? '').trim();
   const caption = params.caption.trim();
   const targetName = params.target === 'pc' ? 'pc' : 'phone';
+  const liveHost = defaultLiveNativeHost();
+  try {
+    if (liveHost && typeof liveHost.onTaskOverlayState === 'function') {
+      liveHost.onTaskOverlayState(model, caption, params.running, targetName);
+      return;
+    }
+  } catch {
+    // Fall through
+  }
+  const target = (caller ?? defaultBridgeCaller()) as ExtendedNativePhoneBridge | undefined;
   try {
     if (target && typeof target.onTaskOverlayState === 'function') {
       target.onTaskOverlayState(model, caption, params.running, targetName);

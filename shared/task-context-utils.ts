@@ -13,25 +13,45 @@ const ACTION_OR_SCREEN_HINT_RE =
   /\b(?:open|launch|click|tap|press|type|write|draw|paint|play|pause|stop|skip|next|prev|previous|mute|volume|scroll|swipe|search|find|check|see|look|inspect|screen|desktop|window|windows|browser|chrome|brave|edge|firefox|taskbar|shortcut|app|file|folder|terminal|command|url|http|youtube|music|spotify|phone|pc|computer|laptop|run|close|minimize|maximize|screenshot|capture|copy|paste|retry|continue)\b/i;
 
 const FOLLOW_UP_START_RE =
-  /^(?:retry|try\s+again|continue(?:\s+differently)?|do\s+it|do\s+that|play\s+it|open\s+it|close\s+it|fix\s+it|fix\s+that|that'?s\s+|no[,!.\s]+|not\s+that|instead[,:\s]+|wrong\s+|why\s+did\s+(?:you|it|that)|actually[,:\s]+|same\s+(?:thing|song|music|one)|and\s+(?:then\s+)?(?:play|open|click|tap|send|type))/i;
+  /^(?:retry|try\s+again|continue(?:\s+differently)?|do\s+it|do\s+that|play\s+it|open\s+it|close\s+it|fix\s+it|fix\s+that|that'?s\s+|no[,!.\s]+|not\s+that|instead[,:\s]+|wrong\s+|why\s+did\s+(?:you|it|that)|actually[,:\s]+|same\s+(?:thing|song|music|one)|and\s+(?:then\s+)?(?:play|open|click|tap|send|type)|what\s+about\s+|how\s+about\s+|make\s+it\s+|change\s+it\s+|which\s+one\b|the\s+(?:first|second|third|last)\s+one\b|tell\s+me\s+more\b|explain\s+that\b|summarize\s+that\b|recheck\b|check\s+(?:again|now)\b|now\s+)/i;
 
 const FOLLOW_UP_PRONOUN_RE =
-  /\b(?:play\s+it|open\s+it|run\s+it|try\s+it|do\s+it|send\s+it|that\s+one|same\s+song|same\s+track|instead\s+of\s+(?:chrome|brave|edge|firefox)|not\s+(?:chrome|brave|edge|firefox))\b/i;
+  /\b(?:play\s+it|open\s+it|run\s+it|try\s+it|do\s+it|send\s+it|make\s+it|change\s+it|that\s+one|same\s+song|same\s+track|instead\s+of\s+(?:chrome|brave|edge|firefox)|not\s+(?:chrome|brave|edge|firefox))\b/i;
+
+const SHORT_CONFIRMATION_RE =
+  /^(?:yes|yeah|yep|yup|no|nope|nah|ok|okay|sure|go\s+ahead|proceed|do\s+it|please(?:\s+do)?|sounds\s+good|alright|fine|continue)[!?.…\s]*$/i;
+
+const ASSISTANT_QUESTION_RE =
+  /(?:would\s+you\s+like|do\s+you\s+want|should\s+i|want\s+me\s+to|shall\s+i|let\s+me\s+know\s+if|which\s+one|confirm\s+if|go\s+ahead\?)/i;
 
 const POISONED_ERROR_RE =
-  /(?:^\s*400\s+request\s+blocked\s+due\s+to\s+safety|safety\s+violations?\s*\(harmful\s+content\)|^live\s+session\s+(?:opened|failed\s+to\s+connect|disconnected)|you\s+exceeded\s+your\s+current\s+quota|gemini\s+live\s+(?:setup\s+closed|quota\s+exhausted)|stopped\s+automatically\s+to\s+prevent\s+an\s+infinite\s+loop|detected\s+repeating\s+\d+-step\s+oscillation|blocked\s+by\s+gemini\s+(?:computer\s+use\s+)?safety\s+system|request\s+blocked\s+by\s+safety)/i;
+  /(?:^\s*400\s+request\s+blocked\s+due\s+to\s+safety|safety\s+violations?\s*\(harmful\s+content\)|^live\s+session\s+(?:opened|failed\s+to\s+connect|disconnected)|you\s+exceeded\s+your\s+current\s+quota|gemini\s+live\s+(?:setup\s+closed|quota\s+exhausted)|stopped\s+automatically\s+to\s+prevent\s+an\s+infinite\s+loop|detected\s+repeating\s+\d+-step\s+oscillation|blocked\s+by\s+gemini\s+(?:computer\s+use\s+)?safety\s+system|request\s+blocked\s+by\s+safety|BROWSER_MISMATCH|DEFAULT_BROWSER_CDP_UNAVAILABLE|Request\s+failed\s*\(|\bHTTP\s+(?:400|429|500|502|503)\b|Unable\s+to\s+reach\s+PC|\btimed?\s+out\b|model\s+not\s+found|not\s+supported\s+for\s+this\s+model)/i;
 
 const SAFETY_BLOCK_ERROR_RE =
   /(?:request\s+blocked\s+due\s+to\s+safety|safety\s+violations?|harmful\s+content|prohibited_content|blocked\s+by\s+.*safety|finish_reason.*safety|\bsafety\b.*\bblocked\b)/i;
 
+export function assistantAskedQuestion(text: string | undefined | null): boolean {
+  if (!text || typeof text !== 'string') return false;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  return trimmed.endsWith('?') || ASSISTANT_QUESTION_RE.test(trimmed);
+}
+
 /**
  * Returns true when a prompt is a short greeting, acknowledgment, or assistant meta-question
  * that should NEVER trigger unsolicited desktop inspection, auto-minimize, or re-execution of
- * a stale prior task.
+ * a stale prior task. Short confirmations answering an assistant question ("yes", "ok", "sure")
+ * return false so interactive confirmations keep working seamlessly.
  */
-export function isPureConversationalPrompt(rawPrompt: string): boolean {
+export function isPureConversationalPrompt(
+  rawPrompt: string,
+  lastAssistantText?: string,
+): boolean {
   const trimmed = (rawPrompt || '').trim();
   if (!trimmed || trimmed.length > 90) return false;
+  if (SHORT_CONFIRMATION_RE.test(trimmed) && assistantAskedQuestion(lastAssistantText)) {
+    return false;
+  }
   if (PURE_CONVERSATION_EXACT_RE.test(trimmed)) return true;
   if (PURE_META_QUESTION_RE.test(trimmed)) return true;
   if (ACTION_OR_SCREEN_HINT_RE.test(trimmed)) return false;
@@ -43,12 +63,18 @@ export function isPureConversationalPrompt(rawPrompt: string): boolean {
 /**
  * Returns true when the user prompt explicitly refers to, corrects, or retries the
  * immediately preceding turn (e.g. "That's chrome browser not brave", "Play it on my phone",
- * "Retry", "Continue differently").
+ * "Retry", "Continue differently"), or confirms an assistant question.
  */
-export function isFollowUpPrompt(rawPrompt: string): boolean {
+export function isFollowUpPrompt(
+  rawPrompt: string,
+  lastAssistantText?: string,
+): boolean {
   const trimmed = (rawPrompt || '').trim();
   if (!trimmed) return false;
-  if (isPureConversationalPrompt(trimmed)) return false;
+  if (SHORT_CONFIRMATION_RE.test(trimmed) && assistantAskedQuestion(lastAssistantText)) {
+    return true;
+  }
+  if (isPureConversationalPrompt(trimmed, lastAssistantText)) return false;
   if (FOLLOW_UP_START_RE.test(trimmed)) return true;
   if (FOLLOW_UP_PRONOUN_RE.test(trimmed)) return true;
   return false;
@@ -127,7 +153,9 @@ export function selectTaskHistory(options: {
   isolated: boolean;
 } {
   const cleaned = sanitizeHistoryForModel(options.history);
-  if (isPureConversationalPrompt(options.prompt)) {
+  const lastTurn = cleaned.length > 0 ? cleaned[cleaned.length - 1] : undefined;
+  const lastAssistantText = lastTurn?.role === 'assistant' ? lastTurn.text : undefined;
+  if (isPureConversationalPrompt(options.prompt, lastAssistantText)) {
     return { history: [], memoryBlock: '', isolated: true };
   }
   if (!options.freshSessionPerTask) {
@@ -137,7 +165,7 @@ export function selectTaskHistory(options: {
       isolated: false,
     };
   }
-  if (isFollowUpPrompt(options.prompt)) {
+  if (isFollowUpPrompt(options.prompt, lastAssistantText)) {
     return {
       history: cleaned.slice(-4),
       memoryBlock: '',

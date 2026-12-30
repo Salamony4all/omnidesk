@@ -28,6 +28,7 @@ import type {
 import { upsertLiveAction } from '../shared/action-stream.ts';
 import { DoubleEscapeDetector } from '../shared/safety-guards.ts';
 import { resolveKeepMountedPanel } from '../shared/startup-state.ts';
+import { shouldUseSilentLiveForTypedChat } from '../shared/live-quota.ts';
 import {
   createOptimisticUserMessage,
   mergeIncomingMessage,
@@ -109,6 +110,7 @@ export default function DesktopConsoleApp() {
   );
   const chatAbortRef = useRef<AbortController | null>(null);
   const activeModelKeyRef = useRef<string>('');
+  const lastRemoteUiThemeRef = useRef<ThemeMode | null>(null);
   const sendMessageRef = useRef<(prompt: string) => void>(() => {});
 
   useEffect(() => {
@@ -155,7 +157,16 @@ export default function DesktopConsoleApp() {
   }, []);
 
   const handleToggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+    setTheme((prev) => {
+      const next: ThemeMode = prev === 'light' ? 'dark' : 'light';
+      lastRemoteUiThemeRef.current = next;
+      void fetch('/api/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uiTheme: next }),
+      }).catch(() => {});
+      return next;
+    });
   }, []);
 
   const appendLocalNotice = useCallback((text: string) => {
@@ -312,7 +323,11 @@ export default function DesktopConsoleApp() {
 
     bootstrapPromise
       .then((data: ConsoleBootstrapState) => {
-        if (active) setBootstrap(data);
+        if (!active) return;
+        if (data.settings?.uiTheme === 'light' || data.settings?.uiTheme === 'dark') {
+          lastRemoteUiThemeRef.current = data.settings.uiTheme;
+        }
+        setBootstrap(data);
       })
       .catch((err) => {
         if (active) setLoadError(err instanceof Error ? err.message : String(err));
@@ -381,6 +396,13 @@ export default function DesktopConsoleApp() {
 
     sse.addEventListener('settings', (ev) => {
       const settings = JSON.parse((ev as MessageEvent).data) as WorkerSettings;
+      if (
+        (settings.uiTheme === 'light' || settings.uiTheme === 'dark') &&
+        settings.uiTheme !== lastRemoteUiThemeRef.current
+      ) {
+        lastRemoteUiThemeRef.current = settings.uiTheme;
+        setTheme(settings.uiTheme);
+      }
       setBootstrap((prev) => (prev ? { ...prev, settings } : prev));
     });
 
@@ -1011,8 +1033,33 @@ export default function DesktopConsoleApp() {
     null;
 
   const isGoogleProvider = bootstrap.providers.activeProvider === 'google';
-  const isLiveExecutionActive =
-    isGoogleProvider && !localAsrEnabled && (liveOnly || voice.liveActive);
+  const fallbackQuota = {
+    dateKey: new Date().toISOString().slice(0, 10),
+    tier: bootstrap.providers.activeTier === 'billed' ? ('billed' as const) : ('free' as const),
+    activeModel: bootstrap.settings.voice.liveModel || 'gemini-4-live',
+    dailyMinuteLimit: 15,
+    dailySessionLimit: 20,
+    usedMinutes: 0,
+    remainingMinutes: 15,
+    sessionsToday: 0,
+    usedPercent: 0,
+    remainingPercent: 100,
+    modelExhausted: false,
+    cooldownRemainingSec: 0,
+    status: 'ok' as const,
+    statusLabel: '',
+    lastError: null,
+    updatedAt: new Date().toISOString(),
+  };
+  const liveTypedChatActive =
+    isGoogleProvider &&
+    !localAsrEnabled &&
+    shouldUseSilentLiveForTypedChat({
+      quota: bootstrap.liveQuota ?? fallbackQuota,
+      liveOnlyEnabled: liveOnly,
+      hasActiveVoiceSession: voice.liveActive,
+    });
+  const isLiveExecutionActive = liveTypedChatActive;
   const effectiveActiveModel = isLiveExecutionActive
     ? bootstrap.settings.voice.liveModel || 'gemini-4-live'
     : bootstrap.providers.activeModel;
@@ -1024,6 +1071,7 @@ export default function DesktopConsoleApp() {
       environment={bootstrap.environment}
       liveModel={bootstrap.settings.voice.liveModel}
       liveOnly={liveOnly}
+      liveTypedChatActive={liveTypedChatActive}
       onSetLiveOnly={handleSetLiveOnly}
       onSelectLiveModel={async (modelId) => {
         await handleSaveSettings({
@@ -1085,6 +1133,11 @@ export default function DesktopConsoleApp() {
               }
               setActiveTab(tab);
             }}
+            theme={theme}
+            onToggleTheme={handleToggleTheme}
+            controlTarget={bootstrap.controlTarget}
+            phonePaired={Boolean(bootstrap.phoneControl?.paired)}
+            onSwapControlTarget={handleSwapControlTarget}
             onOpenSettings={() => {
               setSettingsSection('general');
               setActiveTab('settings');

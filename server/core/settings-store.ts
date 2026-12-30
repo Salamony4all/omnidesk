@@ -94,6 +94,9 @@ export class SettingsStore {
       coSupportCursor: this.persisted.coSupportCursor !== false,
       autoCompactSessions: this.persisted.autoCompactSessions !== false,
       freshSessionPerTask: this.persisted.freshSessionPerTask !== false,
+      ...(this.persisted.uiTheme === 'light' || this.persisted.uiTheme === 'dark'
+        ? { uiTheme: this.persisted.uiTheme }
+        : {}),
       hardStopped: Boolean(this.persisted.hardStopped),
       planToolEnabled: this.persisted.planToolEnabled !== false,
       allowedLocalhostPorts: [...this.persisted.allowedLocalhostPorts],
@@ -152,6 +155,9 @@ export class SettingsStore {
         next.excludeOverlayFromCapture = next.excludeOverlayFromCapture !== false;
         next.planToolEnabled = next.planToolEnabled !== false;
         next.freshSessionPerTask = next.freshSessionPerTask !== false;
+        if (next.uiTheme !== 'light' && next.uiTheme !== 'dark') {
+          delete next.uiTheme;
+        }
     next.fastVerifierModel =
       typeof next.fastVerifierModel === 'string'
         ? next.fastVerifierModel

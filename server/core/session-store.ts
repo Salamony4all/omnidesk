@@ -17,6 +17,7 @@ export interface StoredChatSession {
   messages: ChatStreamItem[];
   rollingSummary: string;
   compactedUntilIndex: number;
+  contextBoundaryIndex?: number;
   savedTokens: number;
   lastAutoCompactedAt?: string | null;
 }
@@ -287,6 +288,7 @@ export class SessionStore {
     active.messages = [];
     active.rollingSummary = '';
     active.compactedUntilIndex = 0;
+    active.contextBoundaryIndex = 0;
     active.savedTokens = 0;
     active.lastAutoCompactedAt = null;
     active.title = 'New session';
@@ -471,18 +473,32 @@ export class SessionStore {
     };
   }
 
-  prepareModelContext(options?: { autoCompact?: boolean }): SessionModelContext {
+  markModelContextBoundary(): void {
+    const active = this.getActiveSession();
+    const nextBoundary = active.messages.length;
+    if (active.contextBoundaryIndex === nextBoundary) return;
+    active.contextBoundaryIndex = nextBoundary;
+    this.save();
+  }
+
+  prepareModelContext(options?: {
+    autoCompact?: boolean;
+    respectModelBoundary?: boolean;
+  }): SessionModelContext {
     const session = this.getActiveSession();
     const autoRes = this.autoCompactIfNeeded(session.id, options?.autoCompact !== false);
     const autoCompacted = autoRes.compacted;
     const stats = autoRes.summary.contextStats;
 
     const safeCutoff = Math.min(Math.max(session.compactedUntilIndex || 0, 0), session.messages.length);
-    const recentConv = session.messages.slice(safeCutoff).filter(isConversationalTurn);
+    const safeBoundary = Math.min(Math.max(session.contextBoundaryIndex || 0, 0), session.messages.length);
+    const crossedBoundary = Boolean(options?.respectModelBoundary && safeBoundary > safeCutoff);
+    const effectiveCutoff = crossedBoundary ? safeBoundary : safeCutoff;
+    const recentConv = session.messages.slice(effectiveCutoff).filter(isConversationalTurn);
 
     // Respect token budget by trimming oldest turns from the window if a single message is huge
     const history: Array<{ role: 'user' | 'assistant'; text: string }> = [];
-    let runningTokens = estimateTextTokens(session.rollingSummary);
+    let runningTokens = crossedBoundary ? 0 : estimateTextTokens(session.rollingSummary);
     for (let i = recentConv.length - 1; i >= 0; i -= 1) {
       const turn = recentConv[i];
       const cost = estimateTextTokens(turn.text) + 6;
@@ -493,9 +509,10 @@ export class SessionStore {
       runningTokens += cost;
     }
 
-    const memoryBlock = session.rollingSummary.trim()
-      ? `Earlier session memory (compacted handoff; read recall_context for the archived turns):\n${session.rollingSummary.trim()}`
-      : '';
+    const memoryBlock =
+      !crossedBoundary && session.rollingSummary.trim()
+        ? `Earlier session memory (compacted handoff; read recall_context for the archived turns):\n${session.rollingSummary.trim()}`
+        : '';
 
     return {
       history: sanitizeHistoryForModel(history),
@@ -525,6 +542,10 @@ export class SessionStore {
               compactedUntilIndex:
                 typeof s.compactedUntilIndex === 'number' && Number.isFinite(s.compactedUntilIndex)
                   ? Math.max(0, s.compactedUntilIndex)
+                  : 0,
+              contextBoundaryIndex:
+                typeof s.contextBoundaryIndex === 'number' && Number.isFinite(s.contextBoundaryIndex)
+                  ? Math.max(0, s.contextBoundaryIndex)
                   : 0,
               savedTokens:
                 typeof s.savedTokens === 'number' && Number.isFinite(s.savedTokens)
