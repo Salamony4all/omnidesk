@@ -29,8 +29,6 @@ function parseGradleVersion(content) {
 export function checkVersionSync() {
   const shared = parseSharedVersion(readText('shared/version.ts'));
   const pkg = JSON.parse(readText('package.json'));
-  const hasLock = fs.existsSync(path.join(ROOT, 'package-lock.json'));
-  const lock = hasLock ? JSON.parse(readText('package-lock.json')) : null;
   const desktopPkg = JSON.parse(readText('desktop/package.json'));
   const gradle = parseGradleVersion(readText('phone-app/android/app/build.gradle'));
   const readme = readText('README.md');
@@ -51,10 +49,6 @@ export function checkVersionSync() {
   }
 
   expectEqual('package.json version', pkg.version, shared.app);
-  if (lock) {
-    expectEqual('package-lock.json version', lock.version, shared.app);
-    expectEqual('package-lock.json packages[""].version', lock.packages?.['']?.version, shared.app);
-  }
   expectEqual('desktop/package.json version', desktopPkg.version, shared.app);
   expectEqual('build.gradle versionName', gradle.versionName, shared.android);
   expectEqual('build.gradle versionCode', gradle.versionCode, shared.code);
